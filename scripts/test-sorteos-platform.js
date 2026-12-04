@@ -9,7 +9,7 @@ const Module = require('module'); const path = require('path'); const fs = requi
 const root = path.join(__dirname, '..');
 // ---------- 1) platform.js real ----------
 const model = () => ({ findOne: () => ({ select: () => ({ lean: async () => null }), lean: async () => null }), find: () => ({ select: () => ({ lean: async () => [] }) }), updateOne: async () => ({}), countDocuments: async () => 0 });
-let netwin = async () => ({ success: true, totalsFound: true, totalBets: 1234.5, totalGgr: 10 }); const netwinCalls = [];
+let netwin = async () => ({ success: true, totalsFound: true, totalBets: 1234.5, totalGgr: 10 }); const netwinCalls = []; let dateFmt = 'epoch_s';
 let batch = async (names) => ({ success: true, players: Object.fromEntries(names.map((n) => [n.toUpperCase(), { wagered: '500', bonusGranted: 20 }])) });
 const stubs = {
   uuid: { v4: () => 'u' + Math.random().toString(36).slice(2) },
@@ -17,7 +17,7 @@ const stubs = {
   [path.resolve(root, 'jugaygana.js')]: { errToString: (e) => (e && typeof e === 'object' ? String(e.message || JSON.stringify(e)) : String(e)) },
   [path.resolve(root, 'jugaygana-movements.js')]: {},
   [path.resolve(root, 'src/services/jugayganaService.js')]: {},
-  [path.resolve(root, 'src/services/referralRevenueService.js')]: { getUserNetwinForDateRange: (...a) => { netwinCalls.push(a); return netwin(...a); } },
+  [path.resolve(root, 'src/services/referralRevenueService.js')]: { getUserNetwinForDateRange: (...a) => { netwinCalls.push(a); return netwin(...a); }, getDateFormat: () => dateFmt },
   [path.resolve(root, 'src/services/giroxService.js')]: { setKeyResolver() {}, isEnabled: () => true, errToString: (e) => String((e && e.message) || e || ''), getPlayersStatsBatch: (...a) => batch(...a) },
   [path.resolve(root, 'src/models/User.js')]: model(), [path.resolve(root, 'src/models/Config.js')]: model(), [path.resolve(root, 'src/models/PlatformMigration.js')]: model()
 };
@@ -67,6 +67,14 @@ const plat = require('../src/services/platform');
   p = pc.parseRoyaltyResponse({ totals: { ARS: { total_bets: 0 } } }, 'u', 'x'); assert.ok(p.success && p.totalsFound === true && p.totalBets === 0, 'totales en 0 = dato leído');
   for (const body of [{}, { data: {} }, { totals: {} }, { totals: { USD: { total_bets: 5 } } }, { message: 'ok' }]) { p = pc.parseRoyaltyResponse(body, 'u', 'x'); assert.ok(p.success === true && p.totalsFound === false && p.totalBets === 0 && p.totalGgr === 0, 'sin totals.ARS: sigue success (reembolsos/referidos igual que antes) pero totalsFound:false — ' + JSON.stringify(body)); }
   console.log('✔ parseRoyaltyResponse real: totalsFound (campo nuevo, el resto igual)');
+  // ---------- 2b) #225c (C1): fin del día ARGENTINO para el "día por día", con el formateador REAL de fechas ----------
+  const fi = rs.indexOf('function _artParts('); const fj = rs.indexOf('\n}\n', rs.indexOf('function formatRevenueDate(')); const fc = { Intl, getDateFormat: () => dateFmt }; vm.createContext(fc); vm.runInContext(rs.slice(fi, fj + 2), fc);
+  const sent = (fmt) => { dateFmt = fmt; const d = plat.oldDayEnd('2027-01-11'); return fc.formatRevenueDate(d, Math.floor(d.getTime() / 1000)); };
+  assert.strictEqual(sent('epoch_s'), Date.parse('2027-01-11T23:59:59-03:00') / 1000, 'epoch_s: 23:59:59 de ARGENTINA (no 20:59:59)');
+  assert.strictEqual(sent('epoch_ms'), Date.parse('2027-01-11T23:59:59-03:00'));
+  assert.strictEqual(sent('datetime_utc'), '2027-01-12 02:59:59'); assert.strictEqual(sent('datetime_art'), '2027-01-11 23:59:59');
+  assert.strictEqual(sent('iso_art'), '2027-01-11'); assert.strictEqual(sent('iso'), '2027-01-11', 'iso (día en UTC): tiene que seguir siendo el MISMO día');
+  dateFmt = 'epoch_s'; console.log('✔ oldDayEnd: fin del día argentino en los 6 formatos de fecha');
   // ---------- 3) _createNotifBatchFromBody real: validación del lote "sólo aviso" ----------
   const sv = fs.readFileSync(path.join(root, 'server.js'), 'utf8'); const a = sv.indexOf('async function _createNotifBatchFromBody('); const b = sv.indexOf('\n}\n', a);
   // Sólo se ejercitan las validaciones que cortan ANTES de tocar la base: cualquier otra cosa que el cuerpo pida no existe acá y tira.

@@ -541,6 +541,13 @@ async function getOldWagered(username, jugayganaUserId, fromDate, toDate, label 
   if (!Number.isFinite(w) || w < 0) return { success: false, kind: 'player', code: 'bad', error: 'total apostado inválido' };
   return { success: true, wagered: w };
 }
+// #225c: el "hasta" de una consulta a la vieja que termina al FIN del día argentino `ymd` ('YYYY-MM-DD'), según el formato de fechas
+// activo de `referralRevenueService`. Con instante (epoch / datetime) o con día argentino (`iso_art`) es 23:59:59 de ART (-03:00);
+// con `iso` (día en UTC) ese instante caería en el día siguiente, así que se manda 23:59:59Z, que formatea como `ymd`.
+function oldDayEnd(ymd) {
+  let fmt = 'epoch_s'; try { fmt = referralRevenueService.getDateFormat(); } catch (_) {}
+  return new Date(ymd + (fmt === 'iso' ? 'T23:59:59Z' : 'T23:59:59-03:00'));
+}
 function readsOldPlay(user, fromDate) {
   if (!user || oldNetwinCut()) return false;
   if (user.jugayganaUserId == null) return false;
@@ -1290,7 +1297,7 @@ module.exports = {
   setGiftRolloverResolver,
   getUserNetwinForDateRange, getUserRevenueForPeriod, oldNetwinCut, OLD_NETWIN_CUTOFF_MS,
   // #225 sorteos: lo apostado (lectura)
-  getPartnerPlayStats, getOldWagered, readsOldPlay,
+  getPartnerPlayStats, getOldWagered, readsOldPlay, oldDayEnd,
   // clave / casino
   changeUserPasswordAsAdmin, syncPartnerPasswordOnLogin, createCasinoSession,
   // mudanza

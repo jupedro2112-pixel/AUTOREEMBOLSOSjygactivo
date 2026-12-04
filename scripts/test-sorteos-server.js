@@ -49,7 +49,7 @@ const plat = { calls: 0, queue: [], last: null, partnerFail: false, oldFail: new
   getPartnerPlayStats: async (names) => { plat.partnerCalls++; if (plat.partnerFail) return { success: false, error: 'rate limit' }; return { success: true, players: Object.fromEntries(names.map((n) => [n, { wagered: n === 'lalodj' ? 1200000 : 50000, bonusGranted: n === 'lalodj' ? 50000 : 0 }])) }; },
   oldValue: {}, oldHook: null, migrates: new Set(),
   getOldWagered: async (username, jgId, from, to) => { plat.oldCalls.push(username + ':' + jgId); if (plat.oldHook) { const x = plat.oldHook(username, to); if (x) return x; } if (plat.oldFail.has(username)) return { success: false, kind: 'net', error: { message: 'Cloudflare HTML' } }; return { success: true, wagered: username in plat.oldValue ? plat.oldValue[username] : 50000 }; },
-  readsOldPlay: () => false, wouldMigrate: async (u) => plat.migrates.has(u.username),
+  readsOldPlay: () => false, oldDayEnd: (d) => new Date(d + 'T23:59:59-03:00'), wouldMigrate: async (u) => plat.migrates.has(u.username),
   creditUserBalance: async (username, amount, jgId, opts) => {
     plat.calls++; plat.last = { username, amount, jgId, opts }; if (plat.gate) await plat.gate; /* `gate` = la plataforma tarda en contestar */ const u = users.find((x) => x.username === username); const platform = u && u.platform === 'partner' ? 'partner' : 'jugaygana';
     if (plat.queue.length) { const r = plat.queue.shift(); if (r === 'throw') throw new Error('socket hang up'); return r; }
@@ -99,7 +99,7 @@ const ctx = { require: (p) => { if (p.endsWith('SorteoEntry')) return SorteoEntr
   _nameMatch: (a, b) => { const n = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim(); const x = n(a), y = n(b); if (!x || !y) return false; if (x === y) return true; const sh = x.length <= y.length ? x : y, lg = x.length <= y.length ? y : x; return sh.length >= 5 && lg.includes(sh); },
   _createNotifBatchFromBody: async (body, by) => { store.batches.push({ body, by }); return { http: 200, body: { success: true, totals: { recipients: body.usernames.length } } }; },
   logger: { info() {}, warn(m) { store.warn = m; }, error(m) { store.err = m; } },
-  Transaction, User, uuidv4: () => 'id-' + Math.random().toString(16).slice(2), crypto: require('crypto'), setTimeout: (f, ms) => { if (ms <= 5000) Promise.resolve().then(f); return 0; }, setInterval: (f, ms) => { beats.push(f); return beats.length; }, clearInterval: (id) => { beats[id - 1] = null; }, console, Date, Math, Object, Array, JSON, Number, String, Boolean, Promise, Map, Set, RegExp, BigInt, Error, Buffer, isNaN, parseInt, parseFloat, process: { env: {} },
+  Transaction, User, uuidv4: () => 'id-' + Math.random().toString(16).slice(2), crypto: require('crypto'), setTimeout: (f, ms) => { if (ms <= 5000) Promise.resolve().then(f); return 0; }, setInterval: (f, ms) => { beats.push(f); return beats.length; }, clearInterval: (id) => { if (id) beats[id - 1] = null; }, clearTimeout: () => {}, console, Date, Math, Object, Array, JSON, Number, String, Boolean, Promise, Map, Set, RegExp, BigInt, Error, Buffer, isNaN, parseInt, parseFloat, process: { env: {} },
   sendNotificationToUsernames: async (U, names, title, body, data) => { store.pushes.push({ names, title, body, data }); return { success: true, successCount: names.length }; }, _emitAdminOnlyChatNote: async (id, u, t) => { store.notes.push(t); } };
 vm.createContext(ctx); vm.runInContext(block, ctx);
 const call = async (key, req) => {
@@ -152,6 +152,7 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
   console.log('✔ join: 400 sin celular verificado · ok mensual y gran');
   // --- motor
   await recalc(); const diag = store.config.sorteodiag; if (!diag || diag.lastError) throw new Error('tick: ' + JSON.stringify(diag));
+  { const e = await call('GET /api/admin/sorteos/engine'); assert.ok(e.out.engine && e.out.engine.running === false && e.out.diag && e.out.diag.runs && !e.out.config && !e.out.sorteos, '#225c: estado liviano del motor'); }
   const sc = (u, k, pk) => store.scores.find((s) => s.userId === u && s.key === k && (!pk || s.periodKey === pk));
   const lalo = sc('u1', 'mensual'); const juan = sc('u2', 'mensual'); const cfg = R.normalize({ enabled: true });
   const exp = R.computePoints(cfg.mensual, { days: { '2026-12-10': { wag: 0, dep: 50000 }, '2026-12-11': { wag: 0, dep: 50000 }, '2026-12-12': { wag: 0, dep: 50000 }, '2026-12-15': { wag: 1200000, dep: 0 } }, depositTotal: 150000, bonusGranted: 50000, deposits: 4 });
@@ -293,11 +294,11 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
   // #225b (A1): "no entró" es lo único que libera ⇒ NO se acepta mientras el intento es joven (puede seguir en vuelo en la plataforma)
   r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.status === 409 && r.out.code === 'PAY_SETTLING' && r.out.waitMin === 30 && /esperá 30 minutos/.test(r.out.error), JSON.stringify(r.out)); assert.ok(D().payHold[w.userId], 'sigue frenado');
   later(29); r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.status === 409 && r.out.waitMin === 1); later(2);
-  r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.out.success && r.out.entered === false, JSON.stringify(r.out)); assert.ok(!D().payHold[w.userId] && !D().payErr[w.userId] && D().payResolved[w.userId].length === 1 && D().payResolved[w.userId][0].entered === false && !D().credited && !D().paid, '"no entró": destrabado (queda en el historial)');
+  r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.out.success && r.out.entered === false, JSON.stringify(r.out)); assert.ok(!D().payHold[w.userId] && !D().payErr[w.userId] && D().payResolvedLog[w.userId].length === 1 && D().payResolvedLog[w.userId][0].entered === false && !D().credited && !D().paid, '"no entró": destrabado (queda en el historial)');
   r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(true)); assert.strictEqual(r.status, 400, 'sin nada en verificación no hay qué resolver');
   // (d) excepción a mitad de la llamada = tampoco se sabe ⇒ frenado; "no entró" otra vez
   plat.queue.push('throw'); r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'PAY_HOLD' && store.alerts.length === 2); assert.ok(/jugaygana\.io \(plataforma NUEVA\)/.test(store.alerts[1].c), 'M5: el aviso dice en qué plataforma fue el intento: ' + store.alerts[1].c);
-  later(31); r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.out.success); assert.strictEqual(D().payResolved[w.userId].length, 2, 'historial de resoluciones');
+  later(31); r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.out.success); assert.strictEqual(D().payResolvedLog[w.userId].length, 2, 'historial de resoluciones');
   // (e) se acredita en jugaygana.io pero la Transaction falla ⇒ 502 sin marcar pagado; el reintento NO vuelve a acreditar
   txFail = 1; r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.strictEqual(r.status, 502, JSON.stringify(r.out)); assert.ok(!D().paid && store.txs.length === 0 && store.credits.length === 1);
   assert.ok(D().credited[w.userId] && D().credited[w.userId].amount === 50000 && D().credited[w.userId].platform === 'partner' && !(D().payTry && D().payTry[w.userId]), '"acreditado" anotado antes de la Transaction; el intento se borra');
@@ -342,7 +343,7 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
     const c0 = plat.calls, cr0 = store.credits.length; r = await call('POST /api/admin/sorteos/:key/pay', midReq); assert.ok(r.status === 409 && r.out.code === 'PAY_HOLD' && plat.calls === c0 && store.alerts.length === 4, 'huérfano ⇒ frenado sin llamar a la plataforma');
     r = await call('POST /api/admin/sorteos/:key/pay-resolve', Object.assign({}, midReq, { body: Object.assign({}, midReq.body, { entered: true }) }));
     assert.ok(r.out.success && r.out.entered === true && r.out.paid.manualConfirm === true && r.out.paid.amount === 200000 && plat.calls === c0 && store.credits.length === cr0, '"ya entró": pagado sin mandar plata: ' + JSON.stringify(r.out));
-    assert.ok(M().paid.u1 && M().credited.u1.manual === true && !(M().payHold && M().payHold.u1) && !(M().payTry && M().payTry.u1) && M().payResolved.u1[M().payResolved.u1.length - 1].entered === true && M().payResolved.u1[M().payResolved.u1.length - 1].by === 'lalodj');
+    assert.ok(M().paid.u1 && M().credited.u1.manual === true && !(M().payHold && M().payHold.u1) && !(M().payTry && M().payTry.u1) && M().payResolvedLog.u1[M().payResolvedLog.u1.length - 1].entered === true && M().payResolvedLog.u1[M().payResolvedLog.u1.length - 1].by === 'lalodj');
     const t = store.txs.find((x) => x.id === 'srt-' + refM); assert.ok(t && t.amount === 200000 && t.metadata.manualConfirm === true, 'Transaction del premio confirmado a mano');
     r = await call('POST /api/admin/sorteos/:key/pay', midReq); assert.ok(r.out.alreadyPaid && plat.calls === c0); }
   Object.assign(users[0], { platform: 'partner' });
@@ -386,13 +387,44 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
     // M4: la plataforma dice que ENTRÓ pero no se puede anotar ⇒ mensaje y alerta verdaderos; sólo "Ya entró" lo resuelve
     resetPrize(); const realU = Config.collection.updateOne; let blocked = 0;
     Config.collection.updateOne = async (f, u, o) => { if (u.$set && Object.keys(u.$set).some((k) => k.includes('.credited.'))) { blocked++; throw new Error('base caída'); } return realU(f, u, o); };
-    const c1 = plat.calls, a2 = store.alerts.length; r = await call('POST /api/admin/sorteos/:key/pay', payReq); Config.collection.updateOne = realU;
+    let c1 = plat.calls; const a2 = store.alerts.length; r = await call('POST /api/admin/sorteos/:key/pay', payReq); Config.collection.updateOne = realU;
     assert.ok(r.status === 502 && r.out.code === 'CREDITED_UNSAVED' && /ENTRÓ/.test(r.out.error) && /Ya entró/.test(r.out.error) && !/ya quedó anotado/.test(r.out.error), JSON.stringify(r.out));
-    assert.ok(blocked === 4 && plat.calls === c1 + 1 && !D().credited && !D().paid && D().payTry[w.userId] && D().payHold[w.userId].entered === true, 'reintenta anotar 4 veces; queda trabado con el intento');
+    assert.ok(blocked >= 20 && plat.calls === c1 + 1 && !D().credited && !D().paid && D().payTry[w.userId] && D().payHold[w.userId].entered === true, 'reintenta anotar 4 veces; queda trabado con el intento');
     assert.ok(store.alerts.length === a2 + 1 && /ENTRÓ \(confirmado por la plataforma/.test(store.alerts[a2].c), store.alerts[a2].c);
     r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.code === 'PAY_HOLD' && plat.calls === c1 + 1);
     later(31); r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.status === 409 && /CONFIRMÓ/.test(r.out.error), 'confirmado por la plataforma: "No entró" nunca');
     r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(true)); assert.ok(r.out.success && r.out.paid.manualConfirm === false && D().credited[w.userId].platformConfirmed === true && plat.calls === c1 + 1, JSON.stringify(r.out));
+    { // P1: la plataforma CONFIRMA y la base se cae (failover): no se puede anotar ni `credited` ni la traba ⇒ el premio igual queda como ENTRÓ
+      const downActa = async (f, u, o) => { if (u.$set && Object.keys(u.$set).some((k) => /\.(credited|payHold|payErr)\./.test(k))) throw new Error('failover'); return realU(f, u, o); };
+      const mkKey = 'srtentered_' + ref.toLowerCase().replace(/[^a-z0-9_-]/g, '_'); const forget = () => vm.runInContext('_sorteoEnteredMem.clear()', ctx); // "otra instancia": sin la memoria de esta
+      // (a) el acta no acepta nada, pero el doc aparte sí
+      delete D().paid; delete D().credited; delete D().payHold; delete D().payResolvedLog; store.txs = store.txs.filter((t) => t.id !== 'srt-' + ref);
+      Config.collection.updateOne = downActa; let c2 = plat.calls, a3 = store.alerts.length; r = await call('POST /api/admin/sorteos/:key/pay', payReq); Config.collection.updateOne = realU;
+      assert.ok(r.status === 502 && r.out.code === 'CREDITED_UNSAVED' && plat.calls === c2 + 1 && store.alerts.length === a3 + 1, JSON.stringify(r.out));
+      assert.ok(D().payTry[w.userId] && !(D().payHold || {})[w.userId] && !D().credited, 'en el acta sólo quedó el intento'); assert.ok(store.config[mkKey] && store.config[mkKey].entered === true, 'la marca "entró" quedó en su doc aparte');
+      forget(); a3 = store.alerts.length; r = await call('POST /api/admin/sorteos/:key/pay', payReq);
+      assert.ok(r.status === 409 && r.out.code === 'PAY_HOLD' && r.out.hold.entered === true && /ENTRÓ/.test(r.out.error) && plat.calls === c2 + 1 && store.alerts.length === a3 + 1 && /ENTRÓ \(confirmado por la plataforma/.test(JSON.stringify(store.alerts[a3])), 'P1: el intento huérfano sabe que ENTRÓ: ' + JSON.stringify(r.out));
+      assert.strictEqual(D().payHold[w.userId].entered, true); later(45);
+      r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.status === 409 && /CONFIRMÓ/.test(r.out.error), '"No entró" nunca');
+      // (b) la traba genérica ya estaba anotada por otra instancia antes de que llegara la marca ⇒ igual manda la marca
+      D().payHold[w.userId] = { at: fixed.toISOString(), tryAt: fixed.toISOString(), by: 'x', ref, amount: 50000, platform: 'partner', error: 'genérico' }; later(45); forget();
+      r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.status === 409 && /CONFIRMÓ/.test(r.out.error), 'traba genérica + marca aparte: "No entró" rechazado');
+      r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.hold.entered === true && D().payHold[w.userId].entered === true && plat.calls === c2 + 1, 'la traba se pasa a ENTRÓ');
+      r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(true)); assert.ok(r.out.success && D().credited[w.userId].platformConfirmed === true && D().credited[w.userId].manual === false && D().paid[w.userId] && plat.calls === c2 + 1, JSON.stringify(r.out));
+      // (c) la base ENTERA caída (tampoco el doc aparte): queda en la memoria de esta instancia + aviso; el huérfano igual sabe
+      delete D().paid; delete D().credited; delete D().payHold; delete store.config[mkKey]; store.txs = store.txs.filter((t) => t.id !== 'srt-' + ref); forget();
+      const realSet = Config.set; let setTries = 0; Config.set = async () => { setTries++; throw new Error('failover'); }; Config.collection.updateOne = downActa; a3 = store.alerts.length;
+      r = await call('POST /api/admin/sorteos/:key/pay', payReq); Config.collection.updateOne = realU; Config.set = realSet;
+      assert.ok(r.status === 502 && r.out.code === 'CREDITED_UNSAVED' && plat.calls === c2 + 2 && store.alerts.length === a3 + 1 && setTries >= 20 && !store.config[mkKey], 'todo caído: el aviso sale igual y se insistió con la marca');
+      later(45); r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); assert.ok(r.status === 409 && /CONFIRMÓ/.test(r.out.error) && D().payTry[w.userId], 'misma instancia: "No entró" rechazado por la marca en memoria');
+      r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.status === 409 && r.out.hold.entered === true && plat.calls === c2 + 2);
+      r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(true)); assert.ok(r.out.success && D().paid[w.userId] && plat.calls === c2 + 2); forget();
+      // si no se puede LEER la marca, nada se libera
+      delete D().paid; delete D().credited; store.txs = store.txs.filter((t) => t.id !== 'srt-' + ref); D().payTry = { [w.userId]: { at: '2027-01-01T00:00:00.000Z', by: 'x', ref, amount: 50000, platform: 'partner', tryId: 'z' } };
+      const realF = Config.findOne; Config.findOne = (f) => (String(f.key).startsWith('srtentered_') ? { lean: async () => { throw new Error('db caída'); } } : realF(f));
+      r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(false)); Config.findOne = realF; assert.ok(r.status === 500 && D().payTry[w.userId], 'sin poder leer la marca no se destraba');
+      r = await call('POST /api/admin/sorteos/:key/pay-resolve', resReq(true)); assert.ok(r.out.success); c1 = plat.calls - 1; // (el bloque que sigue compara contra c1 + 1)
+    }
     // M3: `credited` + `payHold` a la vez NO es un callejón: pagar termina el registro y limpia la traba
     delete D().paid; store.txs = store.txs.filter((t) => t.id !== 'srt-' + ref); D().payHold = { [w.userId]: { at: fixed.toISOString(), by: 'x', ref, amount: 50000, platform: 'partner', error: 'viejo' } };
     r = await call('POST /api/admin/sorteos/:key/pay', payReq); assert.ok(r.out.success && D().paid[w.userId] && !D().payHold[w.userId] && plat.calls === c1 + 1, 'M3: ' + JSON.stringify(r.out));
@@ -434,15 +466,35 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
     assert.ok(y.rows.get('mud1').st.oldFinal === false && y.rows.get('mud1').st.oldWag === 40000 && y.rows.get('mud1').wagered === 40000 + 50000, 'mudado + lectura vacía: queda lo anterior y NO es su lectura única');
     plat.oldHook = () => ({ success: true, wagered: 45000 }); later(40); y = await ctx._sorteoStats([{ _id: 'mud1', username: 'mud1' }], P, endU, new Map([['mud1', { stat: y.rows.get('mud1').st }]]), 'nadie', new Set());
     assert.ok(y.rows.get('mud1').st.oldFinal === true && y.rows.get('mud1').wagered === 95000); plat.readsOldPlay = keepR;
+    { // P5: la lectura ÚNICA de un mudado no queda en 0 por dos vacíos seguidos: tienen que estar separados por 24 h
+      const kr = plat.readsOldPlay; plat.readsOldPlay = () => true; plat.oldHook = () => ({ success: false, kind: 'player', code: 'empty', error: 'respuesta sin totales' });
+      const mc = [{ _id: 'mud1', username: 'mud1' }]; const go = async (st) => (await ctx._sorteoStats(mc, P, new RealDate(Math.min(fixed.getTime(), P.end.getTime())), new Map(st ? [['mud1', { stat: st }]] : []), 'nadie', new Set())).rows.get('mud1').st;
+      at('2027-01-20T12:00:00Z'); let ms1 = await go(null); assert.ok(ms1.oldFinal === false && ms1.oldEmptyC === 1 && ms1.oldEmptyAt);
+      later(60); ms1 = await go(ms1); assert.ok(ms1.oldFinal === false && ms1.oldEmptyC === 1, 'P5: 2º vacío una hora después NO lo fija en 0');
+      later(22 * 60); ms1 = await go(ms1); assert.strictEqual(ms1.oldFinal, false, 'a las 23 h tampoco');
+      later(90); ms1 = await go(ms1); assert.ok(ms1.oldFinal === true && ms1.oldWag === 0, 'vacío de nuevo pasadas 24 h del primero ⇒ recién ahí 0 definitivo');
+      // y un dato real en el medio corta la cuenta
+      at('2027-01-20T12:00:00Z'); ms1 = await go(null); plat.oldHook = () => ({ success: true, wagered: 30000 }); later(60); ms1 = await go(ms1); assert.ok(ms1.oldFinal === true && ms1.oldWag === 30000 && ms1.oldEmptyC === 0 && ms1.oldEmptyAt === null);
+      plat.readsOldPlay = kr; plat.oldHook = null;
+    }
     // M1: un ANOTADO que pasó días sin leerse ⇒ se pide el acumulado al fin de cada día faltante y va día por día (`cumFill`)
     at('2027-01-15T15:00:00Z'); const byDay = { '2027-01-11': 120000, '2027-01-12': 200000, '2027-01-13': 200000, '2027-01-14': 310000 }; const asked = [];
-    plat.oldHook = (u, to) => { const d = new RealDate(to).toISOString(); asked.push(d); return { success: true, wagered: d.endsWith('T23:59:59.000Z') ? byDay[d.slice(0, 10)] : 400000 }; };
+    // #225c (C1): el doble responde por INSTANTE (apuestas con hora argentina). La de las 22:30 del día 11 es del día 11: con el
+    // "fin de día" en UTC (20:59 ART) caía en el 12.
+    const bets = [['2027-01-10T12:00:00-03:00', 100000], ['2027-01-11T22:30:00-03:00', 20000], ['2027-01-12T21:30:00-03:00', 80000], ['2027-01-14T23:00:00-03:00', 110000], ['2027-01-15T10:00:00-03:00', 90000]].map(([t, v]) => [new RealDate(t).getTime(), v]);
+    const upTo = (to) => bets.filter((b) => b[0] <= new RealDate(to).getTime()).reduce((a, b) => a + b[1], 0);
+    plat.oldHook = (u, to) => { asked.push(new RealDate(to).toISOString()); return { success: true, wagered: upTo(to) }; };
     const stJ = { plat: 'old', oldWag: 100000, oldAt: '2027-01-11T12:00:00.000Z', oldDay: '2027-01-11' };
     y = await ctx._sorteoStats(one, P, new RealDate(fixed), new Map([['bien0', { stat: stJ }]]), 'nadie', new Set(['bien0'])); b0 = y.rows.get('bien0');
-    assert.strictEqual(JSON.stringify(b0.cumFill), JSON.stringify(byDay)); assert.ok(b0.wagered === 400000 && b0.st.oldDay === '2027-01-15' && asked.length === 5, 'M1: 4 días + la lectura normal');
+    assert.strictEqual(JSON.stringify(b0.cumFill), JSON.stringify(byDay)); assert.ok(b0.wagered === 400000 && b0.st.oldDay === '2027-01-15' && asked.length === 5, 'M1: 4 días + la lectura normal'); assert.strictEqual(asked.filter((x) => x.endsWith('T02:59:59.000Z')).length, 4, 'C1: cada día se pide hasta las 23:59:59 de ARGENTINA: ' + asked.join());
     asked.length = 0; y = await ctx._sorteoStats(one, P, new RealDate(fixed), new Map([['bien0', { stat: stJ }]]), 'nadie', new Set()); assert.ok(y.rows.get('bien0').cumFill === null && asked.length === 1, 'no anotado: una sola consulta (queda junto)');
+    // P3: el "día por día" es todo o nada, pero con salida: a la 2ª falla se guarda la lectura buena SIN repartir
     plat.oldHook = (u, to) => (new RealDate(to).toISOString().startsWith('2027-01-13') ? { success: false, kind: 'net', error: 'HTTP 503' } : { success: true, wagered: 400000 });
-    y = await ctx._sorteoStats(one, P, new RealDate(fixed), new Map([['bien0', { stat: stJ }]]), 'nadie', new Set(['bien0'])); assert.ok(y.rows.get('bien0').st.oldWag === 100000 && y.rows.get('bien0').st.oldDay === '2027-01-11' && y.rows.get('bien0').st.oldFails === 1, 'M1: si un día falla no se guarda nada (se reintenta entero)');
+    y = await ctx._sorteoStats(one, P, new RealDate(fixed), new Map([['bien0', { stat: stJ }]]), 'nadie', new Set(['bien0'])); b0 = y.rows.get('bien0');
+    assert.ok(b0.st.oldWag === 100000 && b0.st.oldDay === '2027-01-11' && b0.st.oldFails === 1 && b0.st.oldFillFails === 1 && b0.cumFill === null, '1ª falla de un día: no se guarda nada (se reintenta entero)');
+    later(40); y = await ctx._sorteoStats(one, P, new RealDate(fixed), new Map([['bien0', { stat: b0.st }]]), 'nadie', new Set(['bien0'])); b0 = y.rows.get('bien0');
+    assert.ok(b0.st.oldWag === 400000 && b0.st.oldDay === '2027-01-15' && b0.cumFill === null && b0.st.oldFillFails === 0 && b0.st.oldFails === 0 && y.info.oldLumped === 1 && y.info.oldOk === 1, 'P3: 2ª falla ⇒ se guarda sin repartir y se reinicia: ' + JSON.stringify(b0.st));
+    at('2027-01-15T15:00:00Z');
     // el motor reparte esos días: con techo diario, lo recuperado día por día suma más que todo junto en un día
     const cfgM = R.normalize({ enabled: true }).mensual; const days = (cum) => { const o = {}; let last = 0; for (const k of Object.keys(cum).sort()) { o[k] = { wag: Math.max(0, cum[k] - last), dep: 0 }; last = Math.max(last, cum[k]); } return o; };
     const spread = R.computePoints(cfgM, { days: days(Object.assign({ '2027-01-10': 0 }, byDay, { '2027-01-15': 400000 })), depositTotal: 500000, bonusGranted: 0, deposits: 3 }); const lump = R.computePoints(cfgM, { days: days({ '2027-01-10': 0, '2027-01-15': 400000 }), depositTotal: 500000, bonusGranted: 0, deposits: 3 });
@@ -460,7 +512,11 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
     const bad = async (rows, ids) => { store.bank = rows; later(2); const o = [...(await ctx._sorteoBankMulti(ids))].sort().join(); store.bank = []; return o; };
     assert.strictEqual(await bad([{ fromKey: 'JUAN PEREZ', fromCUIT: '20-11111111-1', matchedUserId: 'u1' }, { fromKey: 'JUAN A PEREZ', fromCUIT: '20111111111', matchedUserId: 'u2' }], ['u1', 'u2']), 'u1,u2', 'mismo CUIT (con y sin guiones), nombre distinto ⇒ misma persona');
     assert.strictEqual(await bad([{ fromKey: 'JUAN PEREZ', fromCUIT: '20111111111', matchedUserId: 'u1' }, { fromKey: 'JUAN PEREZ', fromCUIT: '20222222222', matchedUserId: 'u2' }], ['u1', 'u2']), '', 'homónimos con CUIT distinto ⇒ NO se excluye');
-    assert.strictEqual(await bad([{ fromKey: 'JUAN PEREZ', fromCUIT: '20111111111', matchedUserId: 'u1' }, { fromKey: 'JUAN PEREZ', matchedUserId: 'u2' }], ['u1', 'u2']), 'u1,u2', 'mismo nombre y uno sin CUIT ⇒ cuenta (como _bankIdentityOr)');
+    assert.strictEqual(await bad([{ fromKey: 'JUAN PEREZ', fromCUIT: '20111111111', matchedUserId: 'u1' }, { fromKey: 'JUAN PEREZ', matchedUserId: 'u2' }], ['u1', 'u2']), '', 'P6: mismo nombre, uno con CUIT y el otro sin ⇒ duda ⇒ NO se excluye');
+    assert.strictEqual(await bad([{ fromKey: 'JUAN PEREZ', matchedUserId: 'u1' }, { fromKey: 'JUAN PEREZ', matchedUserId: 'u2' }], ['u1', 'u2']), 'u1,u2', 'P6: mismo nombre y NINGUNO con CUIT ⇒ cuenta (como antes de tener CUIT)');
+    assert.strictEqual(await bad([{ fromKey: 'A', fromCUIT: '20-11111111-1', matchedUserId: 'u1' }, { fromKey: 'B', fromCUIT: '20111111111', matchedUserId: 'u2' }], ['u1']), 'u1', 'P6: el CUIT se compara sólo por dígitos aunque la otra cuenta no esté en la lista');
+    assert.strictEqual(await bad([{ fromKey: 'A', fromCUIT: '20111111111', matchedUserId: 'u1' }, { fromKey: 'B', fromCUIT: '20-11111111-1', matchedUserId: 'u2' }], ['u1']), 'u1', 'ídem al revés (guardado con guiones)');
+    assert.strictEqual(await bad([{ fromKey: 'JUAN PEREZ', fromCUIT: '20111111111', matchedUserId: 'u1' }, { fromKey: 'JUAN PEREZ', matchedUserId: 'u1' }, { fromKey: 'JUAN PEREZ', matchedUserId: 'u2' }], ['u1', 'u2']), 'u1,u2', 'los dos tienen un movimiento sin CUIT con ese nombre');
     assert.strictEqual(await bad([{ fromKey: 'NUESTRA SALA SA', matchedUserId: 'u1' }, { fromKey: 'NUESTRA SALA SA', matchedUserId: 'u3' }, { fromKey: 'NUESTRA SALA', matchedUserId: 'u2' }], ['u1', 'u2', 'u3']), '', 'titular propio (cuenta hgcash, parecido) ⇒ no es multicuenta');
     assert.strictEqual(await bad([{ fromKey: 'X', fromCUIT: '30712345678', matchedUserId: 'u1' }, { fromKey: 'Y', fromCUIT: '30-71234567-8', matchedUserId: 'u2' }], ['u1', 'u2']), '', 'CUIT propio (cuenta Finpro de SSM) ⇒ no cuenta');
     store.config.ourHolders = ['Caja Chica SRL', '27-33333333-3']; assert.strictEqual(await bad([{ fromKey: 'CAJA CHICA SRL', matchedUserId: 'u1' }, { fromKey: 'CAJA CHICA SRL', matchedUserId: 'u2' }, { fromKey: 'Z', fromCUIT: '27333333333', matchedUserId: 'u1' }, { fromKey: 'W', fromCUIT: '27333333333', matchedUserId: 'u3' }], ['u1', 'u2', 'u3']), '', "Config['ourHolders'] (nombre y CUIT a mano)"); delete store.config.ourHolders; later(2);

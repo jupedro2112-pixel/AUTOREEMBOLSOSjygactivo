@@ -118,7 +118,10 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   ("ya entró" / "no entró"): **nunca agregar un reintento automático ni borrar `payTry` / `payHold` por otro camino.** #225b: el lock
   del pago dura 30 min y se renueva con un latido mientras la plataforma no contesta; "No entró" se rechaza si el intento tiene menos
   de 30 min, si existe la Transaction o si la plataforma confirmó — **no acortar esas esperas**; `credited` se anota mirando
-  `matchedCount` (otro intento ya anotado = "POSIBLE PAGO DOBLE" en `payDouble`). Lo apostado sale de `_sorteoStats` (jugaygana.io por
+  `matchedCount` (otro intento ya anotado = "POSIBLE PAGO DOBLE" en `payDouble`). #225c: si la plataforma confirmó y la base no deja
+  anotar, queda la marca aparte `_sorteoEnteredGet(ref)` (`Config['srtentered_<ref>']` + memoria): **todo camino nuevo que libere o
+  reintente un premio la consulta primero.** El "día por día" de la vieja pide cada día con `plat.oldDayEnd(d)` (fin del día
+  ARGENTINO según el formato de fechas activo), nunca con `d + 'T23:59:59Z'`. Lo apostado sale de `_sorteoStats` (jugaygana.io por
   lote; la vieja cada 6 h por jugador, cola por último intento con espera creciente) y **nunca baja**: una lectura menor o sin totales
   (`plat.getOldWagered` → `code:'empty'`) es una lectura fallida, no un 0. La huella del 1° premio espera la lectura final de todos
   (`stat.final`). Detalle en `docs/ARCHITECTURE.md` §12. Tests: `node scripts/test-sorteos-{rules,server,platform,front}.js`.

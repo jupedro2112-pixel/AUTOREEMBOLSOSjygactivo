@@ -16515,9 +16515,9 @@ function _srtRender() {
     const c = _srtData.config, d = _srtData.sorteos || {}, diag = _srtData.diag || {}; const m = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR'); const n = (x) => Number(x || 0).toLocaleString('es-AR');
     const f = (dt) => dt ? new Date(dt).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
     const st = { soon: '⏳ Todavía no empezó', live: '🟢 EN CURSO', closed: '🔴 Cerrado' };
-    const run = (k) => { const x = diag.runs && diag.runs[k]; if (!x) return 'sin corrida'; if (x.error) return '❌ ' + escapeHtml(x.error); if (x.skipped) return '— ' + escapeHtml(x.skipped); const o = x.stats || {}; return n(x.candidates) + ' jugadores con carga · ' + n(x.scored) + ' puntuados · ' + Math.round((x.ms || 0) / 1000) + ' s' + (o.partner != null ? ' · jugaygana.io: ' + n(o.partner) + ' · JUGAYGANA vieja: ' + n(o.oldOk) + ' leídos' + (o.oldFail ? ', ' + n(o.oldFail) + ' fallaron' : '') + (o.oldLeft ? ', ' + n(o.oldLeft) + ' quedan para la próxima pasada' : '') + (o.oldBackoff ? ', ' + n(o.oldBackoff) + ' en espera por fallas' : '') + (o.oldErr ? ' (' + escapeHtml(String(o.oldErr).slice(0, 80)) + ')' : '') + (o.noId ? ' · <b style="color:#f59e0b">' + n(o.noId) + ' sin id de JUGAYGANA (cuentan 0 apostado)</b>' : '') + (o.oldFailing ? ' · <b style="color:#f59e0b">' + n(o.oldFailing) + ' que vienen fallando 3 veces o más</b>' : '') : ''); };
+    const run = (k) => { const x = diag.runs && diag.runs[k]; if (!x) return 'sin corrida'; if (x.error) return '❌ ' + escapeHtml(x.error); if (x.skipped) return '— ' + escapeHtml(x.skipped); const o = x.stats || {}; return n(x.candidates) + ' jugadores con carga · ' + n(x.scored) + ' puntuados · ' + Math.round((x.ms || 0) / 1000) + ' s' + (o.partner != null ? ' · jugaygana.io: ' + n(o.partner) + ' · JUGAYGANA vieja: ' + n(o.oldOk) + ' leídos' + (o.oldFail ? ', ' + n(o.oldFail) + ' fallaron' : '') + (o.oldLeft ? ', ' + n(o.oldLeft) + ' quedan para la próxima pasada' : '') + (o.oldBackoff ? ', ' + n(o.oldBackoff) + ' en espera por fallas' : '') + (o.oldLumped ? ', ' + n(o.oldLumped) + ' guardados sin repartir por día' : '') + (o.oldErr ? ' (' + escapeHtml(String(o.oldErr).slice(0, 80)) + ')' : '') + (o.noId ? ' · <b style="color:#f59e0b">' + n(o.noId) + ' sin id de JUGAYGANA (cuentan 0 apostado)</b>' : '') + (o.oldFailing ? ' · <b style="color:#f59e0b">' + n(o.oldFailing) + ' que vienen fallando 3 veces o más</b>' : '') : ''); };
     const head = '<div class="card" style="margin-bottom:1rem"><div style="display:flex;gap:1.2rem;flex-wrap:wrap;align-items:center"><label><input type="checkbox" id="srtOn" ' + (c.enabled ? 'checked' : '') + ' onchange="sorteosSave({enabled:this.checked})"> <b>Sorteos visibles en la app</b></label>' +
-        '<span style="color:#888;font-size:.85rem">🛠 Motor: ' + ((_srtData.engine || {}).running ? '<b style="color:#f59e0b">⏳ calculando ahora…</b> · ' : '') + 'último cálculo ' + f(diag.lastTickAt) + (diag.lastError ? ' · <b style="color:#ff8080">' + escapeHtml(diag.lastError) + '</b>' : ' · sin errores') + '</span></div>' +
+        '<span id="srtEngineLine" style="color:#888;font-size:.85rem">' + _srtEngineHtml(_srtData.engine, diag) + '</span></div>' +
         '<div style="margin-top:.5rem;font-size:.85rem;color:#888">Requisitos para anotarse: ' + ['app', 'notif', 'telegram', 'phone', 'deposit', 'week'].map((k) => '<label style="margin-right:.8rem"><input type="checkbox" ' + (c.requirements[k] ? 'checked' : '') + ' onchange="sorteosSave({requirements:{' + k + ':this.checked}})"> ' + ({ app: 'app instalada', notif: 'notificaciones', telegram: 'unirse a la Comunidad (lo declara el cliente)', phone: 'número de celular cargado', deposit: 'una carga real', week: 'cuenta con 7 días (seguridad)' })[k] + '</label>').join('') + '</div>' +
         '<div style="margin-top:.5rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center;font-size:.85rem"><span title="Se cambia en COMANDOS → Rollover de regalos y bonos → Premios de sorteos. Sólo se aplica a los clientes que ya están en jugaygana.io; en la JUGAYGANA vieja el premio entra siempre libre. El aviso al cliente y las Bases dicen el que se aplica.">💸 Rollover de los premios en plata: <b>' + (Number(_srtData.prizeRollover) > 0 ? n(_srtData.prizeRollover) + 'x (en jugaygana.io)' : 'sin rollover (retirable)') + '</b> <small style="color:#888">· se cambia en COMANDOS → Rollover de regalos y bonos</small></span>' +
         '<label title="Lunes 12 h y 19 h: aviso (push + mensaje en el chat con botón) a quien cargó en 30 días y no se anotó al mensual"><input type="checkbox" ' + ((c.nudge || {}).enabled ? 'checked' : '') + ' onchange="sorteosSave({nudge:{enabled:this.checked}})"> 📣 Aviso semanal (lunes)</label>' +
@@ -16593,8 +16593,8 @@ function _srtRender() {
     if (!_srtData.canEdit) box.querySelectorAll('input,button.btn-primary').forEach((el) => { if (el.id !== 'srtTkQ') el.disabled = true; });
 }
 async function sorteosSave(patch) {
-    try { const r = await authFetch('/api/admin/sorteos', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config: patch }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast('💾 Guardado', 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); }
+    try { const r = await authFetch('/api/admin/sorteos', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config: patch }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); _srtToast('💾 Guardado', 'success'); loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); }
 }
 function sorteosSaveForm(k) {
     const v = (id) => { const el = document.getElementById(id); return el ? el.value : undefined; }; const nn = (id) => Number(v(id)); const ck = (id) => !!(document.getElementById(id) || {}).checked;
@@ -16608,46 +16608,65 @@ function sorteosSaveForm(k) {
 // adjuntar foto de un premio desde el panel (se guarda en la base y se sirve por /api/sorteos/img/:id)
 function sorteosPrizeUpload(k, pos, input) {
     const f = input && input.files && input.files[0]; if (!f) return;
-    if (f.size > 600 * 1024) { showToast('La foto pesa ' + Math.round(f.size / 1024) + ' KB: achicala a menos de 600 KB', 'error'); input.value = ''; return; }
+    if (f.size > 600 * 1024) { _srtToast('La foto pesa ' + Math.round(f.size / 1024) + ' KB: achicala a menos de 600 KB', 'error'); input.value = ''; return; }
     const rd = new FileReader();
     rd.onload = async function () {
-        try { const r = await authFetch('/api/admin/sorteos/prize-image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: k, pos: pos, dataUrl: rd.result }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast('📎 Foto del premio ' + pos + ' subida', 'success'); loadSorteos(); }
-        catch (e) { showToast(e.message, 'error'); }
+        try { const r = await authFetch('/api/admin/sorteos/prize-image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: k, pos: pos, dataUrl: rd.result }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); _srtToast('📎 Foto del premio ' + pos + ' subida', 'success'); loadSorteos(); }
+        catch (e) { _srtToast(e.message, 'error'); }
     };
     rd.readAsDataURL(f);
 }
 // #225: REINICIAR ACTIVACIÓN del sorteo de la pestaña (admin general).
 async function sorteosReactivate() {
     if (!confirm('¿Reiniciar la activación de este sorteo DESDE AHORA?\n\nLos períodos que cerraron antes de este momento NO se van a sortear nunca (ni solos ni desde el panel). El período en curso sigue normal.\n\nUsalo si los sorteos estuvieron apagados y no querés sortear lo que quedó atrás.')) return;
-    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/reactivate', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast('⏮ Activación reiniciada', 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); }
+    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/reactivate', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); _srtToast('⏮ Activación reiniciada', 'success'); loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); }
 }
 window.sorteosReactivate = sorteosReactivate;
-// #225b: la pasada corre en segundo plano en el server (puede tardar varios minutos con la JUGAYGANA vieja); acá se consulta hasta que termina.
+// Renglón "Motor" (lo único que se actualiza mientras corre una pasada). `hint` = aviso clickeable para recargar la sección.
+function _srtEngineHtml(engine, diag, hint) {
+    const f = (t) => (t ? escapeHtml(new Date(t).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })) : '—'); diag = diag || {};
+    return '🛠 Motor: ' + ((engine || {}).running ? '<b style="color:#f59e0b">⏳ calculando ahora…</b> · ' : '') + 'último cálculo ' + f(diag.lastTickAt) + (diag.lastError ? ' · <b style="color:#ff8080">' + escapeHtml(diag.lastError) + '</b>' : ' · sin errores') +
+        (hint ? ' · <a href="#" onclick="loadSorteos();return false" style="color:#f59e0b;font-weight:700">✅ pasada terminada: tocá para actualizar</a>' : '');
+}
+// Los textos de los avisos de esta sección pueden traer texto del servidor / de la plataforma: `showToast` usa innerHTML ⇒ siempre escapados.
+function _srtToast(msg, type) { showToast(escapeHtml(String(msg == null ? '' : msg)), type); }
+// La pasada corre en segundo plano en el server (puede tardar varios minutos con la JUGAYGANA vieja). #225c: mientras tanto se consulta
+// el estado LIVIANO del motor y se actualiza SÓLO el renglón "Motor" (no se rearma la sección: no se pierde lo que se está escribiendo);
+// al terminar se recarga una vez, salvo que haya un campo en uso (ahí queda el aviso "tocá para actualizar"). Salir de la sección corta la consulta.
 let _srtRecalcPoll = null;
+function _srtRecalcStop() { if (_srtRecalcPoll) { clearInterval(_srtRecalcPoll); _srtRecalcPoll = null; } }
 async function sorteosRecalc() {
-    if (_srtRecalcPoll) { showToast('Ya se está recalculando: esperá a que termine.', 'info'); return; }
+    if (_srtRecalcPoll) { _srtToast('Ya se está recalculando: esperá a que termine.', 'info'); return; }
     const before = _srtData && _srtData.diag ? String(_srtData.diag.lastTickAt || '') : '';
     try { const r = await authFetch('/api/admin/sorteos/recalc', { method: 'POST' }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); }
-    catch (e) { showToast(e.message, 'error'); return; }
-    showToast('↻ Recalculando en segundo plano (puede tardar varios minutos). El panel avisa cuando termina.', 'info');
-    let tries = 0;
+    catch (e) { _srtToast(e.message, 'error'); return; }
+    _srtToast('↻ Recalculando en segundo plano (puede tardar varios minutos). El panel avisa cuando termina.', 'info');
+    let tries = 0, busy = false;
     _srtRecalcPoll = setInterval(async () => {
-        tries++;
+        const sec = document.getElementById('sorteosSection'); const box = document.getElementById('srtAdmin');
+        if (!sec || !sec.classList.contains('active') || !box) { _srtRecalcStop(); return; } // se fue de la sección
+        if (busy) return; busy = true; tries++;
         try {
-            const r = await authFetch('/api/admin/sorteos'); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error');
-            _srtData = j; if (document.getElementById('sorteosSection') && document.getElementById('sorteosSection').classList.contains('active')) _srtRender();
+            const r = await authFetch('/api/admin/sorteos/engine'); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error');
             const done = !(j.engine && j.engine.running) && (String((j.diag || {}).lastTickAt || '') !== before || tries >= 3);
-            if (done || tries > 240) { clearInterval(_srtRecalcPoll); _srtRecalcPoll = null; const le = (j.diag || {}).lastError; showToast(tries > 240 ? 'La pasada sigue corriendo: volvé a mirar más tarde.' : (le ? '⚠️ Pasada terminada con avisos: ' + le : '✅ Puntos recalculados'), le || tries > 240 ? 'info' : 'success'); }
-        } catch (_) { if (tries > 240) { clearInterval(_srtRecalcPoll); _srtRecalcPoll = null; } }
+            const line = document.getElementById('srtEngineLine');
+            if (done || tries > 240) {
+                _srtRecalcStop(); const le = (j.diag || {}).lastError;
+                _srtToast(tries > 240 && !done ? 'La pasada sigue corriendo: volvé a mirar más tarde.' : (le ? '⚠️ Pasada terminada con avisos: ' + le : '✅ Puntos recalculados'), le || !done ? 'info' : 'success');
+                const typing = document.activeElement && box.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+                if (done && !typing) loadSorteos(); else if (line) line.innerHTML = _srtEngineHtml(j.engine, j.diag, done);
+            } else if (line) line.innerHTML = _srtEngineHtml(j.engine, j.diag, false);
+        } catch (_) { if (tries > 240) _srtRecalcStop(); }
+        finally { busy = false; }
     }, 5000);
 }
 // huella / revelado del sorteo del 1° premio o quincenal
 async function sorteosDrawStep(kind, date, step, periodKey) {
     const what = kind === 'mid' ? 'el quincenal del ' + date : 'el 1° premio';
     if (!confirm(step === 'commit' ? '¿Publicar AHORA la huella de ' + what + '? Congela la lista de tickets que pueden ganar. Los clientes la ven en la app.' : '¿Revelar la semilla y sortear ' + what + '? El ganador recibe la push y queda escrito; no se puede deshacer.')) return;
-    try { const body = { kind }; if (kind === 'mid') body.date = date; if (periodKey) body.periodKey = periodKey; const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/draw/' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast(step === 'commit' ? '🔏 Huella publicada (' + (j.draw.total || 0) + ' tickets)' : (j.draw.winner ? '🏆 Ticket #' + j.draw.winner.n + ' → ' + j.draw.winner.username : 'Sin ganador'), 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); }
+    try { const body = { kind }; if (kind === 'mid') body.date = date; if (periodKey) body.periodKey = periodKey; const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/draw/' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); _srtToast(step === 'commit' ? '🔏 Huella publicada (' + (j.draw.total || 0) + ' tickets)' : (j.draw.winner ? '🏆 Ticket #' + j.draw.winner.n + ' → ' + j.draw.winner.username : 'Sin ganador'), 'success'); loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); }
 }
 async function sorteosTicketsSearch() {
     const q = (document.getElementById('srtTkQ') || {}).value || ''; const box = document.getElementById('srtTkRes'); if (!box) return; box.innerHTML = 'Buscando…';
@@ -16659,8 +16678,8 @@ window.sorteosDrawStep = sorteosDrawStep; window.sorteosTicketsSearch = sorteosT
 async function sorteosDraw(periodKey, step) { // #225: huella (congela la lista) → semilla; una sola vez, sin repetir
     if (step === 'discard' && !confirm('¿Descartar la huella vieja del sorteo de ' + periodKey + '? No se reveló ni se pagó nada; después se vuelve a publicar con la versión actual.')) return;
     if (step !== 'discard' && !confirm(step === 'commit' ? '¿Publicar la huella del sorteo de ' + periodKey + '? Congela la lista de participantes; los clientes la ven en la app.' : '¿Revelar la semilla y sortear ' + periodKey + '? Los ganadores salen en la app con el nombre tapado. No se puede repetir.')) return;
-    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/draw-extra', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ periodKey, step }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast(step === 'discard' ? '🗑 Huella vieja descartada' : step === 'commit' ? '🔏 Huella publicada (' + (j.draw.count || 0) + ' participantes)' : '🎲 ' + (j.draw.winners || []).length + ' ganadores sorteados', 'success'); _srtSub = 'extra'; loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); }
+    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/draw-extra', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ periodKey, step }) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); _srtToast(step === 'discard' ? '🗑 Huella vieja descartada' : step === 'commit' ? '🔏 Huella publicada (' + (j.draw.count || 0) + ' participantes)' : '🎲 ' + (j.draw.winners || []).length + ' ganadores sorteados', 'success'); _srtSub = 'extra'; loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); }
 }
 // #225: celda de ACREDITACIÓN de un premio en plata (SORTEO EXTRA o quincenal). Un premio se paga una sola vez; si el intento quedó
 // dudoso (`payHold`, o un `payTry` que quedó a medias) NO hay botón de pagar: sólo "ya entró" / "no entró" (admin general).
@@ -16691,21 +16710,21 @@ function _srtPayCell(d, userId, kind, pk, date) {
 async function sorteosPay(kind, periodKey, date, userId, btn) {
     if (!confirm('¿Acreditar este premio en el saldo del cliente?\n\nSe paga una sola vez. Si la plataforma no contesta claro, queda frenado para revisar (no se reintenta solo).')) return;
     if (btn) btn.disabled = true;
-    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/pay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, periodKey, date, userId }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); showToast(j.alreadyPaid ? 'Ya estaba acreditado' : '💸 Premio acreditado', 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); if (btn) btn.disabled = false; loadSorteos(); }
+    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/pay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, periodKey, date, userId }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); _srtToast(j.alreadyPaid ? 'Ya estaba acreditado' : '💸 Premio acreditado', 'success'); loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); if (btn) btn.disabled = false; loadSorteos(); }
 }
 // #225: resolver un premio frenado. entered=true ⇒ "ya entró" (se marca pagado SIN mandar plata); false ⇒ "no entró" (se destraba).
 async function sorteosPayResolve(kind, periodKey, date, userId, entered, btn) {
     if (!confirm(entered ? '¿Confirmás que el premio YA ENTRÓ en el saldo del cliente?\n\nSe marca como pagado y NO se manda plata. Hacelo sólo si lo viste en la plataforma.' : '¿Confirmás que el premio NO ENTRÓ?\n\nSe destraba y vas a poder acreditarlo de nuevo. Si en realidad había entrado, el cliente cobra DOS veces: revisá bien el saldo y los movimientos (en la plataforma donde fue el intento) antes.')) return;
     if (btn) btn.disabled = true;
-    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/pay-resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, periodKey, date, userId, entered: !!entered }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); showToast(entered ? '✅ Marcado como pagado' : '↩️ Destrabado: ya se puede acreditar', 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); if (btn) btn.disabled = false; loadSorteos(); }
+    try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/pay-resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, periodKey, date, userId, entered: !!entered }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); _srtToast(entered ? '✅ Marcado como pagado' : '↩️ Destrabado: ya se puede acreditar', 'success'); loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); if (btn) btn.disabled = false; loadSorteos(); }
 }
 window.sorteosPayResolve = sorteosPayResolve;
 async function sorteosNudgeRun() {
     if (!confirm('¿Mandar AHORA el aviso del sorteo (push + mensaje en el chat a quien cargó en 30 días y no se anotó al mensual)?')) return;
-    try { const r = await authFetch('/api/admin/sorteos/nudge/run', { method: 'POST' }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); const x = j.result || {}; showToast('📣 ' + ((x.done || []).join(' + ') || 'nada') + (x.candidates != null ? ' · ' + x.candidates + ' sin anotarse · ' + (x.sent || 0) + ' avisos' : ''), 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); }
+    try { const r = await authFetch('/api/admin/sorteos/nudge/run', { method: 'POST' }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); const x = j.result || {}; _srtToast('📣 ' + ((x.done || []).join(' + ') || 'nada') + (x.candidates != null ? ' · ' + x.candidates + ' sin anotarse · ' + (x.sent || 0) + ' avisos' : ''), 'success'); loadSorteos(); }
+    catch (e) { _srtToast(e.message, 'error'); }
 }
 // #225: "¿están sirviendo los sorteos?"
 async function sorteosStatsLoad() {
@@ -16723,10 +16742,10 @@ async function sorteosStatsLoad() {
 // #225: SOPORTE → "🏆 Explicación del sorteo" desde el header del chat (sólo con la función prendida).
 let _srtChatUser = null;
 async function sorteoExplainFromChat() {
-    const u = _srtChatUser; if (!u || String(u.id || u._id || '') !== String(activeConversationId || '')) { showToast('Abrí el chat del cliente primero', 'error'); return; }
+    const u = _srtChatUser; if (!u || String(u.id || u._id || '') !== String(activeConversationId || '')) { _srtToast('Abrí el chat del cliente primero', 'error'); return; }
     if (!confirm('¿Mandarle a ' + u.username + ' la explicación del sorteo (con botón para anotarse)?')) return;
-    try { const r = await authFetch('/api/admin/sorteos/explain', { method: 'POST', body: JSON.stringify({ userId: activeConversationId }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); showToast('🏆 Explicación enviada', 'success'); }
-    catch (e) { showToast(e.message, 'error'); }
+    try { const r = await authFetch('/api/admin/sorteos/explain', { method: 'POST', body: JSON.stringify({ userId: activeConversationId }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); _srtToast('🏆 Explicación enviada', 'success'); }
+    catch (e) { _srtToast(e.message, 'error'); }
 }
 function applySorteoExplainToChatHeader(user) {
     _srtChatUser = user || null;

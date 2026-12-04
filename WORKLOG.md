@@ -8,6 +8,39 @@
 
 ## Sesión 2026-12-04
 
+### 225c. 🛠️ Segunda auditoría de SORTEOS (sobre #225b) — PWA v81 · admin-sw v94
+La segunda revisión independiente (commit `2ef81ad`) no encontró camino de pago doble; se corrigió lo que sí encontró. Sorteos sigue
+APAGADO de fábrica.
+- **Fin de día argentino (C1):** el "día por día" pedía hasta `d T23:59:59Z` = 20:59 de Argentina, así que lo jugado de 21 a 24 h caía
+  en el día siguiente. Ahora `plat.oldDayEnd(d)`: 23:59:59 ART en el formato de fechas activo (con `iso` se manda 23:59:59Z para que
+  siga siendo el día `d`).
+- **"Recalcular" en el panel (C2):** el sondeo rearmaba toda la sección cada 5 s (se perdía lo que se estaba escribiendo), seguía fuera
+  de la sección y pegaba al GET pesado. Ahora hay `GET /api/admin/sorteos/engine` (solo motor), se actualiza solo el renglón del motor,
+  al terminar se recarga una vez (o queda "tocá para actualizar" si hay un campo en uso) y se corta al salir de la sección.
+- **Avisos escapados (C3):** todos los `showToast` de la sección pasan por `_srtToast` (el texto del servidor / de la plataforma ya
+  no llega crudo a `innerHTML`). Se revisó el resto de los `innerHTML` de la sección: ya estaban escapados.
+- **Historial de resoluciones (C4):** va a `payResolvedLog` (array); `payResolved` no se escribe más.
+- **Plataforma confirma + base caída (P1):** anotar `credited` se insiste 90 s; después la traba `entered:true` otros 90 s; si tampoco,
+  marca aparte `Config['srtentered_<ref>']` (+ memoria de la instancia + reintento en segundo plano hasta 1 h). El intento huérfano,
+  la traba genérica y "No entró" consultan esa marca: con ella el premio queda como ENTRÓ (solo "Ya entró"). El aviso sale siempre y
+  primero.
+- **Tope de la llamada (P2):** los clientes tienen timeout por pedido (20 s / 30 s), pero igual se puso un tope total de 25 min a la
+  acreditación del premio: pasado, queda frenado + aviso, sin latido y con el lock hasta que venza. Una respuesta tardía que confirme
+  deja la marca "entró" y avisa. Se loguea si el latido no puede renovar el lock.
+- **"Día por día" con salida (P3 / P4):** a la 2ª falla de un jugador se guarda la lectura buena sin repartir; tope de 300 consultas
+  por pasada (pasado el tope, sin repartir) y el tiempo de la pasada se mira entre consultas.
+- **Mudado con lecturas vacías (P5):** para dar por 0 la lectura única de un mudado, las dos lecturas vacías tienen que estar separadas
+  por 24 h. *No se hizo* el chequeo de "tiene cargas en la vieja en el período": las Transactions no dicen en qué plataforma fue la
+  carga de forma barata.
+- **Multicuenta por banco (P6):** se excluye solo con CUIT igual (por dígitos) o con el mismo nombre en movimientos SIN CUIT de los dos
+  lados; un lado con CUIT y el otro sin = no se excluye.
+- **Aviso semanal (P7):** si no se puede guardar la tanda enviada (3 intentos) el envío se corta.
+
+**Tests:** `oldDayEnd` con el formateador real en los 6 formatos; el doble del "día por día" responde por instante (una apuesta de las
+22:30 queda en su día); base caída después de acreditar (acta sola, y base entera) ⇒ el huérfano sabe que entró; 2ª falla del día por
+día; mudado con vacíos a 1 h / 23 h / 24 h; casos de CUIT. **Sin test:** P4 (tope de 300), P7 (corte del aviso), el tope de 25 min y
+el sondeo del panel (solo `node --check`).
+
 ### 225b. 🛠️ Correcciones de la auditoría de SORTEOS (#225) — PWA v80 · admin-sw v93
 Auditoría independiente sobre el commit `004f11a`; cada punto se verificó contra el código antes de tocar. Sorteos sigue APAGADO de fábrica.
 

@@ -26492,6 +26492,31 @@ const SORTEO_OLD_EMPTY_OK = 2;   // #225b: lecturas "sin totales" seguidas (con 
 const SORTEO_PAY_LOCK_MS = 30 * 60000;
 const SORTEO_PAY_SETTLE_MS = 30 * 60000;
 const _sorteoSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SORTEO_OLD_FILL_MAX = 300;               // #225c: consultas "día por día" por pasada; pasado el tope se guarda sin repartir
+const SORTEO_OLD_FILL_TRIES = 2;               // #225c: veces que puede fallar el "día por día" de un jugador antes de guardar sin repartir
+const SORTEO_OLD_EMPTY_GAP_MS = 24 * 3600000;  // #225c: un MUDADO necesita dos lecturas "sin totales" separadas por 24 h para darlo por 0
+const SORTEO_PAY_DEADLINE_MS = 25 * 60000;     // #225c: tope total de la llamada a la plataforma (después = no se sabe)
+const SORTEO_PAY_SAVE_MS = 90000;              // #225c: cuánto se insiste en anotar un premio que la plataforma confirmó (aguanta un failover de la base)
+// Repite `fn` (true/valor = listo; false o excepción = otra vez) con esperas crecientes (0,5 s … 5 s) hasta juntar `totalMs` de espera.
+async function _sorteoRetry(fn, totalMs) {
+  let spent = 0, i = 0, last = null;
+  for (;;) {
+    try { const r = await fn(i); if (r) return { ok: true, r, tries: i + 1 }; last = null; } catch (e) { last = e; }
+    const w = Math.min(5000, 500 * (i + 1)); if (spent + w > totalMs) return { ok: false, err: last, tries: i + 1 };
+    await _sorteoSleep(w); spent += w; i++;
+  }
+}
+// #225c: "la plataforma CONFIRMÓ que este premio entró" guardado APARTE del acta (doc propio + memoria de esta instancia), para cuando
+// la base no dejó anotar ni `credited` ni la traba: el camino del intento huérfano y "No entró" lo consultan SIEMPRE.
+const _sorteoEnteredMem = new Map();
+function _sorteoEnteredKey(ref) { return ('srtentered_' + ref).toLowerCase().replace(/[^a-z0-9_-]/g, '_'); }
+async function _sorteoEnteredPut(ref, ent) { await Config.set(_sorteoEnteredKey(ref), ent, 'system'); return true; }
+// Lectura ESTRICTA: si la base falla, tira (quien llama no libera nada).
+async function _sorteoEnteredGet(ref) { const m = _sorteoEnteredMem.get(ref); if (m) return m; const doc = await Config.findOne({ key: _sorteoEnteredKey(ref) }).lean(); return (doc && doc.value && doc.value.entered === true) ? doc.value : null; }
+// Último recurso: sigue probando en segundo plano (cada 30 s, hasta 1 h) dejar la marca en la base para las demás instancias.
+function _sorteoEnteredLater(ref, ent, n) {
+  setTimeout(() => { _sorteoEnteredPut(ref, ent).then(() => logger.warn('[sorteos] premio ' + ref + ': marca "entró" guardada en la base (reintento ' + ((n || 0) + 1) + ')')).catch((e) => { if ((n || 0) < 120) _sorteoEnteredLater(ref, ent, (n || 0) + 1); else logger.error('[sorteos] premio ' + ref + ': NO se pudo guardar la marca "entró" en 1 h: ' + e.message); }); }, 30000);
+}
 const _sorteoPlatName = (pf) => (pf === 'partner' ? 'jugaygana.io (plataforma NUEVA)' : 'la JUGAYGANA vieja');
 const SORTEO_WEEK_DAYS = 7; // #1039: la cuenta tiene que tener al menos 7 días para anotarse (seguridad)
 const SORTEO_DRAWS_KEY = 'sorteodraws';
@@ -26626,14 +26651,14 @@ async function _sorteoStats(cands, p, until, prev, owner, joined) {
   const waits = (st) => { if (!(st.oldFails > 0)) return false; const w = Math.min(SORTEO_OLD_BACKOFF_MS * Math.pow(2, Math.min(st.oldFails - 1, 10)), closing ? 2 * 3600000 : 24 * 3600000); return nowMs - ms(st.oldTryAt) < w; };
   for (const c of cands) {
     const u = uById.get(c._id); const ps = ((prev.get(c._id) || {}).stat) || {}; const g = gifts.get(c._id) || { gifts: 0, merged: 0 };
-    const st = { plat: 'old', oldWag: Math.max(0, Number(ps.oldWag) || 0), oldAt: ps.oldAt || null, oldDay: ps.oldDay || null, oldTryAt: ps.oldTryAt || null, oldFails: Math.max(0, Number(ps.oldFails) || 0), oldEmpty: Math.max(0, Number(ps.oldEmpty) || 0), oldEmptyC: Math.max(0, Number(ps.oldEmptyC) || 0), oldFinal: false, newWag: Math.max(0, Number(ps.newWag) || 0), noId: false, final: false };
+    const st = { plat: 'old', oldWag: Math.max(0, Number(ps.oldWag) || 0), oldAt: ps.oldAt || null, oldDay: ps.oldDay || null, oldTryAt: ps.oldTryAt || null, oldFails: Math.max(0, Number(ps.oldFails) || 0), oldEmpty: Math.max(0, Number(ps.oldEmpty) || 0), oldEmptyC: Math.max(0, Number(ps.oldEmptyC) || 0), oldEmptyAt: ps.oldEmptyAt || null, oldFillFails: Math.max(0, Number(ps.oldFillFails) || 0), oldFinal: false, newWag: Math.max(0, Number(ps.newWag) || 0), noId: false, final: false };
     rows.set(c._id, { st, bonusApi: 0, gifts: g.gifts, merged: g.merged, cumFill: null });
     if (!u) { st.plat = 'none'; st.oldFinal = true; continue; }
     if (u.platformMigrating === true) { st.plat = 'migrating'; continue; }
     if (st.oldFails >= 3) failing++;
     if (u.platform === 'partner') {
       st.plat = 'partner'; partner.push(c); st.oldFinal = ps.plat === 'partner' && ps.oldFinal === true; // la cuenta vieja de un mudado queda cerrada: se lee una vez
-      if (!st.oldFinal) { if (!plat.readsOldPlay(u, p.start)) st.oldFinal = true; else if (waits(st)) backoff++; else oldQ.push({ id: c._id, u, st, final: true, fill: false }); }
+      if (!st.oldFinal) { if (!plat.readsOldPlay(u, p.start)) st.oldFinal = true; else if (waits(st)) backoff++; else oldQ.push({ id: c._id, u, st, final: true, fill: false, moved: true }); }
     } else if (u.jugayganaUserId == null) { st.noId = true; st.oldFinal = true; noId++; }
     else {
       st.oldFinal = closing && ps.plat === 'old' && ps.oldFinal === true;
@@ -26655,7 +26680,7 @@ async function _sorteoStats(cands, p, until, prev, owner, joined) {
   await _sorteoLockRenew('tick', owner, SORTEO_TICK_LOCK_MS);
   // JUGAYGANA vieja: primero los que hace más que no se INTENTAN (nunca intentados primero); tope de tiempo y corte por fallas de red seguidas.
   const lastTry = (st) => Math.max(ms(st.oldAt), ms(st.oldTryAt)); oldQ.sort((x, y) => lastTry(x.st) - lastTry(y.st));
-  const t0 = Date.now(); let idx = 0, okN = 0, failN = 0, netN = 0, emptyN = 0, done = 0, streak = 0, stop = false, lastErr = null;
+  const t0 = Date.now(); let idx = 0, okN = 0, failN = 0, netN = 0, emptyN = 0, done = 0, streak = 0, stop = false, lastErr = null, fillQ = 0, lumped = 0;
   const read = async (it, to) => { try { return await plat.getOldWagered(it.u.username, it.u.jugayganaUserId, p.start, to, 'sorteo'); } catch (e) { return { success: false, kind: 'net', error: e.message }; } };
   const failed = (it, r, why) => {
     failN++; it.st.oldFails++; lastErr = String(why || jugaygana.errToString((r && r.error) || 'sin respuesta')).slice(0, 160);
@@ -26671,22 +26696,34 @@ async function _sorteoStats(cands, p, until, prev, owner, joined) {
         const got = Math.max(0, Number(r.wagered) || 0);
         if (got < before) failed(it, { kind: 'player' }, 'leyó ' + Math.round(got) + ' y ya había ' + Math.round(before) + ' (el acumulado no puede bajar): no se guarda');
         else {
-          let fill = null, bad = null;
-          if (it.fill && st.oldDay && st.oldDay < _sorteoDayAdd(today, -1)) { // pasó al menos un día entero sin leerse
-            fill = {}; let run = before; const from = st.oldDay > _sorteoDayAdd(today, -SORTEO_OLD_FILL_DAYS) ? st.oldDay : _sorteoDayAdd(today, -SORTEO_OLD_FILL_DAYS);
-            for (let d = from; d < today && !bad; d = _sorteoDayAdd(d, 1)) {
-              const rd = await read(it, new Date(d + 'T23:59:59Z'));
-              if (rd && rd.success) { run = Math.min(got, Math.max(run, Math.max(0, Number(rd.wagered) || 0))); fill[d] = run; }
-              else if (rd && rd.code === 'empty') fill[d] = run; // sin totales hasta ese día: no suma nada nuevo
-              else bad = rd || { kind: 'net' };
+          // Día por día (anotado que pasó al menos un día entero sin leerse). #225c: con tope de consultas por pasada, mirando el
+          // tiempo entre consultas, y con salida: si ya falló SORTEO_OLD_FILL_TRIES veces se guarda la lectura buena SIN repartir.
+          let fill = null, bad = null, lump = false;
+          if (it.fill && st.oldDay && st.oldDay < _sorteoDayAdd(today, -1)) {
+            if (fillQ >= SORTEO_OLD_FILL_MAX) lump = true;
+            else {
+              fill = {}; let run = before; const from = st.oldDay > _sorteoDayAdd(today, -SORTEO_OLD_FILL_DAYS) ? st.oldDay : _sorteoDayAdd(today, -SORTEO_OLD_FILL_DAYS);
+              for (let d = from; d < today && !bad; d = _sorteoDayAdd(d, 1)) {
+                if (Date.now() - t0 > SORTEO_OLD_BUDGET_MS) { bad = { kind: 'budget', error: 'se acabó el tiempo de la pasada' }; stop = true; break; }
+                fillQ++; const rd = await read(it, plat.oldDayEnd(d)); // fin del día ARGENTINO `d`, en el formato de fechas que usa la plataforma
+                if (rd && rd.success) { run = Math.min(got, Math.max(run, Math.max(0, Number(rd.wagered) || 0))); fill[d] = run; }
+                else if (rd && rd.code === 'empty') fill[d] = run; // sin totales hasta ese día: no suma nada nuevo
+                else bad = rd || { kind: 'net' };
+              }
+              if (bad) { fill = null; st.oldFillFails++; if (st.oldFillFails >= SORTEO_OLD_FILL_TRIES) lump = true; }
             }
           }
-          if (bad) failed(it, bad, 'día por día: ' + jugaygana.errToString(bad.error || 'sin respuesta'));
-          else { okN++; streak = 0; st.oldWag = got; st.oldAt = st.oldTryAt; st.oldDay = today; st.oldFails = 0; st.oldEmpty = 0; st.oldEmptyC = 0; if (it.final) st.oldFinal = true; if (fill) rows.get(it.id).cumFill = fill; }
+          if (bad && !lump) { if (bad.kind === 'budget') lastErr = 'día por día: ' + bad.error; else failed(it, bad, 'día por día: ' + jugaygana.errToString(bad.error || 'sin respuesta')); }
+          else { okN++; streak = 0; if (lump) lumped++; st.oldWag = got; st.oldAt = st.oldTryAt; st.oldDay = today; st.oldFails = 0; st.oldFillFails = 0; st.oldEmpty = 0; st.oldEmptyC = 0; st.oldEmptyAt = null; if (it.final) st.oldFinal = true; if (fill) rows.get(it.id).cumFill = fill; }
         }
-      } else if (r && r.code === 'empty' && before === 0) { // "0 probable": no se guarda nada; al cierre vale recién a la 2ª vez seguida
+      } else if (r && r.code === 'empty' && before === 0) { // "0 probable": no se guarda nada; como lectura final vale recién a la 2ª vez seguida
         emptyN++; streak = 0; st.oldEmpty++; st.oldFails = 0; st.oldAt = st.oldTryAt; st.oldDay = today;
-        if (it.final) { st.oldEmptyC++; if (st.oldEmptyC >= SORTEO_OLD_EMPTY_OK) st.oldFinal = true; }
+        // #225c: la lectura de un MUDADO es ÚNICA y para siempre (su cuenta vieja queda cerrada): las dos lecturas vacías tienen que
+        // estar separadas por SORTEO_OLD_EMPTY_GAP_MS (24 h), no ser dos pasadas seguidas de una misma caída parcial.
+        if (it.final) {
+          if (!(st.oldEmptyC > 0) || !st.oldEmptyAt) { st.oldEmptyC = 1; st.oldEmptyAt = st.oldTryAt; }
+          else if (!it.moved || ms(st.oldTryAt) - ms(st.oldEmptyAt) >= SORTEO_OLD_EMPTY_GAP_MS) { st.oldEmptyC++; if (st.oldEmptyC >= SORTEO_OLD_EMPTY_OK) st.oldFinal = true; }
+        }
       } else failed(it, r);
       if (done % 50 === 0) await _sorteoLockRenew('tick', owner, SORTEO_TICK_LOCK_MS);
     }
@@ -26700,7 +26737,7 @@ async function _sorteoStats(cands, p, until, prev, owner, joined) {
     // Bonos: lo que informa jugaygana.io MENOS lo que trae contado de más por unificar (#222), o los regalos de la app si son más.
     row.bonusGranted = Math.max(Math.max(0, row.bonusApi - row.merged), row.gifts);
   }
-  return { rows, info: { partner: partner.length, oldDue: oldQ.length, oldOk: okN, oldFail: failN, oldNet: netN, oldEmpty: emptyN, oldLeft: Math.max(0, oldQ.length - done), oldBackoff: backoff, oldFailing: failing, noId, oldErr: lastErr, pendingFinal: pend } };
+  return { rows, info: { partner: partner.length, oldDue: oldQ.length, oldOk: okN, oldFail: failN, oldNet: netN, oldEmpty: emptyN, oldLeft: Math.max(0, oldQ.length - done), oldBackoff: backoff, oldFailing: failing, oldLumped: lumped, noId, oldErr: lastErr, pendingFinal: pend } };
 }
 // ¿Cuántos puntajes del período todavía NO están leídos hasta el cierre? (0 = se puede congelar). Vale para todas las instancias.
 async function _sorteoPendingFinal(key, periodKey) { return SorteoScore.countDocuments({ key, periodKey, 'stat.final': { $ne: true } }); }
@@ -26793,27 +26830,25 @@ async function _sorteoBankMulti(ids) {
   const st = { matchStatus: { $in: BANK_IDENTITY_STATES } };
   const grp = { $group: { _id: { u: '$matchedUserId', k: '$fromKey', c: '$fromCUIT' } } };
   const mine = await BankMovement.aggregate([{ $match: Object.assign({ matchedUserId: { $in: ids } }, st) }, grp]);
-  const keys = new Set(), rawCuits = new Set();
-  for (const r of mine || []) { const x = r._id || {}; if (x.c && dig(x.c) && !ours.cuits.has(dig(x.c))) rawCuits.add(x.c); if (x.k && !ours.names.some((o) => _nameMatch(x.k, o))) keys.add(x.k); }
-  if (!keys.size && !rawCuits.size) return new Set();
-  const or = []; if (keys.size) or.push({ fromKey: { $in: [...keys] } }); if (rawCuits.size) or.push({ fromCUIT: { $in: [...rawCuits] } });
+  const keys = new Set(), cuitForms = new Set(); // nombres usados SIN CUIT y CUITs (como vinieron, sólo dígitos y con guiones)
+  for (const r of mine || []) {
+    const x = r._id || {}; const c = dig(x.c);
+    if (c) { if (!ours.cuits.has(c)) { cuitForms.add(String(x.c)); cuitForms.add(c); if (c.length === 11) cuitForms.add(c.slice(0, 2) + '-' + c.slice(2, 10) + '-' + c.slice(10)); } }
+    else if (x.k && !ours.names.some((o) => _nameMatch(x.k, o))) keys.add(x.k);
+  }
+  if (!keys.size && !cuitForms.size) return new Set();
+  const or = []; if (keys.size) or.push({ fromKey: { $in: [...keys] } }); if (cuitForms.size) or.push({ fromCUIT: { $in: [...cuitForms] } });
   const all = await BankMovement.aggregate([{ $match: Object.assign({ $or: or, matchedUserId: { $nin: [null, ''] } }, st) }, grp]);
-  const byCuit = new Map(), byKey = new Map(); // identidad → Map(userId → Set(cuits con los que usó ese nombre))
+  // #225c — se excluye SÓLO si: (a) el mismo CUIT (sólo dígitos) cargó a dos cuentas, o (b) el mismo nombre normalizado cargó a dos
+  // cuentas y NINGUNO de esos movimientos trae CUIT (lo que hacía hgcash antes de tener CUIT). Un lado con CUIT y el otro sin = duda ⇒ no.
+  const byCuit = new Map(), byKey = new Map();
   for (const r of all || []) {
     const x = r._id || {}; if (!x.u) continue; const c = dig(x.c);
-    if (c && !ours.cuits.has(c)) { if (!byCuit.has(c)) byCuit.set(c, new Set()); byCuit.get(c).add(x.u); }
-    if (x.k && keys.has(x.k)) { if (!byKey.has(x.k)) byKey.set(x.k, new Map()); const m = byKey.get(x.k); if (!m.has(x.u)) m.set(x.u, new Set()); if (c) m.get(x.u).add(c); }
+    if (c) { if (!ours.cuits.has(c)) { if (!byCuit.has(c)) byCuit.set(c, new Set()); byCuit.get(c).add(x.u); } }
+    else if (x.k && keys.has(x.k)) { if (!byKey.has(x.k)) byKey.set(x.k, new Set()); byKey.get(x.k).add(x.u); }
   }
   const want = new Set(ids); const out = new Set();
-  for (const users of byCuit.values()) if (users.size > 1) for (const u of users) if (want.has(u)) out.add(u);
-  for (const m of byKey.values()) {
-    if (m.size < 2) continue; const us = [...m.keys()];
-    for (const a of us) {
-      if (!want.has(a) || out.has(a)) continue; const ca = m.get(a);
-      // mismo nombre con OTRA cuenta: cuenta salvo que los dos tengan CUIT conocido y ninguno coincida (homónimos)
-      if (us.some((b2) => { if (b2 === a) return false; const cb = m.get(b2); if (ca.size && cb.size) return [...ca].some((c) => cb.has(c)); return true; })) out.add(a);
-    }
-  }
+  for (const users of [...byCuit.values(), ...byKey.values()]) if (users.size > 1) for (const u of users) if (want.has(u)) out.add(u);
   return out;
 }
 // Quiénes NO pueden ganar: bloqueados, staff y multicuenta por banco (esta app no tiene radar de estafas).
@@ -27195,6 +27230,11 @@ app.get('/api/admin/sorteos', authMiddleware, adminMiddleware, _sorteoGate, asyn
     res.json({ config: cfg, diag: engine.diag, engine: { running: engine.running, lastTickAt: engine.lastTickAt, lastError: engine.lastError, lastManual: engine.lastManual }, holdUsers, paySettleMin: SORTEO_PAY_SETTLE_MS / 60000, now, canEdit: _isGeneralAdminReq(req), prizeRollover: await _sorteoFlowRollover(), oldRefreshH: SORTEO_OLD_REFRESH_MS / 3600000, activation: await _sorteoActDoc().catch(() => ({})), times: { extraMethod: sorteosRules.EXTRA_METHOD, freezeH: sorteosRules.FREEZE_H, revealH: sorteosRules.REVEAL_H, minGapH: sorteosRules.MIN_GAP_H, midRevealHour: sorteosRules.MID_REVEAL_HOUR }, nudgeLast: await getConfig('sorteonudgelast', null), sorteos: out });
   } catch (e) { logger.error('[sorteos] admin GET: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
 });
+// #225c: estado del motor SOLO (liviano): lo consulta el panel mientras corre "Recalcular", sin rearmar la sección.
+app.get('/api/admin/sorteos/engine', authMiddleware, adminMiddleware, _sorteoGate, async (req, res) => {
+  try { res.set('Cache-Control', 'no-store'); const e = await _sorteoEngineState(); res.json({ engine: { running: e.running, lastTickAt: e.lastTickAt, lastError: e.lastError, lastManual: e.lastManual }, diag: e.diag }); }
+  catch (e) { logger.error('[sorteos] engine: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
 app.put('/api/admin/sorteos', authMiddleware, adminMiddleware, _sorteoGate, _sorteoOwnerOnly, async (req, res) => {
   try {
     let cur; try { cur = await _sorteosCfgStrict(); } catch (e) { logger.error('[sorteos] PUT: no se pudo leer la config: ' + e.message); return res.status(503).json({ error: 'No se pudo leer la configuración actual de los sorteos: no se guardó nada. Probá de nuevo en un minuto.' }); }
@@ -27418,6 +27458,7 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
   const P = _sorteoPayArgs(req); if (P.err) return res.status(P.err[0]).json({ error: P.err[1] });
   const { dk, ref, userId } = P; const send = (r) => res.status(r[0]).json(r[1]);
   const owner = await _sorteoLock('pay-' + ref, SORTEO_PAY_LOCK_MS); if (!owner) return res.status(409).json({ error: 'Ese premio se está acreditando ahora: esperá unos minutos.' });
+  let beat = null, keepLock = false; // latido del lock (vive hasta que el pedido termina de anotar) · keepLock = no soltar el lock (llamada sin respuesta)
   try {
     const X = await _sorteoPayLoad(P); if (X.res) return send(X.res);
     const { d, amount, label, user } = X; const at = () => new Date().toISOString();
@@ -27427,6 +27468,7 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
       return res.json({ success: true, alreadyPaid: true, paid: pd, txMissing });
     }
     if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+    const ENTERED_MSG = 'El premio ENTRÓ (lo confirmó la plataforma) pero NO quedó anotado en la app. No lo acredites de nuevo: resolvelo con "✅ Ya entró" (Sorteos → el premio).';
     const HOLD_MSG = 'VERIFICAR: no se sabe si este premio entró. Mirá el saldo / historial del cliente en su plataforma y resolvelo con "✅ Ya entró" o "↩️ No entró" (Sorteos → el premio). Hasta entonces no se vuelve a acreditar.';
     const setErr = async (err) => { try { await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $set: { ['value.' + dk + '.payErr.' + userId]: { at: at(), by: req.user.username, error: String(err).slice(0, 200), ref } } }); } catch (_) {} };
     const clearTry = async () => { try { await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $unset: { ['value.' + dk + '.payTry.' + userId]: '' } }); } catch (e) { logger.warn('[sorteos] premio ' + ref + ': no se pudo borrar el intento: ' + e.message); } };
@@ -27438,18 +27480,30 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
       logger.error(`[sorteos] PREMIO SIN CONFIRMAR ${ref} ${user.username} $${amount} (${h.platform || '?'}): ${why}`);
       // El contexto dice EN QUÉ plataforma fue el intento (el texto fijo del aviso habla de JUGAYGANA: para un intento en jugaygana.io hay que mirar ahí).
       try { await _alertMoneyAmbiguous('Premio de sorteo — ' + label + ' (ref ' + ref + ') — el intento fue en ' + _sorteoPlatName(h.platform) + ': verificar AHÍ', user.id, user.username, amount, why); } catch (_) {}
-      return res.status(409).json({ error: HOLD_MSG, code: 'PAY_HOLD', ref, hold: h });
+      return res.status(409).json({ error: h.entered === true ? ENTERED_MSG : HOLD_MSG, code: 'PAY_HOLD', ref, hold: h });
     };
     // #225b (M3): primero `credited`. Si ya está acreditado se TERMINA el registro (y `_sorteoPayFinish` limpia la traba); recién
     // después se mira la traba: `credited` + `payHold` no puede quedar sin salida.
     const prev = d.credited && d.credited[userId]; let credit;
-    if (!prev && d.payHold && d.payHold[userId]) return res.status(409).json({ error: HOLD_MSG, code: 'PAY_HOLD', ref, hold: d.payHold[userId] });
+    if (!prev && d.payHold && d.payHold[userId]) {
+      let h0 = d.payHold[userId];
+      if (h0.entered !== true) { // #225c: ¿la plataforma lo había confirmado y sólo quedó la marca aparte? ⇒ la traba pasa a "ENTRÓ"
+        const ent = await _sorteoEnteredGet(ref);
+        if (ent) { h0 = Object.assign({}, h0, { entered: true, txId: ent.txId || h0.txId || null, platform: ent.platform || h0.platform || null }); try { await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.payHold.' + userId]: { $exists: true } }, { $set: { ['value.' + dk + '.payHold.' + userId + '.entered']: true } }); } catch (_) {} }
+      }
+      return res.status(409).json({ error: h0.entered === true ? ENTERED_MSG : HOLD_MSG, code: 'PAY_HOLD', ref, hold: h0 });
+    }
     if (prev) { // ya acreditado en un intento anterior (o confirmado a mano): NO se vuelve a llamar a la plataforma
       credit = { success: true, duplicate: true, platform: prev.platform || null, manual: !!prev.manual, creditedAs: prev.creditedAs || null, rolloverApplied: Number(prev.rolloverApplied) || 0, mergedOld: prev.mergedOld || null, mergedTotal: prev.mergedTotal || null, data: { transfer_id: prev.txId || null } };
       logger.info(`[sorteos] premio ${ref}: ya acreditado el ${prev.at} — sólo se registra y se marca`);
     } else {
       const orphan = d.payTry && d.payTry[userId];
-      if (orphan) return holdIt('un intento anterior (' + orphan.at + ', ' + (orphan.by || '?') + ') quedó sin resultado: pudo haber entrado o no', orphan);
+      if (orphan) {
+        // #225c: el intento huérfano SÓLO traba. Si quedó la marca aparte de que la plataforma lo confirmó, queda trabado como ENTRÓ.
+        const ent = await _sorteoEnteredGet(ref);
+        if (ent) return holdIt('ENTRÓ (confirmado por la plataforma, ' + _sorteoPlatName(ent.platform) + ') en el intento del ' + orphan.at + ' — no quedó anotado en la app. Resolver con "✅ Ya entró"; NO acreditar de nuevo.', Object.assign({}, orphan, { platform: ent.platform || orphan.platform }), { entered: true, txId: ent.txId || null });
+        return holdIt('un intento anterior (' + orphan.at + ', ' + (orphan.by || '?') + ') quedó sin resultado: pudo haber entrado o no', orphan);
+      }
       if (user.isBlocked) return res.status(400).json({ error: 'La cuenta está bloqueada: no se acredita.' });
       if (user.platformMigrating === true) { await setErr('la cuenta se está mudando: no se movió nada'); return res.status(502).json({ error: 'La cuenta del cliente se está actualizando (mudanza): no se movió nada. Reintentá en un minuto.', code: 'migrating', ref }); }
       const platform = user.platform === 'partner' ? 'partner' : 'jugaygana';
@@ -27459,11 +27513,25 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
       catch (e) { logger.error('[sorteos] premio ' + ref + ': no se pudo anotar el intento: ' + e.message); return res.status(503).json({ error: 'No se pudo anotar el intento de pago en la base: NO se envió nada. Probá de nuevo en un minuto.', ref }); }
       if (!tw || !tw.matchedCount) return res.status(409).json({ error: 'El registro de ese premio cambió (otro intento en curso o ya resuelto): recargá la sección. No se envió nada.', ref });
       // Latido: mientras la plataforma no contesta, el lock sigue siendo de ESTE intento (nadie más paga ni resuelve este premio).
-      const beat = setInterval(() => { _sorteoLockRenew('pay-' + ref, owner, SORTEO_PAY_LOCK_MS).catch(() => {}); }, 60000);
-      try { credit = await plat.creditUserBalance(user.username, amount, user.jugayganaUserId != null ? user.jugayganaUserId : null, { reference: ref, description: 'REGALO — Premio del sorteo — ' + label, rolloverFlow: 'sorteo' }); }
+      beat = setInterval(() => { _sorteoLockRenew('pay-' + ref, owner, SORTEO_PAY_LOCK_MS).then((ok) => { if (!ok) logger.error('[sorteos] premio ' + ref + ': el latido NO pudo renovar el lock del pago (base caída o lock perdido)'); }).catch(() => {}); }, 60000);
+      // #225c: tope total de la llamada (los clientes tienen timeout por pedido, pero verifican y reintentan lecturas): pasado el tope
+      // el resultado es "no se sabe" ⇒ frenado + aviso; se apaga el latido y el lock NO se suelta (vence solo).
+      let late = false, dl = null;
+      const call = Promise.resolve().then(() => plat.creditUserBalance(user.username, amount, user.jugayganaUserId != null ? user.jugayganaUserId : null, { reference: ref, description: 'REGALO — Premio del sorteo — ' + label, rolloverFlow: 'sorteo' }));
+      call.then((r) => { // respuesta que llega DESPUÉS del tope: si dice que entró, se deja la marca "entró" y se avisa
+        if (!late) return;
+        logger.error(`[sorteos] premio ${ref}: la plataforma contestó DESPUÉS del tope: ${JSON.stringify({ success: !!(r && r.success), ambiguous: !!(r && r.ambiguous), error: r && r.error ? jugaygana.errToString(r.error) : null })}`);
+        if (r && r.success) {
+          const ent = { entered: true, at: at(), tryAt: t.at, by: req.user.username, ref, amount, platform: r.platform === 'partner' ? 'partner' : platform, txId: (r.data && (r.data.transfer_id || r.data.transferId)) || null, rollAsk: Number(r.rolloverApplied) || 0 };
+          _sorteoEnteredMem.set(ref, ent); _sorteoRetry(() => _sorteoEnteredPut(ref, ent), SORTEO_PAY_SAVE_MS).then((m) => { if (!m.ok) _sorteoEnteredLater(ref, ent, 0); }).catch(() => {});
+          _alertMoneyAmbiguous('Premio de sorteo — ' + label + ' (ref ' + ref + ') — ENTRÓ (lo confirmó la plataforma, ' + _sorteoPlatName(ent.platform) + ', con demora): resolver con "Ya entró", NO acreditar de nuevo', user.id, user.username, amount, 'respuesta tardía de la plataforma').catch(() => {});
+        }
+      }).catch(() => {});
+      try { credit = await Promise.race([call, new Promise((r) => { dl = setTimeout(() => r({ success: false, ambiguous: true, deadline: true, error: 'la plataforma no contestó en ' + Math.round(SORTEO_PAY_DEADLINE_MS / 60000) + ' minutos' }), SORTEO_PAY_DEADLINE_MS); })]); }
       catch (e) { credit = { success: false, ambiguous: true, error: 'excepción durante el envío: ' + e.message }; } // a mitad de la llamada = no se sabe
-      finally { clearInterval(beat); }
-      await _sorteoLockRenew('pay-' + ref, owner, SORTEO_PAY_LOCK_MS).catch(() => {});
+      finally { clearTimeout(dl); }
+      if (credit && credit.deadline) { late = true; keepLock = true; clearInterval(beat); beat = null; }
+      else await _sorteoLockRenew('pay-' + ref, owner, SORTEO_PAY_LOCK_MS).catch(() => {});
       if (credit && !credit.success && !credit.ambiguous && credit.code === 'migrating') { // la fachada no movió nada
         await clearTry(); await setErr('la cuenta se está mudando: no se movió nada');
         return res.status(502).json({ error: 'La cuenta del cliente se está actualizando (mudanza): no se movió nada. Reintentá en un minuto.', code: 'migrating', ref });
@@ -27479,18 +27547,17 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
       credit.platform = cr.platform;
       // #225b: la marca `credited` se CONFIRMA (matchedCount). Si no entra se relee: otra marca de OTRO intento = esta fue una segunda
       // acreditación (POSIBLE PAGO DOBLE); si no hay ninguna se reintenta, y si no se puede anotar se avisa que ENTRÓ y queda trabado.
+      // #225c: se insiste ~90 s (el lock y el latido lo permiten): un failover de la base dura 10–30 s.
       let saved = false, other = null, lastE = null;
-      for (let i = 0; i < 4 && !saved && !other; i++) {
-        try {
-          const w = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.credited.' + userId]: { $exists: false } }, P.who), { $set: { ['value.' + dk + '.credited.' + userId]: cr }, $unset: { ['value.' + dk + '.payTry.' + userId]: '' } });
-          if (w && w.matchedCount) { saved = true; break; }
-          const again = await _sorteoDrawGet(dk); const c2 = again && again.credited && again.credited[userId];
-          if (c2 && c2.tryId === tryId) { saved = true; break; }
-          if (c2) { other = c2; break; }
-          lastE = new Error('el registro del premio no aceptó la marca');
-        } catch (e) { lastE = e; }
-        await _sorteoSleep(300 * (i + 1));
-      }
+      const sv = await _sorteoRetry(async () => {
+        const w = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.credited.' + userId]: { $exists: false } }, P.who), { $set: { ['value.' + dk + '.credited.' + userId]: cr }, $unset: { ['value.' + dk + '.payTry.' + userId]: '' } });
+        if (w && w.matchedCount) return 'saved';
+        const again = await _sorteoDrawGet(dk); const c2 = again && again.credited && again.credited[userId];
+        if (c2 && c2.tryId === tryId) return 'saved';
+        if (c2) { other = c2; return 'other'; }
+        throw new Error('el registro del premio no aceptó la marca');
+      }, SORTEO_PAY_SAVE_MS);
+      saved = sv.ok && sv.r === 'saved'; if (!sv.ok) lastE = sv.err;
       if (other) { // ya había un "acreditado" de otro intento y este TAMBIÉN entró
         const dbl = { at: at(), by: req.user.username, ref, amount, platform: cr.platform, txId: cr.txId, firstAt: other.at || null, firstPlatform: other.platform || null };
         logger.error(`[sorteos] POSIBLE PAGO DOBLE ${ref} ${user.username} $${amount}: este intento acreditó en ${cr.platform} y ya había uno anotado (${other.at})`);
@@ -27499,17 +27566,27 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
         const fin = await _sorteoPayFinish(P, X, Object.assign({}, credit, { duplicate: true }), req.user).catch(() => null); // deja el premio registrado/pagado (una vez)
         return res.status(409).json({ error: 'POSIBLE PAGO DOBLE: este intento acreditó el premio y ya había otra acreditación anotada. Revisá el historial del cliente en la plataforma antes de tocar nada más.', code: 'PAY_DOUBLE', ref, paid: fin && fin[1] && fin[1].paid });
       }
-      if (!saved) { // M4: ENTRÓ pero no se pudo anotar. No se sigue (el intento `payTry` queda y traba); mensaje y aviso VERDADEROS.
+      if (!saved) { // ENTRÓ pero no se pudo anotar. No se sigue (el intento `payTry` queda y traba); mensaje y aviso VERDADEROS.
         const why = 'ENTRÓ (confirmado por la plataforma, ' + _sorteoPlatName(cr.platform) + ') — no se pudo anotar en la app' + (lastE ? ' (' + lastE.message + ')' : '') + '. Resolver con "✅ Ya entró"; NO acreditar de nuevo.';
+        const ent = { entered: true, at: at(), tryAt: t.at, by: req.user.username, ref, amount, platform: cr.platform, rollAsk: cr.rolloverApplied, txId: cr.txId, error: why.slice(0, 300) };
+        _sorteoEnteredMem.set(ref, ent); // desde ya, esta instancia sabe que entró
         logger.error(`[sorteos] premio ${ref} ${user.username} $${amount}: ${why}`);
-        try { await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $set: { ['value.' + dk + '.payHold.' + userId]: { at: at(), tryAt: t.at, by: req.user.username, ref, amount, platform: cr.platform, rollAsk: cr.rolloverApplied, entered: true, txId: cr.txId, error: why.slice(0, 300) }, ['value.' + dk + '.payErr.' + userId]: { at: at(), by: req.user.username, error: why.slice(0, 200), ref } } }); } catch (_) {}
-        try { await _alertMoneyAmbiguous('Premio de sorteo — ' + label + ' (ref ' + ref + ') — ENTRÓ (confirmado por la plataforma, ' + _sorteoPlatName(cr.platform) + ') — no se pudo anotar: resolver con "Ya entró", NO acreditar de nuevo', user.id, user.username, amount, lastE ? lastE.message : 'sin detalle'); } catch (_) {}
-        return res.status(502).json({ error: 'El premio ENTRÓ (lo confirmó la plataforma) pero NO se pudo anotar en la app. No lo acredites de nuevo: resolvelo con "✅ Ya entró" (Sorteos → el premio).', code: 'CREDITED_UNSAVED', ref });
+        // El aviso sale SIEMPRE y primero (no depende de que la base vuelva).
+        try { await _alertMoneyAmbiguous('Premio de sorteo — ' + label + ' (ref ' + ref + ') — ENTRÓ (confirmado por la plataforma, ' + _sorteoPlatName(cr.platform) + ') — no se pudo anotar: resolver con "Ya entró", NO acreditar de nuevo', user.id, user.username, amount, lastE ? lastE.message : 'sin detalle'); } catch (e) { logger.error('[sorteos] premio ' + ref + ': no salió el aviso de "entró sin anotar": ' + e.message); }
+        // #225c: la traba "ENTRÓ" también se insiste ~90 s; si tampoco entra, la marca va a un doc APARTE (y, de última, se sigue
+        // intentando en segundo plano). Sin ninguna de las dos, un intento huérfano se podría liberar con "No entró".
+        const hs = await _sorteoRetry(async () => { const w = await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY }, { $set: { ['value.' + dk + '.payHold.' + userId]: ent, ['value.' + dk + '.payErr.' + userId]: { at: ent.at, by: ent.by, error: why.slice(0, 200), ref } } }); return !!(w && w.matchedCount); }, SORTEO_PAY_SAVE_MS);
+        if (!hs.ok) {
+          logger.error('[sorteos] premio ' + ref + ': tampoco se pudo anotar la traba "ENTRÓ" (' + ((hs.err && hs.err.message) || 'el acta no la aceptó') + '): se guarda la marca aparte');
+          const mk = await _sorteoRetry(() => _sorteoEnteredPut(ref, ent), SORTEO_PAY_SAVE_MS);
+          if (!mk.ok) { logger.error('[sorteos] premio ' + ref + ': la base sigue sin aceptar la marca "entró" (' + ((mk.err && mk.err.message) || '?') + '): se sigue intentando en segundo plano'); _sorteoEnteredLater(ref, ent, 0); }
+        }
+        return res.status(502).json({ error: ENTERED_MSG, code: 'CREDITED_UNSAVED', ref });
       }
     }
     return send(await _sorteoPayFinish(P, X, credit, req.user));
   } catch (e) { logger.error('[sorteos] pay: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
-  finally { _sorteoLockDrop('pay-' + ref, owner).catch(() => {}); } // el doc del lock se borra (las marcas del acta son la protección)
+  finally { if (beat) clearInterval(beat); if (!keepLock) _sorteoLockDrop('pay-' + ref, owner).catch(() => {}); } // el doc del lock se borra (las marcas del acta son la protección); tras una llamada sin respuesta vence solo
 });
 // RESOLVER un premio en VERIFICACIÓN (sólo admin general), después de mirar el saldo / historial del cliente en su plataforma:
 //   { entered: true }  = "ya entró"  ⇒ se anota `credited` (confirmado a mano), se registra la Transaction y se marca `paid` SIN volver a acreditar;
@@ -27527,26 +27604,28 @@ app.post('/api/admin/sorteos/:key/pay-resolve', authMiddleware, adminMiddleware,
     const h = (d.payHold && d.payHold[userId]) || (d.payTry && d.payTry[userId]) || null;
     if (!h) return res.status(400).json({ error: 'Ese premio no está en verificación.' });
     if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
+    const ent = await _sorteoEnteredGet(ref); // #225c: marca aparte "la plataforma lo confirmó" (lectura estricta: si falla, no se resuelve nada)
+    // Historial de resoluciones en `payResolvedLog` (array). `payResolved` (objeto) fue el nombre anterior: no se escribe más.
     const log = { at: new Date().toISOString(), by: req.user.username, entered, heldAt: h.at || null, heldError: h.error || null, platform: h.platform || null };
     if (!entered) {
       // #225b: "no entró" es lo ÚNICO que libera un premio trabado, así que sólo se acepta cuando ya no puede haber nada en vuelo:
       if (d.credited && d.credited[userId]) return res.status(409).json({ error: 'Ese premio ya figura como acreditado: no se puede marcar "no entró". Tocá 💸 para terminar de registrarlo.', ref });
       const hh = d.payHold && d.payHold[userId];
-      if (hh && hh.entered === true) return res.status(409).json({ error: 'La plataforma CONFIRMÓ que ese premio entró (sólo falló anotarlo): no se puede marcar "no entró". Usá "✅ Ya entró".', ref });
+      if ((hh && hh.entered === true) || ent) return res.status(409).json({ error: 'La plataforma CONFIRMÓ que ese premio entró (sólo falló anotarlo): no se puede marcar "no entró". Usá "✅ Ya entró".', ref });
       const t0 = new Date((d.payTry && d.payTry[userId] && d.payTry[userId].at) || h.tryAt || h.at || 0).getTime() || 0;
       const left = SORTEO_PAY_SETTLE_MS - (Date.now() - t0);
       if (left > 0) { const m = Math.ceil(left / 60000); return res.status(409).json({ error: 'Puede haber un intento todavía en curso: esperá ' + m + ' minuto' + (m === 1 ? '' : 's') + ' y volvé a mirar el saldo y los movimientos del cliente antes de marcar "no entró".', code: 'PAY_SETTLING', waitMin: m, ref }); }
       if (await Transaction.findOne({ id: 'srt-' + ref }).select('id').lean()) return res.status(409).json({ error: 'Ese premio ya tiene su movimiento registrado en la app (srt-' + ref + '): no se puede marcar "no entró". Si entró, usá "✅ Ya entró".', ref });
-      const w0 = await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.paid.' + userId]: { $exists: false }, ['value.' + dk + '.credited.' + userId]: { $exists: false } }, { $unset: { ['value.' + dk + '.payHold.' + userId]: '', ['value.' + dk + '.payTry.' + userId]: '', ['value.' + dk + '.payErr.' + userId]: '' }, $push: { ['value.' + dk + '.payResolved.' + userId]: log } });
+      const w0 = await Config.collection.updateOne({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.paid.' + userId]: { $exists: false }, ['value.' + dk + '.credited.' + userId]: { $exists: false } }, { $unset: { ['value.' + dk + '.payHold.' + userId]: '', ['value.' + dk + '.payTry.' + userId]: '', ['value.' + dk + '.payErr.' + userId]: '' }, $push: { ['value.' + dk + '.payResolvedLog.' + userId]: log } });
       if (!w0 || !w0.matchedCount) return res.status(409).json({ error: 'El registro de ese premio cambió: recargá la sección.', ref });
       logger.warn(`[sorteos] premio ${ref} (${user.username} $${amount}): ${req.user.username} verificó que NO ENTRÓ — destrabado`);
       try { await _emitAdminOnlyChatNote(user.id, user.username, '↩️ Premio del ' + label + ' ($' + Number(amount).toLocaleString('es-AR') + '): ' + req.user.username + ' verificó que NO había entrado. Queda destrabado para acreditarlo de nuevo.'); } catch (_) {}
       return res.json({ success: true, entered: false });
     }
     const prev = d.credited && d.credited[userId];
-    const cr = prev || { at: log.at, amount, ref, platform: h.platform || null, creditedAs: null, rolloverApplied: Number(h.rollAsk) || 0, mergedOld: null, mergedTotal: null, txId: h.txId || null, duplicate: false, manual: h.entered !== true, platformConfirmed: h.entered === true, resolvedBy: req.user.username };
+    const cr = prev || { at: log.at, amount, ref, platform: (ent && ent.platform) || h.platform || null, creditedAs: null, rolloverApplied: Number(h.rollAsk) || 0, mergedOld: null, mergedTotal: null, txId: h.txId || (ent && ent.txId) || null, duplicate: false, manual: !(h.entered === true || ent), platformConfirmed: !!(h.entered === true || ent), resolvedBy: req.user.username };
     if (!prev) {
-      const w = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.credited.' + userId]: { $exists: false }, ['value.' + dk + '.paid.' + userId]: { $exists: false } }, P.who), { $set: { ['value.' + dk + '.credited.' + userId]: cr }, $push: { ['value.' + dk + '.payResolved.' + userId]: log }, $unset: { ['value.' + dk + '.payHold.' + userId]: '', ['value.' + dk + '.payTry.' + userId]: '' } });
+      const w = await Config.collection.updateOne(Object.assign({ key: SORTEO_DRAWS_KEY, ['value.' + dk + '.credited.' + userId]: { $exists: false }, ['value.' + dk + '.paid.' + userId]: { $exists: false } }, P.who), { $set: { ['value.' + dk + '.credited.' + userId]: cr }, $push: { ['value.' + dk + '.payResolvedLog.' + userId]: log }, $unset: { ['value.' + dk + '.payHold.' + userId]: '', ['value.' + dk + '.payTry.' + userId]: '' } });
       if (!w || !w.matchedCount) return res.status(409).json({ error: 'El registro de ese premio cambió: recargá la sección.', ref });
     }
     logger.warn(`[sorteos] premio ${ref} (${user.username} $${amount}): ${req.user.username} verificó que YA ENTRÓ — se registra sin volver a acreditar`);
@@ -27699,7 +27778,9 @@ async function _sorteoNudgeTick(force) {
       if (!r || r.http !== 200 || !r.body || !r.body.success) { err = (r && r.body && r.body.error) || 'lote no creado'; logger.warn('[sorteo-aviso] lote: ' + err); continue; }
       sent += (r.body.totals && r.body.totals.recipients) || 0; for (const u of chunk) { got.push(u.username); already.add(u.username); }
       // #225b: lo enviado se guarda TANDA POR TANDA (si el proceso muere a mitad, lo ya enviado no se repite)
-      try { await Config.set('sorteonudgesent', { day: today, users: [...already] }, 'system'); } catch (e) { logger.warn('[sorteo-aviso] no se pudo guardar la tanda enviada: ' + e.message); }
+      // #225c: si no se puede guardar (3 intentos) la corrida SE CORTA: no se sigue mandando sin dejar anotado a quién.
+      const sv = await _sorteoRetry(async () => { await Config.set('sorteonudgesent', { day: today, users: [...already] }, 'system'); return true; }, 4000);
+      if (!sv.ok) { err = 'no se pudo guardar la tanda enviada (' + ((sv.err && sv.err.message) || 'sin detalle') + '): se cortó el envío'; logger.error('[sorteo-aviso] ' + err); break; }
     }
     for (const ps of pushSlots) st.push[ps] = { at: now.toISOString(), candidates, sent };
     out.candidates = candidates; out.sent = sent; out.done.push(body ? 'aviso ' + pushSlots.join('/') + ' h' + (err ? ' (error: ' + err + ')' : '') : 'aviso vacío en COMANDOS (/sys_sorteo_nudge)');

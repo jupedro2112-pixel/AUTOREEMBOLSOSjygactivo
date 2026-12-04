@@ -1103,11 +1103,17 @@ oldEmptyC, oldFinal, newWag, noId, final }`:
   una lectura fallida: no se guarda, no cuenta como final ni como la lectura única del mudado. Una respuesta 200 SIN `totals.ARS`
   (`parseRoyaltyResponse` → `totalsFound:false`; para reembolsos / referidos sigue siendo `success` con 0, no se tocó) llega como
   `code:'empty'`: con algo guardado = falla; sin nada guardado = "0 probable" (se anota `oldEmpty`, no rompe la racha ni espera) y recién
-  cuenta como lectura final a la `SORTEO_OLD_EMPTY_OK` = 2ª vez seguida con el período cerrado (`oldEmptyC`).
-- **Días sin leer (#225b):** si un jugador ANOTADO de la vieja pasó al menos un día ART completo sin leerse (`oldDay` < ayer), antes de
-  la lectura normal se pide el acumulado al fin de cada día faltante (hasta `SORTEO_OLD_FILL_DAYS` = 7; rango `[inicio, D T23:59:59Z]`)
-  y `_sorteoTickOne` los mete en `cum` (`row.cumFill`): el techo diario se aplica día por día. Todo o nada: si un día falla no se guarda
-  nada y se reintenta. Los no anotados y la lectura única del mudado NO se reparten (quedan en el día en que se leyeron).
+  cuenta como lectura final a la `SORTEO_OLD_EMPTY_OK` = 2ª vez seguida con el período cerrado (`oldEmptyC`). **Mudado (#225c):** su
+  lectura es única y para siempre, así que las dos lecturas vacías tienen que estar separadas por `SORTEO_OLD_EMPTY_GAP_MS` = 24 h
+  (`oldEmptyAt`); una lectura con dato en el medio reinicia la cuenta.
+- **Días sin leer (#225b / #225c):** si un jugador ANOTADO de la vieja pasó al menos un día ART completo sin leerse (`oldDay` < ayer),
+  después de la lectura normal se pide el acumulado al fin de cada día faltante (hasta `SORTEO_OLD_FILL_DAYS` = 7) y `_sorteoTickOne`
+  los mete en `cum` (`row.cumFill`): el techo diario se aplica día por día. El "hasta" de cada día es **`plat.oldDayEnd(d)`** = 23:59:59
+  de ARGENTINA en el formato de fechas activo (`referralRevenueService.getDateFormat()`; con `iso` manda 23:59:59Z para que siga siendo
+  el día `d`) — no armar ese instante a mano. Todo o nada, con salida: cada falla suma `oldFillFails` y a la
+  `SORTEO_OLD_FILL_TRIES` = 2ª se guarda la lectura buena SIN repartir (queda sumada al día de hoy, como dicen las Bases). Tope de
+  `SORTEO_OLD_FILL_MAX` = 300 consultas "día por día" por pasada (pasado el tope también se guarda sin repartir: `stats.oldLumped`) y
+  el tiempo de la pasada se mira entre consulta y consulta. Los no anotados y la lectura única del mudado NO se reparten.
 - Mudado: jugaygana.io + lo apostado en la vieja dentro del período, leído una vez y solo si `plat.readsOldPlay` (respeta
   `OLD_NETWIN_CUTOFF_MS`). `platformMigrating` ⇒ no se lee nada en esa pasada.
 - `final` = leído hasta el cierre. **La huella del 1° premio y la del SORTEO EXTRA no se publican (ni solas ni desde el panel) mientras
@@ -1120,11 +1126,14 @@ oldEmptyC, oldFinal, newWag, noId, final }`:
   oldFailing / noId / oldErr / pendingFinal`; el panel lo muestra.
 - **"Recalcular ahora" (#225b)** no espera la pasada: `POST /api/admin/sorteos/recalc` la larga (`_sorteoKick`) y responde
   `{started:true}` (409 si ya corre en esta instancia); el panel consulta `GET /api/admin/sorteos` cada 5 s (`engine.running` sale del
-  lock `srtlock_tick`, así vale entre instancias).
-- **Multicuenta por banco (`_sorteoBankMulti`, #225b):** identidad = CUIT de origen (11 dígitos) si vino, si no el nombre (`fromKey`);
-  mismo nombre con CUIT conocido y distinto de los dos lados = homónimos, no se excluye. Los titulares PROPIOS no cuentan
-  (`_sorteoOurHolders`: cuentas hgcash y Finpro del panel y de SSM, `Config['cbu'].titular`, y `Config['ourHolders']` = lista opcional
-  de nombres / CUIT a mano), con `_nameMatch` (uno contiene al otro, ≥ 5 letras). Ante la duda no se excluye.
+  lock `srtlock_tick`, así vale entre instancias). #225c: el sondeo va contra **`GET /api/admin/sorteos/engine`** (solo motor + diag) y
+  actualiza SOLO el renglón `#srtEngineLine`; al terminar recarga la sección una vez (si hay un campo en uso deja "tocá para
+  actualizar") y se corta al salir de la sección. Los avisos de la sección salen por `_srtToast` (escapa: `showToast` usa innerHTML).
+- **Multicuenta por banco (`_sorteoBankMulti`, #225c):** se excluye SOLO si (a) el mismo CUIT de origen (comparado por dígitos; se
+  busca como vino, solo dígitos y con guiones) cargó a dos cuentas, o (b) el mismo nombre normalizado (`fromKey`) cargó a dos cuentas
+  en movimientos SIN CUIT (lo que se hacía antes de tener CUIT). Un lado con CUIT y el otro sin = duda ⇒ no se excluye. Los titulares
+  PROPIOS no cuentan (`_sorteoOurHolders`: cuentas hgcash y Finpro del panel y de SSM, `Config['cbu'].titular`, y
+  `Config['ourHolders']` = lista opcional de nombres / CUIT a mano), con `_nameMatch` (uno contiene al otro, ≥ 5 letras).
 
 ### 12.4 Sorteos verificables
 Huella (`commit`): con el período cerrado + `FREEZE_H`, se guarda `seedHash` y la lista congelada de tickets que pueden ganar (anotados
@@ -1145,15 +1154,25 @@ sorteo — …', rolloverFlow: 'sorteo' })` → `credited.<userId>` → Transact
   + `_alertMoneyAmbiguous` (el contexto dice en qué plataforma fue), 409 `PAY_HOLD`.** El camino del `payTry` huérfano solo TRABA:
   nunca libera. Ese premio no se vuelve a acreditar hasta `POST /api/admin/sorteos/:key/pay-resolve { kind, periodKey, date, userId,
   entered }`: `true` = "ya entró" (anota `credited`, crea la Transaction y marca `paid` sin mandar plata); `false` = "no entró" (borra
-  `payHold` / `payTry`). Cada resolución se AGREGA a `payResolved.<userId>` (array) y queda en nota interna del chat.
+  `payHold` / `payTry`). Cada resolución se AGREGA a `payResolvedLog.<userId>` (array; `payResolved` fue el nombre anterior, como
+  objeto: no se escribe más) y queda en nota interna del chat.
 - **"No entró" es lo único que libera, así que se RECHAZA (#225b):** si ya hay `credited`; si el intento tiene menos de
   `SORTEO_PAY_SETTLE_MS` = 30 min (409 `PAY_SETTLING` + `waitMin`: puede seguir en curso en la plataforma); si existe la Transaction
-  `srt-<ref>`; o si la plataforma CONFIRMÓ el ingreso (`payHold.entered === true`).
-- **Anotar `credited` (#225b):** se mira `matchedCount`; si no anotó se relee: mismo `tryId` = ya estaba; `credited` de OTRO intento =
-  segunda acreditación ⇒ `payDouble.<userId>` (array, queda en el acta y en rojo en el panel) + `_alertMoneyAmbiguous` "POSIBLE PAGO
-  DOBLE", se termina el registro una sola vez y responde 409 `PAY_DOUBLE`; si no, se reintenta la escritura (4 veces). Si la plataforma
-  dijo que entró y no se pudo anotar: `payHold` con `entered:true` + alerta "ENTRÓ (confirmado por la plataforma) — no se pudo
-  anotar", 502 `CREDITED_UNSAVED`; se resuelve solo con "Ya entró".
+  `srt-<ref>`; o si la plataforma CONFIRMÓ el ingreso (`payHold.entered === true` o la marca aparte `_sorteoEnteredGet(ref)`).
+- **Anotar `credited` (#225b / #225c):** se mira `matchedCount`; si no anotó se relee: mismo `tryId` = ya estaba; `credited` de OTRO
+  intento = segunda acreditación ⇒ `payDouble.<userId>` (array, queda en el acta y en rojo en el panel) + `_alertMoneyAmbiguous`
+  "POSIBLE PAGO DOBLE", se termina el registro una sola vez y responde 409 `PAY_DOUBLE`; si no, se insiste con `_sorteoRetry` durante
+  `SORTEO_PAY_SAVE_MS` = 90 s (aguanta un failover de Atlas; el latido del lock sigue vivo hasta que el pedido termina).
+- **La plataforma confirmó y no se pudo anotar (#225c):** primero sale el aviso "ENTRÓ (confirmado por la plataforma) — no se pudo
+  anotar" (siempre) y la marca queda en memoria (`_sorteoEnteredMem`); después se insiste 90 s con `payHold` `entered:true`; si tampoco,
+  la marca va a un doc APARTE `Config['srtentered_<ref>']` (`_sorteoEnteredPut`, otros 90 s) y, de última, se sigue intentando en
+  segundo plano cada 30 s hasta 1 h (`_sorteoEnteredLater`). Responde 502 `CREDITED_UNSAVED`. **El camino del intento huérfano, la
+  traba genérica y "No entró" consultan `_sorteoEnteredGet(ref)`** (lectura estricta: si falla, 500 y no se libera nada): con la marca,
+  el premio queda trabado como ENTRÓ y solo vale "Ya entró". El doc de la marca no se borra (uno por caso, no molesta).
+- **Tope de la llamada (#225c):** `plat.creditUserBalance` corre contra `SORTEO_PAY_DEADLINE_MS` = 25 min (los clientes tienen timeout
+  por pedido: 20 s jugaygana.js y giroxService, 30 s jugaygana-movements; pero verifican saldo y reintentan lecturas). Pasado el tope:
+  resultado "no se sabe" ⇒ `payHold` + aviso, se apaga el latido y el lock NO se suelta (vence solo). Si la respuesta llega después y
+  dice que entró, se guarda la marca "entró" y se avisa. Un latido que no puede renovar el lock queda en el log.
 - **Traba + mudanza (#225b):** el GET del panel manda `holdUsers` (plataforma ACTUAL de quien tiene `payHold` / `payTry`) y
   `paySettleMin`; si el intento fue en una plataforma y el cliente ya está en la otra, el panel avisa que el saldo de la vieja se
   trasladó y que hay que mirar el HISTORIAL de movimientos de la plataforma del intento, no el saldo.
@@ -1166,14 +1185,14 @@ sorteo — …', rolloverFlow: 'sorteo' })` → `credited.<userId>` → Transact
 ### 12.6 Aviso semanal y lotes "solo aviso"
 `_sorteoNudgeTick` (lunes 12 h y 19 h ART, `Config['sorteos'].nudge.enabled`): a quien cargó en 30 días y no se anotó al mensual, por
 `_createNotifBatchFromBody` con `giftType:'none'`, `amount:0`, `mode:'window'`, `link:'/?open=sorteos'`; una vez por día por cliente
-(`sorteonudgesent`, guardado tanda por tanda). No va a quien eligió `notificationPlan:'solo_reembolsos'` (#225b). Para eso el sistema de lotes acepta `giftType:'none'` (sin PromoBonus; el mensaje del chat es el texto tal cual) y
+(`sorteonudgesent`, guardado tanda por tanda; #225c: si no se puede guardar tras 3 intentos, el envío se corta). No va a quien eligió `notificationPlan:'solo_reembolsos'` (#225b). Para eso el sistema de lotes acepta `giftType:'none'` (sin PromoBonus; el mensaje del chat es el texto tal cual) y
 `link` (`/^\/\?open=[a-z]{2,20}$/`): va como `data.url` en la push y como `metadata.action` del mensaje (botón del chat).
 
 ### 12.7 Tests
 `node scripts/test-sorteos-rules.js` (reglas + featureFlags, incluido que `set` no escribe con la base caída),
 `node scripts/test-sorteos-server.js` (bloque del server en un `vm`: función apagada, motor, huellas, espera por lectura final, pago en
 las dos plataformas, ambiguo / huérfano / migrating y resolución, aviso; #225b: dos pagos a la vez con el lock y el latido, "No entró"
-rechazado, pago doble, "entró sin anotar", cola de la vieja con backoff, sin totales / valor menor, día por día, ruleta y bono
+rechazado, pago doble, "entró sin anotar" (también con la base caída: marca aparte y en memoria), cola de la vieja con backoff, sin totales / valor menor, día por día, ruleta y bono
 unificado, multicuenta por CUIT y titulares propios), `node scripts/test-sorteos-platform.js` (`platform.js` REAL sobre clientes
 falsos: `getPartnerPlayStats` / `getOldWagered` / `readsOldPlay` con el corte fijo; `parseRoyaltyResponse` y `_createNotifBatchFromBody`
 reales recortados del código), `node scripts/test-sorteos-front.js` (módulo de la app con un DOM simulado).

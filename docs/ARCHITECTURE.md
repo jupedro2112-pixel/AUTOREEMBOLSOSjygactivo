@@ -1053,3 +1053,81 @@ Cualquier rol del panel menos `comunidad` cambia la cuenta que ve el cliente con
 `POST /api/admin/bank-in-use` (`_bankCanSwitch`). Todo cambio MANUAL (ese botón, la barra, o "USAR ESTA" en las cards de hgcash/Finpro)
 queda en `Config['bankSwitchLog']` vía `_bankSwitchLog` (quién, rol, hora, de cuál a cuál); se lee con `GET /api/admin/bank-in-use/log`.
 Un camino nuevo que cambie la cuenta en uso a mano tiene que llamar a `_bankSwitchLog`.
+
+---
+
+## 12. Sorteos (#225, réplica del #271 → #271d de BUFFALOGIROX) + interruptores de funciones nuevas — APAGADO de fábrica
+
+### 12.1 Interruptores (`src/services/featureFlags.js`)
+`Config['features'] = { sorteos }`. `DEFAULTS` (todo `false`) + `LABELS`; `getAll()` con cache de 30 s por proceso (cada instancia de EB
+relee sola), `isOn(nombre)`, `set(patch, quién)` (lee la base fresca, solo flags conocidos y booleanos), sin base ⇒ apagado.
+Rutas: `GET /api/admin/features` (todo el staff; el panel esconde del menú los ítems `data-feature` apagados con `applyFeatureNav`),
+`POST /api/admin/features` (solo `_isGeneralAdminReq` = rol `admin`), `GET /api/config/access` (público: `{features:{sorteos}}`).
+Panel: COMANDOS → "🧩 Funciones nuevas — prender / apagar" (`loadFeaturesCard` / `saveFeatures`; `_featureOnOrToast` frena la entrada a
+una sección apagada). Para sumar una función: `DEFAULTS` + `LABELS`, y que sus rutas/motores consulten `isOn`.
+
+### 12.2 Piezas
+- `src/services/sorteos.js` (`sorteosRules`): reglas puras — `normalize`, períodos (`periodOf` / `prevPeriod` / `periodOfKey`),
+  `computePoints`, tickets, `commitBlock` / `revealBlock` (cuándo se puede publicar la huella / revelar), `drawIndex`, `extraShuffle`,
+  `prizeRef` (reference fija `vip-srt-…`), textos de las Bases.
+- Modelos: `SorteoEntry` (inscripción), `SorteoScore` (puntaje por período; `cum` = acumulado apostado por día, **`stat`** = estado de
+  lectura por plataforma), `SorteoTicket` (números correlativos; índices únicos `n` y `userId+seq`), `SorteoCounter`, `SorteoImage`.
+- `server.js`, bloque entre `// ===== #271 SORTEOS` y `// ===== fin #271 SORTEOS =====` (después de las rutas de funciones, antes del
+  fallback de la SPA). Los tests recortan el bloque por esos comentarios.
+- Config: `sorteos` (config), `sorteodraws` (acta de los sorteos, escrita POR CAMPO con condiciones), `srtfrz:*` (listas congeladas en
+  partes), `sorteoactivated`, `sorteodiag`, `srtlock_*` (locks con dueño), `sorteonudgelast` / `sorteonudgesent` (aviso semanal).
+- PWA: `public/js/sorteos.js` (`VIP.sorteos`: `init`, `load`, `open`, `step`, `join`, `terms`) pinta `[data-srt-cards]` del inicio y arma
+  la ventana; `html.srt-on` muestra el botón del chat (`metadata.action === 'sorteos'`); abre con `/?open=sorteos` o con el mensaje
+  `vip-open` que manda el SW al tocar una push con `data.url`.
+- Panel: sección `sorteosSection` (`loadSorteos`, `_srtRender`, `_srtPayCell`, `sorteosPay`, `sorteosPayResolve`, …) y botón
+  `btnSorteoExplain` en el header del chat.
+
+### 12.3 Motor (`_sorteoTick`, cada hora, con lock `srtlock_tick`)
+Por sorteo y por período (el actual y el que cerró): candidatos = quienes tienen una carga REAL en el período (`SORTEO_REAL_DEP`: sin
+regalos ni devoluciones) → `_sorteoStats` → `computePoints` → emisión de tickets (diferencia contra lo ya emitido) → `SorteoScore` →
+`_sorteoDrawsAuto` (huellas y revelados automáticos).
+
+**Lo apostado por plataforma (`_sorteoStats`)** — `SorteoScore.stat = { plat, oldWag, oldAt, oldFinal, newWag, noId, final }`:
+- jugaygana.io (`User.platform === 'partner'`): `plat.getPartnerPlayStats` de a 100 en cada pasada. Si un lote falla, la pasada de ese
+  período TIRA y no se toca ningún puntaje.
+- JUGAYGANA vieja: `plat.getOldWagered(username, jugayganaUserId, desde, hasta)` (→ `totalBets`), de a un jugador, solo si le toca
+  (nunca leído, hace más de `SORTEO_OLD_REFRESH_MS` = 6 h, o falta su lectura final). `SORTEO_OLD_PARALLEL` = 3,
+  `SORTEO_OLD_BUDGET_MS` = 15 min por pasada, corte tras `SORTEO_OLD_FAIL_STOP` = 8 fallas seguidas. Una falla no tira: ese jugador
+  sigue con su último valor. Sin `jugayganaUserId` ⇒ 0 apostado (`noId`).
+- Mudado: jugaygana.io + lo apostado en la vieja dentro del período, leído una vez y solo si `plat.readsOldPlay` (respeta
+  `OLD_NETWIN_CUTOFF_MS`). `platformMigrating` ⇒ no se lee nada en esa pasada.
+- `final` = leído hasta el cierre. **La huella del 1° premio y la del SORTEO EXTRA no se publican (ni solas ni desde el panel) mientras
+  `_sorteoPendingFinal` > 0**, salvo que hayan pasado 3 días del cierre (`_sorteoFinalBlock`).
+- `bonusGranted` = máx(lo que informa jugaygana.io, regalos locales del período — `_sorteoLocalGifts`).
+- Lo apostado POR DÍA es la diferencia entre acumulados guardados (`cum`): en la vieja depende de leer al jugador al menos una vez por día.
+
+### 12.4 Sorteos verificables
+Huella (`commit`): con el período cerrado + `FREEZE_H`, se guarda `seedHash` y la lista congelada de tickets que pueden ganar (anotados
+antes del cierre, sin bloqueados / staff / multicuenta por banco). Revelado (`reveal`): ≥ `MIN_GAP_H` después y desde la hora
+publicada; ganador = `lista[sha256(semilla|sorteo) mod cantidad]`. El SORTEO EXTRA mezcla la lista con `sha256(semilla|sorteo|shuffle)`.
+La semilla nunca viaja al panel antes de revelar. Una vez publicada la huella no se repite.
+
+### 12.5 Pago de premios en plata (`POST /api/admin/sorteos/:key/pay`, solo admin general)
+Lock `pay-<ref>` → `payTry.<userId>` (ANTES de llamar) → `plat.creditUserBalance(usuario, monto, jugayganaUserId, { reference:
+'vip-srt-…', description: 'REGALO — Premio del sorteo — …', rolloverFlow: 'sorteo' })` → `credited.<userId>` → Transaction
+`srt-<ref>` (`type:'bonus'`, `metadata.source:'sorteo_prize'`, `_giftMeta`) → `paid.<userId>` condicional (sigue siendo el ganador) →
+aviso al cliente (`/sys_sorteo_paid` + `_rollNote` real).
+- Falla clara ⇒ se borra `payTry`, `payErr`, 502: se puede reintentar.
+- `code:'migrating'` / `platformMigrating` ⇒ 502 `code:'migrating'`, no se movió nada.
+- **`ambiguous`, excepción en la llamada o `payTry` huérfano ⇒ `payHold` + `payErr` "VERIFICAR" + `_alertMoneyAmbiguous`, 409
+  `PAY_HOLD`.** Ese premio no se vuelve a acreditar hasta `POST /api/admin/sorteos/:key/pay-resolve { kind, periodKey, date, userId,
+  entered }`: `true` = "ya entró" (anota `credited` con `manual:true`, crea la Transaction y marca `paid` sin mandar plata); `false` =
+  "no entró" (borra `payHold` / `payTry`). Queda en `payResolved` y en nota interna del chat.
+- La reference solo deduplica en jugaygana.io: el pago único lo dan `payTry` / `credited` / `paid`. El monto es siempre el del acta.
+- Rollover: flujo `sorteo` de `GIFT_ROLLOVER_FLOWS` (COMANDOS). `_sorteoCfgForUser` pone en las Bases el que le toca a ESE cliente.
+
+### 12.6 Aviso semanal y lotes "solo aviso"
+`_sorteoNudgeTick` (lunes 12 h y 19 h ART, `Config['sorteos'].nudge.enabled`): a quien cargó en 30 días y no se anotó al mensual, por
+`_createNotifBatchFromBody` con `giftType:'none'`, `amount:0`, `mode:'window'`, `link:'/?open=sorteos'`; una vez por día por cliente
+(`sorteonudgesent`). Para eso el sistema de lotes acepta `giftType:'none'` (sin PromoBonus; el mensaje del chat es el texto tal cual) y
+`link` (`/^\/\?open=[a-z]{2,20}$/`): va como `data.url` en la push y como `metadata.action` del mensaje (botón del chat).
+
+### 12.7 Tests
+`node scripts/test-sorteos-rules.js` (reglas + featureFlags), `node scripts/test-sorteos-server.js` (bloque del server en un `vm`:
+función apagada, motor, huellas, espera por lectura final, pago en las dos plataformas, ambiguo / huérfano / migrating y resolución,
+aviso), `node scripts/test-sorteos-front.js` (módulo de la app con un DOM simulado).

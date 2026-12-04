@@ -32,8 +32,9 @@ const notifBatchSchema = new mongoose.Schema({
   // carga, cartel verde). fixed = regalo de fichas: en modo 'code' se
   // ACREDITA AUTOMÁTICO al canjear (bono girox con rolloverX); en modo
   // 'window' va con cartel del agente como el %.
-  giftType: { type: String, enum: ['percent', 'fixed'], required: true },
-  amount: { type: Number, required: true, min: 1 },
+  // #225: 'none' = lote SIN regalo (sólo aviso: chat + push; amount 0). No crea PromoBonus ni acredita.
+  giftType: { type: String, enum: ['percent', 'fixed', 'none'], required: true },
+  amount: { type: Number, required: true, min: 0 },
 
   // APLICACIÓN del % (owner 2026-09-04): 'auto' = el sistema lo suma SOLO en
   // la carga (manual sin bonus del agente / hgcash), sin cartel que marcar;
@@ -89,6 +90,8 @@ const notifBatchSchema = new mongoose.Schema({
   // Texto que ve el cliente (push + mensaje de chat). El código se agrega
   // al final automáticamente en modo 'code'.
   title: { type: String, default: '', trim: true, maxlength: 100 },
+  // #225: pantalla de la app que abre el aviso ('/?open=sorteos'): va en la push (`url`) y como botón del mensaje del chat.
+  link: { type: String, default: null },
   message: { type: String, required: true, maxlength: 500 },
 
   sentBy: { type: String, required: true },

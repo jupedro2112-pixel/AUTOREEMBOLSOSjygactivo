@@ -61,6 +61,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 - `docs/1girox/` — documentación y código de referencia de la Partner API (1girox / jugaygana.io).
   No lo importa nadie; es el mapa de la mudanza (ver la nota de arriba).
+- `src/services/featureFlags.js` — interruptores de funciones nuevas (#225; hoy solo `sorteos`, APAGADO de fábrica). `src/services/sorteos.js` — reglas de los sorteos.
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#202; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
 - `src/services/platform.js` — fachada de plataforma + motor de mudanza (#197). `src/services/giroxService.js` — cliente de la
   Partner API (jugaygana.io). `src/models/PlatformMigration.js` — libro de la mudanza.
@@ -108,6 +109,15 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   dentro de su `metadata`) y manda `opts.description` empezando por el TIPO en mayúsculas (`REEMBOLSO…`, `REGALO — …`, `BONO…`,
   `COMISIÓN…`, `DEVOLUCIÓN…`): ese texto solo viaja a jugaygana.io. Quien escriba `bonusRolloverGlobal` conserva `fallback`.
   Detalle en `docs/ARCHITECTURE.md` §10.3e. Test: `node scripts/test-gift-fallback.js`.
+- **Sorteos (#225, réplica #271 de BUFFALOGIROX; APAGADO de fábrica):** dos llaves — `featureFlags.sorteos` (COMANDOS → 🧩 Funciones
+  nuevas, solo admin general) y `Config['sorteos'].enabled`. Toda ruta/motor nuevo de sorteos pasa por `_sorteoGate` / `_sorteosOn()`.
+  El bloque de `server.js` va entre `// ===== #271 SORTEOS` y `// ===== fin #271 SORTEOS =====` (los tests lo recortan por esos
+  comentarios: no renombrarlos). Premios en plata SOLO por `plat.creditUserBalance` con reference fija `vip-srt-…`, `rolloverFlow:'sorteo'`
+  y en pasos (`payTry` → `credited` → Transaction `srt-<ref>` → `paid`); la reference no deduplica en la JUGAYGANA vieja, así que un
+  resultado `ambiguous` o un `payTry` huérfano deja el premio FRENADO (`payHold` + `_alertMoneyAmbiguous`) hasta `…/pay-resolve`
+  ("ya entró" / "no entró"): **nunca agregar un reintento automático ni borrar `payTry` / `payHold` por otro camino.** Lo apostado sale
+  de `_sorteoStats` (jugaygana.io por lote; la vieja cada 6 h por jugador, con tope de tiempo) y la huella del 1° premio espera la
+  lectura final de todos (`stat.final`). Detalle en `docs/ARCHITECTURE.md` §12. Tests: `node scripts/test-sorteos-{rules,server,front}.js`.
 - **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin
   obligatoria) compite en la carga manual y en `hgcashAutoCarga`: `_generalBonusDecide` (ANTES de acreditar) contra el bono app / lote /
   bono del cajero; **va el mayor, nunca se suman** y si gana el general los otros no se consumen (`_genGo`). Un bono automático NUEVO de

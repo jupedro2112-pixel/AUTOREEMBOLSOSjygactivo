@@ -496,6 +496,42 @@ async function getUserNetwinForDateRange(username, jugayganaUserId, fromDate, to
     platform: 'partner', platformParts: { old: oldUsed ? oldGgr : null, partner: Number(newGgr) || 0 }
   };
 }
+// ------------------------------------------------------------
+// #225 SORTEOS — LO APOSTADO por jugador (solo lectura; no mueve plata). El motor de sorteos
+// (server.js, bloque SORTEOS) arma el total del período con estas tres piezas:
+//   · jugaygana.io → `getPartnerPlayStats` (UN request cada 100 jugadores: apostado + bono otorgado).
+//   · JUGAYGANA vieja → `getOldWagered` (un request POR jugador, necesita `jugayganaUserId`): el motor
+//     lo pide cada varias horas y con tope de tiempo, no en cada pasada.
+//   · `readsOldPlay(user, desde)` = ¿hay que sumarle a un MUDADO lo que apostó en la vieja? Misma
+//     regla que el netwin: solo si el rango empieza antes de su mudanza y NO pasó el corte fijo
+//     `OLD_NETWIN_CUTOFF_MS` (#204). Desde el corte la vieja no se consulta para un mudado.
+// ------------------------------------------------------------
+async function getPartnerPlayStats(usernames, fromDate, toDate, label = 'stats') {
+  const list = (Array.isArray(usernames) ? usernames : []).map((u) => String(u));
+  if (!list.length) return { success: true, players: {} };
+  const r = await girox.getPlayersStatsBatch(list, fromDate, toDate, label);
+  if (!r || !r.success) return { success: false, error: girox.errToString((r && (r.error || r.code)) || 'sin respuesta'), players: {} };
+  const byLower = new Map(Object.keys(r.players || {}).map((k) => [String(k).toLowerCase(), r.players[k]]));
+  const players = {};
+  for (const u of list) {
+    const pl = byLower.get(u.toLowerCase());
+    if (pl) players[u] = { wagered: Number(pl.wagered) || 0, bonusGranted: Number(pl.bonusGranted) || 0 };
+  }
+  return { success: true, players };
+}
+async function getOldWagered(username, jugayganaUserId, fromDate, toDate, label = 'stats') {
+  if (jugayganaUserId == null) return { success: false, code: 'no_id', error: 'sin jugayganaUserId' };
+  const r = await referralRevenueService.getUserNetwinForDateRange(username, jugayganaUserId, fromDate, toDate, label);
+  if (!r || !r.success) return { success: false, error: jugaygana.errToString((r && r.error) || 'sin respuesta') };
+  return { success: true, wagered: Math.max(0, Number(r.totalBets) || 0) };
+}
+function readsOldPlay(user, fromDate) {
+  if (!user || oldNetwinCut()) return false;
+  if (user.jugayganaUserId == null) return false;
+  const migratedAt = user.platformMigratedAt ? new Date(user.platformMigratedAt) : null;
+  return !migratedAt || new Date(fromDate) < migratedAt;
+}
+
 /**
  * Igual que referralRevenueService.getUserRevenueForPeriod (referidos, período YYYY-MM).
  * `user` = { username, jugayganaUsername, jugayganaUserId, platform, platformMigratedAt }.
@@ -1237,6 +1273,8 @@ module.exports = {
   // netwin
   setGiftRolloverResolver,
   getUserNetwinForDateRange, getUserRevenueForPeriod, oldNetwinCut, OLD_NETWIN_CUTOFF_MS,
+  // #225 sorteos: lo apostado (lectura)
+  getPartnerPlayStats, getOldWagered, readsOldPlay,
   // clave / casino
   changeUserPasswordAsAdmin, syncPartnerPasswordOnLogin, createCasinoSession,
   // mudanza

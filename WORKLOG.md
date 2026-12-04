@@ -8,6 +8,63 @@
 
 ## Sesión 2026-12-04
 
+### 225. 🏆 SORTEOS — réplica del #271 → #271d de BUFFALOGIROX (commit de origen ce9d8ae), adaptada a las dos plataformas — PWA v79 · admin-sw v92
+**APAGADO de fábrica, con dos llaves:** (1) COMANDOS → **🧩 Funciones nuevas — prender / apagar** → *Sorteos* (`featureFlags.sorteos`,
+solo admin general) y (2) dentro de la sección 🏆 Sorteos, "Sorteos visibles en la app" (`Config['sorteos'].enabled`). Con la (1) apagada:
+`GET /api/sorteos` responde `{off:true}` (la app esconde tarjetas y botón del chat), el resto de las rutas 404 `FEATURE_OFF`, el motor
+y el aviso semanal no hacen nada (ni consultan a las plataformas) y la sección del panel no aparece en el menú.
+
+**Qué es** (igual que en el origen): dos sorteos (`mensual` y `gran`), puntos por lo apostado con plata real (techo diario, días con
+carga, semanas constantes), tickets numerados, 1° premio por sorteo verificable (huella de la semilla + lista CONGELADA al cierre →
+semilla después; nunca se adelanta), 2° y 3° por ranking, SORTEO EXTRA y quincenales en plata, inscripción paso a paso en la app,
+Bases, "🏆 Explicación del sorteo" desde el chat de Soporte, aviso semanal (lunes) y pestaña "¿Sirve?".
+
+**Archivos:** `src/services/sorteos.js` (reglas puras) · `src/models/Sorteo{Entry,Score,Ticket,Counter,Image}.js` · bloque de `server.js`
+entre `// ===== #271 SORTEOS` y `// ===== fin #271 SORTEOS =====` (los tests lo recortan por esos marcadores: no renombrarlos) ·
+`src/services/featureFlags.js` (NUEVO en esta app) + rutas `/api/admin/features` y `/api/config/access` · PWA `public/js/sorteos.js`,
+`public/css/sorteos.css` (+ ganchos en `index.html`, `ui.js`, `chat.js`, SW) · panel: sección 🏆 Sorteos, botón del chat y bloque de
+Funciones en COMANDOS · comandos `/sys_sorteo_{explain,winner,paid,nudge}` · tests `scripts/test-sorteos-{rules,server,front}.js`.
+
+**Lo que cambia respecto de BUFFALOGIROX (y por qué):**
+1. **Interruptores de funciones:** esta app no tenía `featureFlags.js` ni la sección "🧩 Funciones nuevas": se crearon siguiendo el
+   modelo del origen, con UN solo flag (`sorteos`). Cache de 30 s por instancia; sin base ⇒ apagado.
+2. **Plata por `plat.creditUserBalance`** (no `girox.creditGift` directo): reference fija `vip-srt-…`, descripción
+   `REGALO — Premio del sorteo — …`, `rolloverFlow:'sorteo'`, `_giftMeta` guardado en la Transaction, y el monto del premio es el del
+   acta (nunca `mergedTotal`).
+3. **Rollover de los premios:** no hay campo en la sección de Sorteos. Es un flujo nuevo de `GIFT_ROLLOVER_FLOWS` (`sorteo`,
+   "🏆 Premios de sorteos", def. 0) que el owner maneja en COMANDOS → Rollover de regalos y bonos. Solo existe en jugaygana.io: las
+   Bases y el aviso de cada cliente dicen el que de verdad le toca (0 si juega en la JUGAYGANA vieja); `PUT` fuerza `payout.rolloverX:0`.
+4. **Pago único sin depender de la reference** (en la JUGAYGANA vieja no deduplica): intento `payTry` escrito ANTES de llamar a la
+   plataforma → `credited` → Transaction `srt-<ref>` → `paid` condicional. Falla clara ⇒ se puede reintentar. `code:'migrating'` (o
+   `platformMigrating`) ⇒ "reintentá en un minuto", no se movió nada. **`ambiguous`, excepción a mitad de la llamada o un `payTry`
+   huérfano ⇒ `payHold` + `_alertMoneyAmbiguous` + `payErr` "VERIFICAR":** el premio queda FRENADO y no se reintenta solo ni con otro
+   click, hasta que el admin general resuelva en el panel **"✅ Ya entró"** (se marca pagado SIN mandar plata) o **"↩️ No entró"**
+   (se destraba) → `POST /api/admin/sorteos/:key/pay-resolve {entered}`. Todo queda en `payResolved` y en una nota interna del chat.
+5. **Lo apostado por plataforma** (`_sorteoStats`): jugaygana.io por lote de 100 (`plat.getPartnerPlayStats`) en cada pasada; la
+   JUGAYGANA vieja de a un jugador (`plat.getOldWagered` → `totalBets`), solo cada 6 h por jugador, 3 en paralelo, tope de 15 min por
+   pasada y corte tras 8 fallas seguidas (lo que no entra queda para la próxima). Mudado = jugaygana.io + lo de la vieja dentro del
+   período leído una vez, y solo antes del corte fijo (`plat.readsOldPlay` → `OLD_NETWIN_CUTOFF_MS`, que NO se tocó). Por eso los
+   puntos se actualizan "varias veces por día" (así lo dice la app), no cada hora.
+6. **La huella del 1° premio y la del SORTEO EXTRA esperan** a que TODOS estén leídos hasta el cierre (`SorteoScore.stat.final`,
+   `_sorteoPendingFinal`); a los 3 días del cierre se publica igual. El panel muestra cuántos faltan.
+7. **Bonos:** `bonusGranted` = el mayor entre lo que informa jugaygana.io y los regalos registrados en la app en el período
+   (Transactions `bonus` / `refund` / `fire_reward` + depósitos de regalo): en la vieja no hay dato de bonos por API.
+8. **Sin lo que esta app no tiene:** historias (el aviso semanal es solo push + mensaje en el chat con botón), Centro de avisos (sin
+   topes diario/mensual: una vez por día por cliente con `Config['sorteonudgesent']`), radar de estafa (`fraudFlags`), canal de Telegram
+   de ganadores, `STAFF_SECTION_API` / staff por equipo, menú ☰ de la PWA (las entradas son las tarjetas del inicio, la push y el botón
+   del chat) y `/go/comunidad` (el link de la Comunidad sale de los equipos de COMANDOS; sin link cargado avisa por toast).
+9. **Lotes "solo aviso":** `NotifBatch.giftType` acepta `'none'` (amount 0, sin PromoBonus) y hay un campo `link` (`/?open=…`) que
+   viaja en la push y arma el botón del chat. Solo por código (`_createNotifBatchFromBody`), no desde el formulario del panel.
+10. **Multicuenta por banco** sin el filtro de "titular propio" (esta app no tiene `_ourHolderNames`); "carga" del paso de inscripción
+    abre el pedido de CBU (así se carga acá); marca `AUTOREEMBOLSOS` (`SORTEO_BRAND`).
+
+**Pendiente / no probado en real:** no se pudo levantar el server (sin `node_modules`): todo lo validado es `node --check`,
+`check-tdz` y los tests con modelos simulados. Falta ver contra las plataformas reales: (a) que `totalBets` de la JUGAYGANA vieja
+respete el rango de fechas pedido y cuánto tarda con la base real de jugadores (si la pasada no alcanza, subir `SORTEO_OLD_BUDGET_MS` o
+bajar la frecuencia); (b) el techo diario de puntos en la vieja depende de leer a cada jugador al menos una vez por día (si pasa más de
+un día sin leerlo, lo apostado de esos días cae junto en un solo día y el techo lo recorta); (c) la sección del panel usa estilos
+propios (`.srt-adm`), mirar que se vea bien. Antes de prender en producción: probar en Render con un sorteo corto.
+
 ### 224b. 🛠️ Correcciones de la auditoría del #224 (carga manual) — admin-sw v91
 La auditoría independiente del #224 pasó; estos son sus hallazgos, todos en `/api/admin/deposit` (la carga manual):
 1. **Bono AMBIGUO ya no dice "Reintentá" (medio).** Si el crédito del bono general vuelve `ambiguous` (pudo haber entrado), la

@@ -1,0 +1,62 @@
+// #225 INTERRUPTORES de funciones nuevas (modelo: `featureFlags.js` de BUFFALOGIROX #208).
+// Cada función nueva arranca APAGADA y se prende/apaga desde el panel → COMANDOS → "🧩 Funciones nuevas —
+// prender / apagar" (solo admin general). Viven en Config['features'] = { sorteos }.
+// Cache de 30 s por proceso: en AWS EB cada instancia refresca sola leyendo la base (apagar algo tarda como
+// mucho 30 s en todas). Sin base ⇒ todo apagado (el lado seguro).
+// Para sumar una función: agregarla a DEFAULTS (false) y a LABELS; sus rutas/motores consultan `isOn(nombre)`.
+const Config = require('../models/Config');
+
+const KEY = 'features';
+const TTL_MS = 30 * 1000;
+
+const DEFAULTS = Object.freeze({
+  sorteos: false // #225 (réplica #271 de BUFFALOGIROX): sorteos con ranking, tickets y premios (app + panel + motor + aviso semanal)
+});
+
+const LABELS = Object.freeze({
+  sorteos: 'Sorteos (mensual + Gran Sorteo: ranking por puntos, tickets numerados, sorteo verificable, SORTEO EXTRA en plata, aviso semanal y explicación en Soporte)'
+});
+
+let _cache = { at: 0, v: null };
+
+function _normalize(raw) {
+  const out = { ...DEFAULTS };
+  if (raw && typeof raw === 'object') {
+    for (const k of Object.keys(DEFAULTS)) if (typeof raw[k] === 'boolean') out[k] = raw[k];
+  }
+  return out;
+}
+
+async function getAll() {
+  const now = Date.now();
+  if (_cache.v && now - _cache.at < TTL_MS) return _cache.v;
+  let raw = null;
+  try { raw = await Config.get(KEY, null); } catch (_) { /* sin DB: todo apagado */ }
+  _cache = { at: now, v: _normalize(raw) };
+  return _cache.v;
+}
+
+async function isOn(name) {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULTS, name)) return false;
+  const all = await getAll();
+  return all[name] === true;
+}
+
+// `patch` = { flag: boolean, ... }; devuelve { before, after, changed:[flag...] }.
+// Lee la base FRESCA antes de escribir (no el cache): dos instancias no se pisan con un valor viejo.
+async function set(patch, updatedBy) {
+  invalidate();
+  const before = { ...(await getAll()) };
+  const after = { ...before };
+  const changed = [];
+  for (const k of Object.keys(DEFAULTS)) {
+    if (patch && typeof patch[k] === 'boolean' && patch[k] !== before[k]) { after[k] = patch[k]; changed.push(k); }
+  }
+  if (changed.length) await Config.set(KEY, after, updatedBy || null);
+  invalidate();
+  return { before, after, changed };
+}
+
+function invalidate() { _cache = { at: 0, v: null }; }
+
+module.exports = { KEY, DEFAULTS, LABELS, getAll, isOn, set, invalidate };

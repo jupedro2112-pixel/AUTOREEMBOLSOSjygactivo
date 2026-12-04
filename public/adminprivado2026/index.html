@@ -155,6 +155,10 @@
                     <span>🎰</span>
                     <span>Ruleta diaria</span>
                 </a>
+                <a href="#" class="nav-item" data-section="sorteos" data-feature="sorteos" style="display:none" title="Sorteos mensual y Gran Sorteo (ranking, tickets, sorteo verificable, premios); se prende en COMANDOS → Funciones nuevas">
+                    <span>🏆</span>
+                    <span>Sorteos</span>
+                </a>
                 <a href="#" class="nav-item" data-section="reviews">
                     <span>⭐</span>
                     <span>Reseñas</span>
@@ -327,6 +331,9 @@
                                 </button>
                                 <button id="btnCommunity" class="action-btn" title="Derivar a Comunidad" style="display:none;background:#16a34a;color:#fff;">
                                     <span class="icon icon-users"></span> Derivar a Comunidad
+                                </button>
+                                <button id="btnSorteoExplain" class="action-btn" onclick="sorteoExplainFromChat()" title="Le manda al cliente la explicación de los sorteos (desde la config de Sorteos) con un botón para anotarse. Texto editable en COMANDOS → /sys_sorteo_explain." style="display:none;background:#6d28d9;color:#fff">
+                                    🏆 Explicación del sorteo
                                 </button>
                                 <button id="btnBlock" class="action-btn block" title="Bloquear usuario" style="display:none;background:#dc3545;color:#fff">
                                     <span class="icon icon-ban"></span> Bloquear
@@ -807,6 +814,23 @@
                             <div id="giftRolloverMsg" style="font-size:12px;margin-top:8px;color:#aaa;"></div>
                         </div>
 
+                        <!-- #225 FUNCIONES NUEVAS: interruptores (solo admin general). Todo arranca APAGADO. -->
+                        <div class="panel-subheader" style="margin-top: 24px; display:none;" id="featuresHeader">
+                            <h3>🧩 Funciones nuevas — prender / apagar</h3>
+                        </div>
+                        <div class="cbu-form" id="featuresForm" style="display:none;">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                Cada función nueva tiene su interruptor. <b>Apagada</b> = sus pantallas se esconden (en el panel y en la app del cliente), sus rutas responden "función apagada"
+                                y sus motores automáticos no hacen nada (sin avisos, sin sorteos, sin premios). <b>Todo arranca apagado</b>.
+                                Los cambios tardan hasta 30 segundos en tomar en todas las instancias. Sorteos tiene además su propia llave "Sorteos visibles en la app" dentro de la sección 🏆 Sorteos.
+                            </p>
+                            <div id="featuresList" style="display:flex;flex-direction:column;gap:8px;"></div>
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;">
+                                <button type="button" class="btn-primary" id="featuresSaveBtn" onclick="saveFeatures()">💾 Guardar funciones</button>
+                                <span id="featuresState" style="font-size:11.5px;color:#9ab;"></span>
+                            </div>
+                        </div>
+
                         <!-- Premios del Fueguito (solo admin general) -->
                         <div class="panel-subheader" style="margin-top: 24px;" id="fireMilestonesHeader">
                             <h3>🔥 Premios del Fueguito</h3>
@@ -833,6 +857,19 @@
                         </div>
                     </div>
                 </div>
+            </section>
+
+            <!-- #225 SORTEOS (réplica del #271 de BUFFALOGIROX): config, fotos de premios, ranking, anotados, tickets, sorteo (huella/semilla),
+                 SORTEO EXTRA con acreditación por plat.* (una sola vez; dudoso = frenado), aviso semanal y "¿Sirve?". Sólo con la función prendida. -->
+            <section id="sorteosSection" class="section">
+                <div class="panel-header">
+                    <h2>🏆 Sorteos</h2>
+                    <button class="refresh-btn" onclick="loadSorteos()" title="Refrescar">🔄</button>
+                </div>
+                <div style="background:rgba(212,175,55,0.06);border:1px solid rgba(212,175,55,0.30);border-radius:10px;padding:12px;margin-bottom:14px;">
+                    <p style="margin:0;color:#bbb;font-size:11.5px;line-height:1.6;">Dos sorteos: <strong style="color:#fff;">mensual</strong> y <strong style="color:#fff;">Gran Sorteo</strong>. El 1° premio sale por <strong style="color:#fff;">tickets</strong> (sorteo verificable: huella al cierre y semilla después), el 2° y 3° por <strong style="color:#fff;">ranking de puntos</strong>. Sólo pueden ganar los que se <strong style="color:#fff;">anotan</strong> desde la app. Los premios en plata (SORTEO EXTRA y quincenales) se acreditan con <strong style="color:#fff;">💸 Acreditar</strong> (una sola vez por premio; si la plataforma no contesta claro queda frenado para revisar); los premios en especie se entregan a mano. Sólo el admin general cambia la config, sortea y paga.</p>
+                </div>
+                <div id="srtAdmin" class="srt-adm">Cargando…</div>
             </section>
 
             <!-- #195 BANCOS — CONFIGURACIÓN (réplica del #224 de CARGASGIROXactivo): todo lo de bancos salió de COMANDOS a su propia

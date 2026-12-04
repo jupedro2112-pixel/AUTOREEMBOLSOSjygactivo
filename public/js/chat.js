@@ -149,6 +149,11 @@ VIP.chat = (function () {
             if (message.metadata && message.metadata.kind === 'rating_request') {
                 contentHtml += buildRatingCardHtml(message);
             }
+            // #225: la explicación del sorteo de Soporte (y el aviso semanal) traen un botón que abre el sorteo (metadata.action 'sorteos').
+            // Sólo se ve con los sorteos visibles (html.srt-on, lo pone js/sorteos.js).
+            if (!isFromUser && message.metadata && message.metadata.action === 'sorteos') {
+                contentHtml += `<button type="button" class="srt-chat-btn" onclick="if(window.VIP&&VIP.sorteos)VIP.sorteos.open()">${escapeHtml(message.metadata.label || '🏆 Ver el sorteo y anotarme')}</button>`;
+            }
         }
 
         msgDiv.innerHTML = `${contentHtml}<span class="message-time">${time}</span>`;

@@ -111,6 +111,8 @@ VIP.ui = (function () {
         if (VIP.notifSurvey && typeof VIP.notifSurvey.maybeShow === 'function') {
             VIP.notifSurvey.maybeShow();
         }
+        // #225: sorteos (si la función está apagada, el server responde off:true y no aparece nada)
+        try { if (VIP.sorteos && VIP.sorteos.init) VIP.sorteos.init(); } catch (e) {}
         // NOTA: el welcome del publicista NO se muestra acá. Se muestra
         // pre-auth desde app.js al cargar la página si el visitante llegó
         // por una vanity URL / ?p=CODE. Ver public/js/publisherwelcome.js.

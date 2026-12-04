@@ -213,6 +213,7 @@
     <link rel="stylesheet" href="/css/chat.css?v=75">
     <link rel="stylesheet" href="/css/modals.css?v=75">
     <link rel="stylesheet" href="/css/responsive.css?v=75">
+    <link rel="stylesheet" href="/css/sorteos.css?v=79"> <!-- #225 Sorteos -->
     <style>
         /* In-app notification banner (foreground PWA) */
         .in-app-notification-banner {
@@ -804,6 +805,10 @@
                 <!-- #168 INVITÁ A TUS AMIGOS: progreso de premios por referidos, en el home.
                      Lo pinta VIP.ui.loadReferralHomeCard() desde initializeSession. -->
                 <div id="referralHomeCard" style="display:none;"></div>
+
+                <!-- #225 SORTEOS: tarjetas de los sorteos. Las pinta js/sorteos.js y quedan ocultas si la función Sorteos está
+                     apagada en COMANDOS → Funciones nuevas (o no hay sorteos activos). Tocar una abre la ventana del sorteo. -->
+                <div data-srt-cards id="srtHomeCards" hidden></div>
 
                 <!-- Canales de Telegram. Las URLs salen de la DB (Config
                      `communityConfig`), editables en el panel → COMANDOS.
@@ -2003,19 +2008,20 @@
     <script src="/js/meta-pixel.js?v=75"></script>
     <script src="/js/auth.js?v=75"></script>
     <script src="/js/socket.js?v=75"></script>
-    <script src="/js/chat.js?v=75"></script>
+    <script src="/js/chat.js?v=79"></script>
     <script src="/js/refunds.js?v=75"></script>
     <script src="/js/fire.js?v=75"></script>
     <script src="/js/roulette.js?v=75"></script>
     <script src="/js/reviews.js?v=75"></script>
     <script src="/js/promobonus.js?v=75"></script>
     <script src="/js/notifications.js?v=75"></script>
-    <script src="/js/ui.js?v=78"></script>
+    <script src="/js/ui.js?v=79"></script>
     <script src="/js/withdraw.js?v=75"></script>
     <script src="/js/installbonus.js?v=75"></script>
     <script src="/js/notifsurvey.js?v=75"></script>
     <script src="/js/publisherwelcome.js?v=75"></script>
     <script src="/js/apptest.js?v=75"></script>
+    <script src="/js/sorteos.js?v=79"></script> <!-- #225 Sorteos -->
     <script src="/js/app.js?v=75"></script>
     
     <!-- ============================================

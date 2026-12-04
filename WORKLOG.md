@@ -29,7 +29,7 @@ La auditoría independiente del #224 pasó; estos son sus hallazgos, todos en `/
 4. **Transaction de bono duplicada con el lote automático (bug previo).** Una carga manual con bono de lote automático dejaba DOS
    Transactions `bonus` (la de `source:'notif_batch_auto'` y la genérica): la genérica ahora lleva `&& !_loteClaim`.
 
-Sin tocar (decide el owner): el tope de 30% del general y el aviso "instalá la app".
+Sin tocar: el aviso "instalá la app". El tope de 30% NO va en el general (owner 2026-12-04: el % lo elige él).
 **Validación:** `node --check` (server.js, admin.js, admin-sw.js), `scripts/check-tdz.js`, sin funciones duplicadas,
 `scripts/test-general-bonus.js` (84, +19: regla de `others`, chequeo por titular, ambiguo sin "reintentá", toast, sin Transaction
 duplicada) y los demás `scripts/test-*.js` OK. **NO probado** contra las plataformas ni en un navegador.

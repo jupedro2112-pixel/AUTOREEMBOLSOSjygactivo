@@ -884,7 +884,7 @@ según `Config['bonusRolloverGlobal'].fallback` (`girox.setGiftFallbackResolver`
   promo / fueguito / cupón 100% (`_genGo`). Ambiguo ⇒ `_alertMoneyAmbiguous`; fallo ⇒ nota "aplicalo a mano" sin caer a otro bono.
 - Cliente: línea `/sys_deposit_general_bonus` sumada al mensaje de la carga.
 - **Trampas:** un bono automático NUEVO de la carga tiene que entrar en el cálculo de `others` (o se sumaría con el general) y respetar `_genGo`.
-  El general NO tiene el tope de 30% de los automáticos (decisión pendiente del owner, WORKLOG #224). Test: `node scripts/test-general-bonus.js`.
+  El general NO tiene el tope de 30% de los automáticos (decisión del owner 2026-12-04: el % lo elige él, 1–200%). Test: `node scripts/test-general-bonus.js`.
 
 ### 10.4 Endpoints
 

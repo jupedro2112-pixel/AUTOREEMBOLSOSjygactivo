@@ -16515,9 +16515,9 @@ function _srtRender() {
     const c = _srtData.config, d = _srtData.sorteos || {}, diag = _srtData.diag || {}; const m = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR'); const n = (x) => Number(x || 0).toLocaleString('es-AR');
     const f = (dt) => dt ? new Date(dt).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—';
     const st = { soon: '⏳ Todavía no empezó', live: '🟢 EN CURSO', closed: '🔴 Cerrado' };
-    const run = (k) => { const x = diag.runs && diag.runs[k]; if (!x) return 'sin corrida'; if (x.error) return '❌ ' + escapeHtml(x.error); if (x.skipped) return '— ' + escapeHtml(x.skipped); const o = x.stats || {}; return n(x.candidates) + ' jugadores con carga · ' + n(x.scored) + ' puntuados · ' + Math.round((x.ms || 0) / 1000) + ' s' + (o.partner != null ? ' · jugaygana.io: ' + n(o.partner) + ' · JUGAYGANA vieja: ' + n(o.oldOk) + ' leídos' + (o.oldFail ? ', ' + n(o.oldFail) + ' fallaron' : '') + (o.oldLeft ? ', ' + n(o.oldLeft) + ' quedan para la próxima pasada' : '') + (o.oldErr ? ' (' + escapeHtml(String(o.oldErr).slice(0, 80)) + ')' : '') : ''); };
+    const run = (k) => { const x = diag.runs && diag.runs[k]; if (!x) return 'sin corrida'; if (x.error) return '❌ ' + escapeHtml(x.error); if (x.skipped) return '— ' + escapeHtml(x.skipped); const o = x.stats || {}; return n(x.candidates) + ' jugadores con carga · ' + n(x.scored) + ' puntuados · ' + Math.round((x.ms || 0) / 1000) + ' s' + (o.partner != null ? ' · jugaygana.io: ' + n(o.partner) + ' · JUGAYGANA vieja: ' + n(o.oldOk) + ' leídos' + (o.oldFail ? ', ' + n(o.oldFail) + ' fallaron' : '') + (o.oldLeft ? ', ' + n(o.oldLeft) + ' quedan para la próxima pasada' : '') + (o.oldBackoff ? ', ' + n(o.oldBackoff) + ' en espera por fallas' : '') + (o.oldErr ? ' (' + escapeHtml(String(o.oldErr).slice(0, 80)) + ')' : '') + (o.noId ? ' · <b style="color:#f59e0b">' + n(o.noId) + ' sin id de JUGAYGANA (cuentan 0 apostado)</b>' : '') + (o.oldFailing ? ' · <b style="color:#f59e0b">' + n(o.oldFailing) + ' que vienen fallando 3 veces o más</b>' : '') : ''); };
     const head = '<div class="card" style="margin-bottom:1rem"><div style="display:flex;gap:1.2rem;flex-wrap:wrap;align-items:center"><label><input type="checkbox" id="srtOn" ' + (c.enabled ? 'checked' : '') + ' onchange="sorteosSave({enabled:this.checked})"> <b>Sorteos visibles en la app</b></label>' +
-        '<span style="color:#888;font-size:.85rem">🛠 Motor: último cálculo ' + f(diag.lastTickAt) + (diag.lastError ? ' · <b style="color:#ff8080">' + escapeHtml(diag.lastError) + '</b>' : ' · sin errores') + '</span></div>' +
+        '<span style="color:#888;font-size:.85rem">🛠 Motor: ' + ((_srtData.engine || {}).running ? '<b style="color:#f59e0b">⏳ calculando ahora…</b> · ' : '') + 'último cálculo ' + f(diag.lastTickAt) + (diag.lastError ? ' · <b style="color:#ff8080">' + escapeHtml(diag.lastError) + '</b>' : ' · sin errores') + '</span></div>' +
         '<div style="margin-top:.5rem;font-size:.85rem;color:#888">Requisitos para anotarse: ' + ['app', 'notif', 'telegram', 'phone', 'deposit', 'week'].map((k) => '<label style="margin-right:.8rem"><input type="checkbox" ' + (c.requirements[k] ? 'checked' : '') + ' onchange="sorteosSave({requirements:{' + k + ':this.checked}})"> ' + ({ app: 'app instalada', notif: 'notificaciones', telegram: 'unirse a la Comunidad (lo declara el cliente)', phone: 'número de celular cargado', deposit: 'una carga real', week: 'cuenta con 7 días (seguridad)' })[k] + '</label>').join('') + '</div>' +
         '<div style="margin-top:.5rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center;font-size:.85rem"><span title="Se cambia en COMANDOS → Rollover de regalos y bonos → Premios de sorteos. Sólo se aplica a los clientes que ya están en jugaygana.io; en la JUGAYGANA vieja el premio entra siempre libre. El aviso al cliente y las Bases dicen el que se aplica.">💸 Rollover de los premios en plata: <b>' + (Number(_srtData.prizeRollover) > 0 ? n(_srtData.prizeRollover) + 'x (en jugaygana.io)' : 'sin rollover (retirable)') + '</b> <small style="color:#888">· se cambia en COMANDOS → Rollover de regalos y bonos</small></span>' +
         '<label title="Lunes 12 h y 19 h: aviso (push + mensaje en el chat con botón) a quien cargó en 30 días y no se anotó al mensual"><input type="checkbox" ' + ((c.nudge || {}).enabled ? 'checked' : '') + ' onchange="sorteosSave({nudge:{enabled:this.checked}})"> 📣 Aviso semanal (lunes)</label>' +
@@ -16623,10 +16623,24 @@ async function sorteosReactivate() {
     catch (e) { showToast(e.message, 'error'); }
 }
 window.sorteosReactivate = sorteosReactivate;
+// #225b: la pasada corre en segundo plano en el server (puede tardar varios minutos con la JUGAYGANA vieja); acá se consulta hasta que termina.
+let _srtRecalcPoll = null;
 async function sorteosRecalc() {
-    showToast('↻ Recalculando (la JUGAYGANA vieja puede tardar varios minutos)…', 'info');
-    try { const r = await authFetch('/api/admin/sorteos/recalc', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast('✅ Puntos recalculados', 'success'); loadSorteos(); }
-    catch (e) { showToast(e.message, 'error'); }
+    if (_srtRecalcPoll) { showToast('Ya se está recalculando: esperá a que termine.', 'info'); return; }
+    const before = _srtData && _srtData.diag ? String(_srtData.diag.lastTickAt || '') : '';
+    try { const r = await authFetch('/api/admin/sorteos/recalc', { method: 'POST' }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); }
+    catch (e) { showToast(e.message, 'error'); return; }
+    showToast('↻ Recalculando en segundo plano (puede tardar varios minutos). El panel avisa cuando termina.', 'info');
+    let tries = 0;
+    _srtRecalcPoll = setInterval(async () => {
+        tries++;
+        try {
+            const r = await authFetch('/api/admin/sorteos'); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error');
+            _srtData = j; if (document.getElementById('sorteosSection') && document.getElementById('sorteosSection').classList.contains('active')) _srtRender();
+            const done = !(j.engine && j.engine.running) && (String((j.diag || {}).lastTickAt || '') !== before || tries >= 3);
+            if (done || tries > 240) { clearInterval(_srtRecalcPoll); _srtRecalcPoll = null; const le = (j.diag || {}).lastError; showToast(tries > 240 ? 'La pasada sigue corriendo: volvé a mirar más tarde.' : (le ? '⚠️ Pasada terminada con avisos: ' + le : '✅ Puntos recalculados'), le || tries > 240 ? 'info' : 'success'); }
+        } catch (_) { if (tries > 240) { clearInterval(_srtRecalcPoll); _srtRecalcPoll = null; } }
+    }, 5000);
 }
 // huella / revelado del sorteo del 1° premio o quincenal
 async function sorteosDrawStep(kind, date, step, periodKey) {
@@ -16655,9 +16669,23 @@ function _srtPayCell(d, userId, kind, pk, date) {
     const cr = d && d.credited && d.credited[userId]; const hold = d && ((d.payHold && d.payHold[userId]) || (d.payTry && d.payTry[userId]));
     const when = (t) => escapeHtml(new Date(t).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }));
     const args = "'" + kind + "','" + escapeHtml(pk) + "','" + escapeHtml(date || '') + "','" + escapeHtml(userId) + "'";
-    if (p) return '<span style="color:var(--p-green,#16a34a);font-weight:800" title="' + escapeHtml('ref ' + p.ref) + '">✅ acreditado</span> <small style="color:#888">' + when(p.at) + ' · ' + escapeHtml(p.by || '') + (p.manualConfirm ? ' · confirmado a mano' : '') + '</small>';
+    const dbl = d && d.payDouble && d.payDouble[userId]; const dblHtml = (dbl && dbl.length) ? '<div style="margin-top:.2rem;padding:.3rem .4rem;border-radius:6px;background:rgba(239,68,68,.15);color:#fca5a5;font-size:.8rem;white-space:normal;max-width:460px">🛑 POSIBLE PAGO DOBLE: ' + dbl.length + ' acreditación(es) de más anotada(s) (' + dbl.map((x) => when(x.at) + ' por ' + escapeHtml(x.by || '?')).join(' · ') + '). Revisá el historial del cliente.</div>' : '';
+    if (p) return dblHtml + '<span style="color:var(--p-green,#16a34a);font-weight:800" title="' + escapeHtml('ref ' + p.ref) + '">✅ acreditado</span> <small style="color:#888">' + when(p.at) + ' · ' + escapeHtml(p.by || '') + (p.manualConfirm ? ' · confirmado a mano' : '') + '</small>';
     if (!(_srtData && _srtData.canEdit)) return '<small style="color:#888">' + (hold ? '⚠️ en revisión (lo resuelve el admin general)' : 'pendiente (lo acredita el admin general)') + '</small>';
-    if (hold && !cr) return '<div style="border:1px solid #f59e0b;border-radius:8px;padding:.4rem .5rem;max-width:420px;white-space:normal"><b style="color:#f59e0b">⚠️ FRENADO: no se sabe si el premio entró</b><br><small>' + escapeHtml(String((er && er.error) || hold.error || 'La plataforma no contestó claro.').slice(0, 160)) + (hold.at ? ' · ' + when(hold.at) : '') + '<br>Mirá el saldo y los movimientos del cliente en la plataforma (' + escapeHtml(hold.platform === 'partner' ? 'jugaygana.io' : (hold.platform ? 'JUGAYGANA' : 'la que use')) + ') y elegí:</small><div style="margin-top:.3rem;display:flex;gap:.4rem;flex-wrap:wrap"><button class="btn btn-secondary btn-small" onclick="sorteosPayResolve(' + args + ', true, this)">✅ Ya entró (marcar pagado)</button><button class="btn btn-secondary btn-small" onclick="sorteosPayResolve(' + args + ', false, this)">↩️ No entró (destrabar)</button></div></div>';
+    if (hold && !cr) {
+        // #225b: el intento fue en UNA plataforma; si el cliente se mudó después (o al revés) hay que mirar donde fue el intento.
+        const nowU = (_srtData.holdUsers || {})[userId] || null; const tryPf = hold.platform || null; const pfName = (x) => (x === 'partner' ? 'jugaygana.io' : 'la JUGAYGANA vieja');
+        let warn = '';
+        if (nowU && tryPf === 'jugaygana' && nowU.platform === 'partner') warn = '🚚 OJO: el intento fue en la JUGAYGANA vieja y el cliente YA SE MUDÓ. El saldo de la vieja se trasladó: mirá el HISTORIAL de movimientos de la vieja (no el saldo) para ver si el premio entró.';
+        else if (nowU && tryPf === 'partner' && nowU.platform !== 'partner') warn = '🚚 OJO: el intento fue en jugaygana.io pero el cliente hoy figura en la JUGAYGANA vieja: mirá los movimientos en jugaygana.io, que es donde se intentó.';
+        else if (nowU && nowU.migrating) warn = '🚚 La cuenta del cliente se está mudando AHORA: esperá a que termine y mirá el historial de ' + pfName(tryPf) + '.';
+        const t0 = new Date(((d.payTry || {})[userId] || {}).at || hold.tryAt || hold.at || 0).getTime() || 0; const leftMin = Math.ceil(((Number(_srtData.paySettleMin) || 30) * 60000 - (Date.now() - t0)) / 60000);
+        const confirmed = hold.entered === true;
+        return '<div style="border:1px solid #f59e0b;border-radius:8px;padding:.4rem .5rem;max-width:460px;white-space:normal"><b style="color:#f59e0b">' + (confirmed ? '⚠️ ENTRÓ pero no quedó anotado' : '⚠️ FRENADO: no se sabe si el premio entró') + '</b><br><small>' + escapeHtml(String((er && er.error) || hold.error || 'La plataforma no contestó claro.').slice(0, 200)) + (hold.at ? ' · ' + when(hold.at) : '') + '<br>' + (confirmed ? 'La plataforma confirmó la acreditación en ' + escapeHtml(pfName(tryPf)) + ': tocá "Ya entró" para dejarlo registrado (no manda plata).' : 'El intento fue en <b>' + escapeHtml(tryPf ? pfName(tryPf) : 'la plataforma del cliente') + '</b>: mirá ahí el saldo y los movimientos del cliente y elegí:') + '</small>' +
+            (warn ? '<div style="margin-top:.3rem;padding:.3rem .4rem;border-radius:6px;background:rgba(239,68,68,.12);color:#fca5a5;font-size:.8rem">' + escapeHtml(warn) + '</div>' : '') +
+            '<div style="margin-top:.3rem;display:flex;gap:.4rem;flex-wrap:wrap;align-items:center"><button class="btn btn-secondary btn-small" onclick="sorteosPayResolve(' + args + ', true, this)">✅ Ya entró (marcar pagado)</button>' +
+            (confirmed ? '' : (leftMin > 0 ? '<small style="color:#888">"No entró" se habilita en ' + leftMin + ' min (puede haber un intento todavía en curso)</small>' : '<button class="btn btn-secondary btn-small" onclick="sorteosPayResolve(' + args + ', false, this)">↩️ No entró (destrabar)</button>')) + '</div></div>';
+    }
     return '<button class="btn btn-primary btn-small" onclick="sorteosPay(' + args + ', this)">' + (cr ? '💸 Terminar de registrar' : '💸 Acreditar') + '</button>' + (cr ? ' <small style="color:#888">la plata ya entró; falta dejarlo anotado (no paga de nuevo)</small>' : '') + (er && !cr ? ' <small style="color:#f87171" title="' + escapeHtml(er.error || '') + '">falló: ' + escapeHtml(String(er.error || '').slice(0, 80)) + '</small>' : '');
 }
 async function sorteosPay(kind, periodKey, date, userId, btn) {
@@ -16668,7 +16696,7 @@ async function sorteosPay(kind, periodKey, date, userId, btn) {
 }
 // #225: resolver un premio frenado. entered=true ⇒ "ya entró" (se marca pagado SIN mandar plata); false ⇒ "no entró" (se destraba).
 async function sorteosPayResolve(kind, periodKey, date, userId, entered, btn) {
-    if (!confirm(entered ? '¿Confirmás que el premio YA ENTRÓ en el saldo del cliente?\n\nSe marca como pagado y NO se manda plata. Hacelo sólo si lo viste en la plataforma.' : '¿Confirmás que el premio NO ENTRÓ?\n\nSe destraba y vas a poder acreditarlo de nuevo. Si en realidad había entrado, el cliente cobra DOS veces: revisá bien el saldo y los movimientos antes.')) return;
+    if (!confirm(entered ? '¿Confirmás que el premio YA ENTRÓ en el saldo del cliente?\n\nSe marca como pagado y NO se manda plata. Hacelo sólo si lo viste en la plataforma.' : '¿Confirmás que el premio NO ENTRÓ?\n\nSe destraba y vas a poder acreditarlo de nuevo. Si en realidad había entrado, el cliente cobra DOS veces: revisá bien el saldo y los movimientos (en la plataforma donde fue el intento) antes.')) return;
     if (btn) btn.disabled = true;
     try { const r = await authFetch('/api/admin/sorteos/' + _srtTab + '/pay-resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, periodKey, date, userId, entered: !!entered }) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'error'); showToast(entered ? '✅ Marcado como pagado' : '↩️ Destrabado: ya se puede acreditar', 'success'); loadSorteos(); }
     catch (e) { showToast(e.message, 'error'); if (btn) btn.disabled = false; loadSorteos(); }

@@ -519,11 +519,27 @@ async function getPartnerPlayStats(usernames, fromDate, toDate, label = 'stats')
   }
   return { success: true, players };
 }
+// #225b: una lectura fallida dice de QUÉ tipo es, para que el motor no confunda "la plataforma está caída" con "este jugador no
+// se puede leer": `kind:'net'` = red / HTML / 5xx / sesión / rate limit (cuenta para cortar la pasada); `kind:'player'` = el
+// proveedor respondió pero no sirve para ESTE jugador (422/404, sin id, respuesta sin totales). Una respuesta 200 SIN `totals.ARS`
+// NO es "apostó 0": el servicio compartido la da por buena con 0 (así la usan reembolsos/referidos y no se toca), acá es
+// `code:'empty'` y el motor decide (nunca pisa un valor anterior ni la da por lectura final a la primera).
+function _oldReadKind(err) {
+  const m = /HTTP (\d{3})/.exec(String(err || ''));
+  if (!m) return 'net'; // excepción de red, sin sesión, timeout
+  const st = Number(m[1]);
+  return (st >= 500 || st === 200 || st === 401 || st === 403 || st === 408 || st === 429) ? 'net' : 'player';
+}
 async function getOldWagered(username, jugayganaUserId, fromDate, toDate, label = 'stats') {
-  if (jugayganaUserId == null) return { success: false, code: 'no_id', error: 'sin jugayganaUserId' };
-  const r = await referralRevenueService.getUserNetwinForDateRange(username, jugayganaUserId, fromDate, toDate, label);
-  if (!r || !r.success) return { success: false, error: jugaygana.errToString((r && r.error) || 'sin respuesta') };
-  return { success: true, wagered: Math.max(0, Number(r.totalBets) || 0) };
+  if (jugayganaUserId == null) return { success: false, kind: 'player', code: 'no_id', error: 'sin jugayganaUserId' };
+  let r;
+  try { r = await referralRevenueService.getUserNetwinForDateRange(username, jugayganaUserId, fromDate, toDate, label); }
+  catch (e) { return { success: false, kind: 'net', error: String((e && e.message) || e) }; }
+  if (!r || !r.success) { const error = jugaygana.errToString((r && r.error) || 'sin respuesta'); return { success: false, kind: /parseando/i.test(error) ? 'player' : _oldReadKind(error), error }; }
+  if (r.totalsFound !== true) return { success: false, kind: 'player', code: 'empty', error: 'respuesta sin totales (no se sabe si apostó 0 o no vino el dato)' };
+  const w = Number(r.totalBets);
+  if (!Number.isFinite(w) || w < 0) return { success: false, kind: 'player', code: 'bad', error: 'total apostado inválido' };
+  return { success: true, wagered: w };
 }
 function readsOldPlay(user, fromDate) {
   if (!user || oldNetwinCut()) return false;

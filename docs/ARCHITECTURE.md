@@ -1087,19 +1087,44 @@ Por sorteo y por período (el actual y el que cerró): candidatos = quienes tien
 regalos ni devoluciones) → `_sorteoStats` → `computePoints` → emisión de tickets (diferencia contra lo ya emitido) → `SorteoScore` →
 `_sorteoDrawsAuto` (huellas y revelados automáticos).
 
-**Lo apostado por plataforma (`_sorteoStats`)** — `SorteoScore.stat = { plat, oldWag, oldAt, oldFinal, newWag, noId, final }`:
+**Lo apostado por plataforma (`_sorteoStats`)** — `SorteoScore.stat = { plat, oldWag, oldAt, oldDay, oldTryAt, oldFails, oldEmpty,
+oldEmptyC, oldFinal, newWag, noId, final }`:
 - jugaygana.io (`User.platform === 'partner'`): `plat.getPartnerPlayStats` de a 100 en cada pasada. Si un lote falla, la pasada de ese
-  período TIRA y no se toca ningún puntaje.
+  período TIRA y no se toca ningún puntaje. `newWag` nunca baja (`max(guardado, leído)`).
 - JUGAYGANA vieja: `plat.getOldWagered(username, jugayganaUserId, desde, hasta)` (→ `totalBets`), de a un jugador, solo si le toca
-  (nunca leído, hace más de `SORTEO_OLD_REFRESH_MS` = 6 h, o falta su lectura final). `SORTEO_OLD_PARALLEL` = 3,
-  `SORTEO_OLD_BUDGET_MS` = 15 min por pasada, corte tras `SORTEO_OLD_FAIL_STOP` = 8 fallas seguidas. Una falla no tira: ese jugador
-  sigue con su último valor. Sin `jugayganaUserId` ⇒ 0 apostado (`noId`).
+  (nunca leído, hace más de `SORTEO_OLD_REFRESH_MS` = 6 h, o falta su lectura final). `SORTEO_OLD_PARALLEL` = 2,
+  `SORTEO_OLD_BUDGET_MS` = 15 min por pasada. **Cola (#225b):** ordenada por el último INTENTO (`max(oldAt, oldTryAt)`), no por la
+  última lectura buena; cada falla anota `oldTryAt` + `oldFails` y ese jugador espera `SORTEO_OLD_BACKOFF_MS` (30 min) × 2^(fallas−1)
+  (tope 24 h; 2 h con el período cerrado) antes de volver a intentarse, así los que fallan siempre no tapan a los demás.
+  `plat.getOldWagered` devuelve `kind`: `'net'` (HTML / 5xx / 401 / 403 / 408 / 429 / sin status / excepción) o `'player'` (4xx propio
+  del jugador, sin id, sin totales); **solo las `'net'` cuentan para el corte por `SORTEO_OLD_FAIL_STOP` = 8 seguidas.**
+  Una falla no tira: ese jugador sigue con su último valor. Sin `jugayganaUserId` ⇒ 0 apostado (`noId`).
+- **Lo apostado en la vieja NUNCA baja (#225b):** `oldWag = max(guardado, leído)`. Una lectura MENOR a la guardada (incluido un 0) es
+  una lectura fallida: no se guarda, no cuenta como final ni como la lectura única del mudado. Una respuesta 200 SIN `totals.ARS`
+  (`parseRoyaltyResponse` → `totalsFound:false`; para reembolsos / referidos sigue siendo `success` con 0, no se tocó) llega como
+  `code:'empty'`: con algo guardado = falla; sin nada guardado = "0 probable" (se anota `oldEmpty`, no rompe la racha ni espera) y recién
+  cuenta como lectura final a la `SORTEO_OLD_EMPTY_OK` = 2ª vez seguida con el período cerrado (`oldEmptyC`).
+- **Días sin leer (#225b):** si un jugador ANOTADO de la vieja pasó al menos un día ART completo sin leerse (`oldDay` < ayer), antes de
+  la lectura normal se pide el acumulado al fin de cada día faltante (hasta `SORTEO_OLD_FILL_DAYS` = 7; rango `[inicio, D T23:59:59Z]`)
+  y `_sorteoTickOne` los mete en `cum` (`row.cumFill`): el techo diario se aplica día por día. Todo o nada: si un día falla no se guarda
+  nada y se reintenta. Los no anotados y la lectura única del mudado NO se reparten (quedan en el día en que se leyeron).
 - Mudado: jugaygana.io + lo apostado en la vieja dentro del período, leído una vez y solo si `plat.readsOldPlay` (respeta
   `OLD_NETWIN_CUTOFF_MS`). `platformMigrating` ⇒ no se lee nada en esa pasada.
 - `final` = leído hasta el cierre. **La huella del 1° premio y la del SORTEO EXTRA no se publican (ni solas ni desde el panel) mientras
   `_sorteoPendingFinal` > 0**, salvo que hayan pasado 3 días del cierre (`_sorteoFinalBlock`).
-- `bonusGranted` = máx(lo que informa jugaygana.io, regalos locales del período — `_sorteoLocalGifts`).
-- Lo apostado POR DÍA es la diferencia entre acumulados guardados (`cum`): en la vieja depende de leer al jugador al menos una vez por día.
+- `bonusGranted` = máx(lo que informa jugaygana.io − Σ `metadata.mergedBonus` de los regalos locales [lo que UNIFICAR contó de más,
+  #222], regalos locales del período). `_sorteoLocalGifts` suma las Transactions de regalo **y los premios de ruleta acreditados**
+  (`DailyRouletteSpin` `status:'credited'`, que no dejan Transaction).
+- Lo apostado POR DÍA es la diferencia entre acumulados guardados (`cum`).
+- Diagnóstico (`Config['sorteodiag'].runs[...].stats`): `oldDue / oldOk / oldFail / oldNet / oldEmpty / oldLeft / oldBackoff /
+  oldFailing / noId / oldErr / pendingFinal`; el panel lo muestra.
+- **"Recalcular ahora" (#225b)** no espera la pasada: `POST /api/admin/sorteos/recalc` la larga (`_sorteoKick`) y responde
+  `{started:true}` (409 si ya corre en esta instancia); el panel consulta `GET /api/admin/sorteos` cada 5 s (`engine.running` sale del
+  lock `srtlock_tick`, así vale entre instancias).
+- **Multicuenta por banco (`_sorteoBankMulti`, #225b):** identidad = CUIT de origen (11 dígitos) si vino, si no el nombre (`fromKey`);
+  mismo nombre con CUIT conocido y distinto de los dos lados = homónimos, no se excluye. Los titulares PROPIOS no cuentan
+  (`_sorteoOurHolders`: cuentas hgcash y Finpro del panel y de SSM, `Config['cbu'].titular`, y `Config['ourHolders']` = lista opcional
+  de nombres / CUIT a mano), con `_nameMatch` (uno contiene al otro, ≥ 5 letras). Ante la duda no se excluye.
 
 ### 12.4 Sorteos verificables
 Huella (`commit`): con el período cerrado + `FREEZE_H`, se guarda `seedHash` y la lista congelada de tickets que pueden ganar (anotados
@@ -1108,26 +1133,47 @@ publicada; ganador = `lista[sha256(semilla|sorteo) mod cantidad]`. El SORTEO EXT
 La semilla nunca viaja al panel antes de revelar. Una vez publicada la huella no se repite.
 
 ### 12.5 Pago de premios en plata (`POST /api/admin/sorteos/:key/pay`, solo admin general)
-Lock `pay-<ref>` → `payTry.<userId>` (ANTES de llamar) → `plat.creditUserBalance(usuario, monto, jugayganaUserId, { reference:
-'vip-srt-…', description: 'REGALO — Premio del sorteo — …', rolloverFlow: 'sorteo' })` → `credited.<userId>` → Transaction
-`srt-<ref>` (`type:'bonus'`, `metadata.source:'sorteo_prize'`, `_giftMeta`) → `paid.<userId>` condicional (sigue siendo el ganador) →
-aviso al cliente (`/sys_sorteo_paid` + `_rollNote` real).
+Lock `pay-<ref>` de `SORTEO_PAY_LOCK_MS` = 30 min, **renovado cada minuto por un latido mientras la llamada está en vuelo** y soltado al
+final → si ya hay `credited` se termina el registro (se evalúa ANTES que `payHold`, y lo limpia) → `payTry.<userId>` con `tryId` (ANTES
+de llamar) → `plat.creditUserBalance(usuario, monto, jugayganaUserId, { reference: 'vip-srt-…', description: 'REGALO — Premio del
+sorteo — …', rolloverFlow: 'sorteo' })` → `credited.<userId>` → Transaction `srt-<ref>` (`type:'bonus'`,
+`metadata.source:'sorteo_prize'`, `_giftMeta`) → `paid.<userId>` condicional (sigue siendo el ganador) → aviso al cliente
+(`/sys_sorteo_paid` + `_rollNote` real).
 - Falla clara ⇒ se borra `payTry`, `payErr`, 502: se puede reintentar.
 - `code:'migrating'` / `platformMigrating` ⇒ 502 `code:'migrating'`, no se movió nada.
-- **`ambiguous`, excepción en la llamada o `payTry` huérfano ⇒ `payHold` + `payErr` "VERIFICAR" + `_alertMoneyAmbiguous`, 409
-  `PAY_HOLD`.** Ese premio no se vuelve a acreditar hasta `POST /api/admin/sorteos/:key/pay-resolve { kind, periodKey, date, userId,
-  entered }`: `true` = "ya entró" (anota `credited` con `manual:true`, crea la Transaction y marca `paid` sin mandar plata); `false` =
-  "no entró" (borra `payHold` / `payTry`). Queda en `payResolved` y en nota interna del chat.
-- La reference solo deduplica en jugaygana.io: el pago único lo dan `payTry` / `credited` / `paid`. El monto es siempre el del acta.
-- Rollover: flujo `sorteo` de `GIFT_ROLLOVER_FLOWS` (COMANDOS). `_sorteoCfgForUser` pone en las Bases el que le toca a ESE cliente.
+- **`ambiguous`, excepción en la llamada o `payTry` huérfano ⇒ `payHold` (con `tryAt` y `platform` del intento) + `payErr` "VERIFICAR"
+  + `_alertMoneyAmbiguous` (el contexto dice en qué plataforma fue), 409 `PAY_HOLD`.** El camino del `payTry` huérfano solo TRABA:
+  nunca libera. Ese premio no se vuelve a acreditar hasta `POST /api/admin/sorteos/:key/pay-resolve { kind, periodKey, date, userId,
+  entered }`: `true` = "ya entró" (anota `credited`, crea la Transaction y marca `paid` sin mandar plata); `false` = "no entró" (borra
+  `payHold` / `payTry`). Cada resolución se AGREGA a `payResolved.<userId>` (array) y queda en nota interna del chat.
+- **"No entró" es lo único que libera, así que se RECHAZA (#225b):** si ya hay `credited`; si el intento tiene menos de
+  `SORTEO_PAY_SETTLE_MS` = 30 min (409 `PAY_SETTLING` + `waitMin`: puede seguir en curso en la plataforma); si existe la Transaction
+  `srt-<ref>`; o si la plataforma CONFIRMÓ el ingreso (`payHold.entered === true`).
+- **Anotar `credited` (#225b):** se mira `matchedCount`; si no anotó se relee: mismo `tryId` = ya estaba; `credited` de OTRO intento =
+  segunda acreditación ⇒ `payDouble.<userId>` (array, queda en el acta y en rojo en el panel) + `_alertMoneyAmbiguous` "POSIBLE PAGO
+  DOBLE", se termina el registro una sola vez y responde 409 `PAY_DOUBLE`; si no, se reintenta la escritura (4 veces). Si la plataforma
+  dijo que entró y no se pudo anotar: `payHold` con `entered:true` + alerta "ENTRÓ (confirmado por la plataforma) — no se pudo
+  anotar", 502 `CREDITED_UNSAVED`; se resuelve solo con "Ya entró".
+- **Traba + mudanza (#225b):** el GET del panel manda `holdUsers` (plataforma ACTUAL de quien tiene `payHold` / `payTry`) y
+  `paySettleMin`; si el intento fue en una plataforma y el cliente ya está en la otra, el panel avisa que el saldo de la vieja se
+  trasladó y que hay que mirar el HISTORIAL de movimientos de la plataforma del intento, no el saldo.
+- La reference solo deduplica en jugaygana.io: el pago único lo dan el lock + `payTry` / `credited` / `paid`. El monto es siempre el
+  del acta.
+- Rollover: flujo `sorteo` de `GIFT_ROLLOVER_FLOWS` (COMANDOS). `_sorteoCfgForUser` pone en las Bases el que le toca a ESE cliente; a
+  quien sigue en la vieja pero se va a mudar (`platformMigrating` o `plat.wouldMigrate`) y el flujo es > 0 le pasa `rolloverIf` y las
+  Bases lo dicen en condicional (`prizeRolloverText(x, ifX)`).
 
 ### 12.6 Aviso semanal y lotes "solo aviso"
 `_sorteoNudgeTick` (lunes 12 h y 19 h ART, `Config['sorteos'].nudge.enabled`): a quien cargó en 30 días y no se anotó al mensual, por
 `_createNotifBatchFromBody` con `giftType:'none'`, `amount:0`, `mode:'window'`, `link:'/?open=sorteos'`; una vez por día por cliente
-(`sorteonudgesent`). Para eso el sistema de lotes acepta `giftType:'none'` (sin PromoBonus; el mensaje del chat es el texto tal cual) y
+(`sorteonudgesent`, guardado tanda por tanda). No va a quien eligió `notificationPlan:'solo_reembolsos'` (#225b). Para eso el sistema de lotes acepta `giftType:'none'` (sin PromoBonus; el mensaje del chat es el texto tal cual) y
 `link` (`/^\/\?open=[a-z]{2,20}$/`): va como `data.url` en la push y como `metadata.action` del mensaje (botón del chat).
 
 ### 12.7 Tests
-`node scripts/test-sorteos-rules.js` (reglas + featureFlags), `node scripts/test-sorteos-server.js` (bloque del server en un `vm`:
-función apagada, motor, huellas, espera por lectura final, pago en las dos plataformas, ambiguo / huérfano / migrating y resolución,
-aviso), `node scripts/test-sorteos-front.js` (módulo de la app con un DOM simulado).
+`node scripts/test-sorteos-rules.js` (reglas + featureFlags, incluido que `set` no escribe con la base caída),
+`node scripts/test-sorteos-server.js` (bloque del server en un `vm`: función apagada, motor, huellas, espera por lectura final, pago en
+las dos plataformas, ambiguo / huérfano / migrating y resolución, aviso; #225b: dos pagos a la vez con el lock y el latido, "No entró"
+rechazado, pago doble, "entró sin anotar", cola de la vieja con backoff, sin totales / valor menor, día por día, ruleta y bono
+unificado, multicuenta por CUIT y titulares propios), `node scripts/test-sorteos-platform.js` (`platform.js` REAL sobre clientes
+falsos: `getPartnerPlayStats` / `getOldWagered` / `readsOldPlay` con el corte fijo; `parseRoyaltyResponse` y `_createNotifBatchFromBody`
+reales recortados del código), `node scripts/test-sorteos-front.js` (módulo de la app con un DOM simulado).

@@ -1,4 +1,4 @@
-/* #225 SORTEOS (réplica del #271 de BUFFALOGIROX): tarjetas del inicio + ventana del sorteo. Colores de la casa (violeta + dorado). */
+/* SORTEOS: tarjetas del inicio + ventana del sorteo. Colores de la casa (violeta + dorado). */
 :root { --srt-g: #2a0a4f; --srt-g2: #4a1283; --srt-gold: #ffd700; --srt-gold2: #d4af37; --srt-ink: #fff; --srt-mute: #b9a6d6; --srt-line: rgba(212, 175, 55, .35); --srt-ok: #00ff88; }
 html.srt-lock, html.srt-lock body { overflow: hidden; }
 /* Tarjetas del inicio (dos lado a lado; una sola ocupa todo el ancho) */
@@ -108,12 +108,12 @@ html.srt-lock, html.srt-lock body { overflow: hidden; }
 .srt-tc { padding-left: 18px; }
 .srt-tc li { margin: 6px 0; }
 .srt-terms h2 { font-size: 15px; color: var(--srt-gold); margin: 0 0 8px; }
-/* Botón del chat (explicación de Soporte). #271b: sólo con la función prendida (js/sorteos.js pone html.srt-on) */
+/* Botón del chat (explicación de Soporte). sólo con la función prendida (js/sorteos.js pone html.srt-on) */
 html.srt-on .srt-chat-btn { display: inline-block !important; }
 .srt-chat-btn { display: none; margin-top: 8px; padding: 8px 12px; border-radius: 9px; border: 1px solid var(--srt-gold2); background: linear-gradient(135deg, var(--srt-g), var(--srt-g2)); color: var(--srt-gold); font-weight: 800; cursor: pointer; }
 @media (min-width: 600px) { .srt-modal { align-items: center; } .srt-win { border-radius: 16px; border-bottom: 1px solid var(--srt-gold2); } }
 
-/* #271c: "ver lista" (lista congelada del sorteo) */
+/* "ver lista" (lista congelada del sorteo) */
 .srt-draw-l { color: inherit; text-decoration: underline; cursor: pointer; }
 .srt-frozen { display: flex; flex-wrap: wrap; gap: 4px; font: 12px ui-monospace, monospace; }
 .srt-frozen span { padding: 2px 5px; border: 1px solid rgba(255,255,255,.15); border-radius: 5px; }

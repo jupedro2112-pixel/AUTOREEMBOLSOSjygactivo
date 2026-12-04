@@ -89,5 +89,7 @@ console.log('✅ reglas de sorteos v2: OK · constante', c.points, 'pts /', c.ti
   r = await F.set({ sorteos: true }, 'admin'); assert.deepStrictEqual(r.changed, ['sorteos']); assert.strictEqual(await F.isOn('sorteos'), true); assert.deepStrictEqual(db.features, { sorteos: true });
   db.features = { sorteos: false }; assert.strictEqual(await F.isOn('sorteos'), true, 'cache de 30 s'); F.invalidate(); assert.strictEqual(await F.isOn('sorteos'), false);
   db.features = { sorteos: true }; F.invalidate(); down = true; assert.strictEqual(await F.isOn('sorteos'), false, 'sin base ⇒ apagado (lado seguro)');
-  console.log('✅ featureFlags: sorteos apagado de fábrica · sólo booleanos conocidos · cache 30 s · sin base ⇒ apagado');
+  // #225b: guardar con la base caída NO escribe nada (antes partía de los valores de fábrica)
+  await assert.rejects(F.set({ sorteos: false }, 'admin'), /sin base/); down = false; assert.deepStrictEqual(db.features, { sorteos: true }, 'no se pisó nada'); F.invalidate(); assert.strictEqual(await F.isOn('sorteos'), true);
+  console.log('✅ featureFlags: sorteos apagado de fábrica · sólo booleanos conocidos · cache 30 s · sin base ⇒ apagado y no se guarda');
 })().catch((e) => { console.error('❌ featureFlags:', e.message); process.exit(1); });

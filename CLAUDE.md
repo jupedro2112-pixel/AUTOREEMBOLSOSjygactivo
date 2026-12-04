@@ -115,9 +115,13 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   comentarios: no renombrarlos). Premios en plata SOLO por `plat.creditUserBalance` con reference fija `vip-srt-…`, `rolloverFlow:'sorteo'`
   y en pasos (`payTry` → `credited` → Transaction `srt-<ref>` → `paid`); la reference no deduplica en la JUGAYGANA vieja, así que un
   resultado `ambiguous` o un `payTry` huérfano deja el premio FRENADO (`payHold` + `_alertMoneyAmbiguous`) hasta `…/pay-resolve`
-  ("ya entró" / "no entró"): **nunca agregar un reintento automático ni borrar `payTry` / `payHold` por otro camino.** Lo apostado sale
-  de `_sorteoStats` (jugaygana.io por lote; la vieja cada 6 h por jugador, con tope de tiempo) y la huella del 1° premio espera la
-  lectura final de todos (`stat.final`). Detalle en `docs/ARCHITECTURE.md` §12. Tests: `node scripts/test-sorteos-{rules,server,front}.js`.
+  ("ya entró" / "no entró"): **nunca agregar un reintento automático ni borrar `payTry` / `payHold` por otro camino.** #225b: el lock
+  del pago dura 30 min y se renueva con un latido mientras la plataforma no contesta; "No entró" se rechaza si el intento tiene menos
+  de 30 min, si existe la Transaction o si la plataforma confirmó — **no acortar esas esperas**; `credited` se anota mirando
+  `matchedCount` (otro intento ya anotado = "POSIBLE PAGO DOBLE" en `payDouble`). Lo apostado sale de `_sorteoStats` (jugaygana.io por
+  lote; la vieja cada 6 h por jugador, cola por último intento con espera creciente) y **nunca baja**: una lectura menor o sin totales
+  (`plat.getOldWagered` → `code:'empty'`) es una lectura fallida, no un 0. La huella del 1° premio espera la lectura final de todos
+  (`stat.final`). Detalle en `docs/ARCHITECTURE.md` §12. Tests: `node scripts/test-sorteos-{rules,server,platform,front}.js`.
 - **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin
   obligatoria) compite en la carga manual y en `hgcashAutoCarga`: `_generalBonusDecide` (ANTES de acreditar) contra el bono app / lote /
   bono del cajero; **va el mayor, nunca se suman** y si gana el general los otros no se consumen (`_genGo`). Un bono automático NUEVO de

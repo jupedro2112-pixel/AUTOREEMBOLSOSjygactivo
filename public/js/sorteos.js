@@ -1,4 +1,4 @@
-// #225 SORTEOS (réplica del #271 de BUFFALOGIROX): ventana del sorteo (premios, Mis tickets, ranking con nombres tapados salvo el
+// SORTEOS: ventana del sorteo (premios, Mis tickets, ranking con nombres tapados salvo el
 // propio, sorteos con huella/semilla y "ver lista", inscripción paso a paso, Bases) + accesos en la app.
 // Se ve SÓLO con la función prendida (COMANDOS → 🧩 Funciones nuevas → Sorteos): con la función apagada `GET /api/sorteos` responde
 // { off:true } y todo queda escondido (tarjetas [data-srt-cards] del inicio y botón del chat).
@@ -47,7 +47,7 @@
     }
     function paintEntry() {
         const o = ordered(); const on = o.length > 0;
-        try { document.documentElement.classList.toggle('srt-on', on); } catch (_) {} // #271b: el botón del chat sólo con la función prendida
+        try { document.documentElement.classList.toggle('srt-on', on); } catch (_) {} // el botón del chat sólo con la función prendida
         const btn = _el('menuSorteosBtn'); if (btn) btn.style.display = on ? '' : 'none';
         document.querySelectorAll('[data-srt-cards]').forEach((box) => {
             if (!on) { box.hidden = true; box.innerHTML = ''; return; }
@@ -141,7 +141,7 @@
         for (const m of mids) h += box('💵 Quincenal ' + money(m.amount) + ' · ' + fday(m.date + 'T15:00:00Z'), m.draw, m.status === 'soon' ? 'ese día a las 20 h' : 'hoy a las 20 h');
         if (prevMain) h += box('🏆 1° premio del mes pasado', prevMain, 'en estos días');
         h += box('🏆 1° premio · ' + esc(((s.prizes || [])[0] || {}).name || ''), main, 'el ' + fday(s.revealAt || s.publishAt));
-        const xd = s.extraDraw; // #271c: el SORTEO EXTRA se ve desde que se publica su huella
+        const xd = s.extraDraw; // el SORTEO EXTRA se ve desde que se publica su huella
         if (xd) h += '<div class="srt-draw' + (xd.revealedAt ? ' done' : '') + '"><b>🎁 ' + esc((s.extra && s.extra.title) || 'SORTEO EXTRA') + ' · ' + esc(xd.periodKey) + '</b><span class="srt-draw-w">' + (xd.revealedAt ? '✅ Sorteado: ' + num(xd.nWinners) + ' ganadores' : '⏳ Huella publicada · la semilla se revela al menos 12 h después') + '</span><small>Participan: ' + num(xd.count) + ' · huella: <code>' + esc(String(xd.seedHash || '').slice(0, 16)) + '…</code>' + (xd.seed ? ' · semilla: <code>' + esc(xd.seed) + '</code>' : '') + ' · ' + verLista(s.key, 'extra', xd.periodKey, '') + '</small></div>';
         h += '<p class="srt-p srt-muted">Cómo se calcula: al publicar la huella se congela la lista de tickets que pueden ganar (de anotados antes del cierre) y se publica su cantidad; el ganador es el ticket en la posición sha256(semilla + "|" + sorteo) mod esa cantidad. Todos los tickets de la lista tienen la misma chance. La huella sale 6 h después del cierre; la semilla, 48 h después de la publicación. Con "ver lista" podés bajar la lista congelada y tu teléfono comprueba que coincide con su huella.</p></div>';
         return h;
@@ -219,7 +219,7 @@
             toast('🏆 ¡Listo! Ya estás anotado. Tus apuestas suman tickets y puntos.', 'success'); await load();
         } catch (_) { toast('Sin conexión. Probá de nuevo.', 'error'); }
     }
-    // #271c: "ver lista" — baja la lista congelada (de a páginas) y comprueba en el teléfono que su sha256 coincide con la huella publicada.
+    // "ver lista" — baja la lista congelada (de a páginas) y comprueba en el teléfono que su sha256 coincide con la huella publicada.
     function verLista(key, kind, pk, date) { if (!pk) return ''; return '<a href="#" class="srt-draw-l" onclick="VIP.sorteos.frozen(\'' + esc(key) + '\',\'' + esc(kind || 'main') + '\',\'' + esc(pk) + '\',\'' + esc(date || '') + '\');return false">ver lista</a>'; }
     async function frozen(key, kind, pk, date) {
         const tok = VIP.state && VIP.state.currentToken; if (!tok) return; _ensureModal();

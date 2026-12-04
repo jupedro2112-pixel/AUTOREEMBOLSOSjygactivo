@@ -43,10 +43,12 @@ async function isOn(name) {
 }
 
 // `patch` = { flag: boolean, ... }; devuelve { before, after, changed:[flag...] }.
-// Lee la base FRESCA antes de escribir (no el cache): dos instancias no se pisan con un valor viejo.
+// Lee la base FRESCA antes de escribir (no el cache): dos instancias no se pisan con un valor viejo. Si esa lectura falla, TIRA.
 async function set(patch, updatedBy) {
   invalidate();
-  const before = { ...(await getAll()) };
+  // #225b: lectura ESTRICTA. Si la base no contesta, NO se guarda nada (antes se escribía partiendo de los valores de fábrica:
+  // con más de un flag, un guardado durante un corte apagaba los demás). Tira ⇒ la ruta responde error y el admin reintenta.
+  const before = _normalize(await Config.get(KEY, null));
   const after = { ...before };
   const changed = [];
   for (const k of Object.keys(DEFAULTS)) {

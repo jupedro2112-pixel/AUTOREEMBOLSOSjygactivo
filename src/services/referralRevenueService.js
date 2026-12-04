@@ -624,6 +624,9 @@ function parseRoyaltyResponse(data, username, periodKey) {
 
     return {
       success: true,
+      // #225b (solo informativo, no cambia nada para reembolsos/referidos): ¿la respuesta traía de verdad `totals.ARS`?
+      // Sin totales los montos de abajo son 0 "por defecto", no un 0 leído. Lo usa `plat.getOldWagered` (sorteos).
+      totalsFound: !!(inner && inner.totals && inner.totals[currency] && typeof inner.totals[currency] === 'object'),
       username,
       period: periodKey,
       currency,

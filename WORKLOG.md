@@ -8,6 +8,58 @@
 
 ## Sesión 2026-12-04
 
+### 225b. 🛠️ Correcciones de la auditoría de SORTEOS (#225) — PWA v80 · admin-sw v93
+Auditoría independiente sobre el commit `004f11a`; cada punto se verificó contra el código antes de tocar. Sorteos sigue APAGADO de fábrica.
+
+**Pago de premios (plata)**
+- **Pago doble por lock vencido:** el lock `pay-<ref>` duraba 6 min sin renovarse y `creditUserBalance` contra la JUGAYGANA vieja puede
+  tardar más. Ahora dura 30 min (`SORTEO_PAY_LOCK_MS`), un latido lo renueva cada minuto mientras la llamada está en vuelo y se suelta al
+  terminar. El intento lleva `tryId`.
+- **"No entró" (lo único que libera) se rechaza** si ya hay `credited`, si el intento tiene menos de 30 min (`PAY_SETTLING`: "puede
+  haber un intento todavía en curso: esperá N minutos"), si existe la Transaction `srt-<ref>` o si la plataforma confirmó el ingreso. El
+  camino del `payTry` huérfano solo traba.
+- **Anotar `credited`:** se mira `matchedCount`; si no anotó se relee. `credited` de otro intento ⇒ segunda acreditación ⇒
+  `payDouble` en el acta + alerta "POSIBLE PAGO DOBLE" + 409 `PAY_DOUBLE` (el registro se termina una sola vez). Si no, 4 reintentos de
+  escritura; si la plataforma dijo que entró y no se pudo anotar ⇒ `payHold` con `entered:true`, alerta "ENTRÓ (confirmado por la
+  plataforma) — no se pudo anotar" y mensaje verdadero al admin (502 `CREDITED_UNSAVED`, se resuelve con "Ya entró").
+- `credited` se evalúa ANTES que `payHold` (ya no hay callejón sin salida: pagar termina el registro y limpia la traba).
+- Traba + mudanza: el aviso y el panel dicen en qué plataforma fue el intento; si el cliente ya está en la otra, el panel avisa que el
+  saldo de la vieja se trasladó y que hay que mirar el HISTORIAL de movimientos, no el saldo. `payResolved` guarda historial (array).
+
+**Lo apostado en la JUGAYGANA vieja**
+- **Cola:** se ordenaba por la última lectura BUENA, así que 8 jugadores que fallan siempre quedaban primeros y cortaban cada pasada.
+  Ahora se ordena por último intento, cada falla anota `oldTryAt` / `oldFails` y espera 30 min × 2^(fallas−1); para el corte de 8
+  seguidas solo cuentan las caídas (red / HTML / 5xx), no lo propio de un jugador ni la falta de id. Paralelismo 3 → 2.
+- **Nunca baja:** `oldWag = max(guardado, leído)`; un valor menor (o un 0 con algo guardado) es lectura fallida. Una respuesta sin
+  `totals.ARS` ya no es "apostó 0": `parseRoyaltyResponse` suma el campo `totalsFound` (nada más cambia para reembolsos / referidos) y
+  `plat.getOldWagered` devuelve `code:'empty'`.
+  *Decisión:* sin nada guardado, "vacío" se toma como 0 probable y cuenta como lectura final recién a la 2ª vez seguida con el período
+  cerrado — si no, cada cliente que cargó y no jugó frenaría la huella 3 días. No se pudo verificar qué responde la API real para
+  alguien sin jugadas.
+- **Días sin leer:** para los ANOTADOS de la vieja, si pasó al menos un día entero sin leerse se pide el acumulado al fin de cada día
+  faltante (hasta 7) y se reparte día por día; todo o nada. Los no anotados y la lectura única del mudado quedan sumados al día en que
+  se leyeron: las Bases ya no dicen "nunca se pierde", dicen eso.
+- Panel: el diagnóstico muestra cuántos esperan reintento, cuántos fallan seguido y cuántos no tienen id.
+
+**Resto**
+- "Recalcular ahora" larga la pasada en segundo plano y contesta enseguida; el panel consulta cada 5 s (antes daba timeout).
+- Bases: a quien sigue en la vieja pero se va a mudar (mudanza prendida, flujo `sorteo` > 0) el "sin rollover" va en condicional.
+- Regalos locales: se suman los premios de ruleta acreditados (no dejan Transaction). Bono de jugaygana.io: se le resta lo que
+  UNIFICAR contó de más (Σ `metadata.mergedBonus`).
+- Multicuenta por banco: CUIT de origen como identidad cuando vino; homónimos con CUIT distinto no se excluyen; titulares propios
+  salen de las cuentas hgcash / Finpro (panel y SSM), `Config['cbu']` y la lista opcional `Config['ourHolders']` (hoy solo se carga por
+  base: no tiene pantalla).
+- Aviso semanal: respeta `notificationPlan:'solo_reembolsos'` y guarda "enviado" tanda por tanda.
+- `featureFlags.set` falla (sin escribir) si no puede leer el valor anterior.
+- Comentarios de `public/js/sorteos.js` y `public/css/sorteos.css` sin el nombre del repo de origen.
+
+**No se hizo:** bajar de nivel los logs por consulta de la vieja (habría que tocar `referralRevenueService`, compartido con reembolsos y
+referidos).
+**Tests:** `scripts/test-sorteos-platform.js` (nuevo: `platform.js`, `parseRoyaltyResponse` y `_createNotifBatchFromBody` REALES) y
+bloques #225b en `test-sorteos-server.js` / `test-sorteos-rules.js`.
+**Sin verificar en real:** todo corrió en `vm` con dobles (no hay node_modules); cuánto tarda de verdad `creditUserBalance`; que la API
+vieja acepte el fin de día `T23:59:59Z` en el rango y qué devuelve para un jugador sin jugadas.
+
 ### 225. 🏆 SORTEOS — réplica del #271 → #271d de BUFFALOGIROX (commit de origen ce9d8ae), adaptada a las dos plataformas — PWA v79 · admin-sw v92
 **APAGADO de fábrica, con dos llaves:** (1) COMANDOS → **🧩 Funciones nuevas — prender / apagar** → *Sorteos* (`featureFlags.sorteos`,
 solo admin general) y (2) dentro de la sección 🏆 Sorteos, "Sorteos visibles en la app" (`Config['sorteos'].enabled`). Con la (1) apagada:

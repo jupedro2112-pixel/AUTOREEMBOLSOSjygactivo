@@ -10,6 +10,7 @@
 
 ### 225c. 🛠️ Segunda auditoría de SORTEOS (sobre #225b) — PWA v81 · admin-sw v94
 - **#225d (hallado por la prueba real de punta a punta):** el admin inicial que siembra el arranque en una base NUEVA no podía entrar ("Credenciales inválidas"): la clave se hasheaba dos veces (`bcrypt.hash` en el arranque + el pre-save del modelo). Ahora va en claro al `create`. No afecta a una base con el admin ya creado.
+- **#225e (prueba real de punta a punta: 243/244; y hallazgo de la prueba real de VIPCARGAS):** en la JUGAYGANA vieja `creditUserBalance` reenvía sola cuando un envío sin respuesta deja el saldo sin cambios; si ese primer envío se aplica TARDE entran los dos = pago doble. Nueva opción `opts.noRetryAfterAmbiguous` (pasa por `plat.creditUserBalance`; hoy la usa sólo el pago de premios de sorteos): no reenvía, corta como ambiguo (premio frenado + alerta). Los demás regalos siguen igual (decisión del owner si quiere lo mismo). En jugaygana.io no aplica (la reference deduplica).
 La segunda revisión independiente (commit `2ef81ad`) no encontró camino de pago doble; se corrigió lo que sí encontró. Sorteos sigue
 APAGADO de fábrica.
 - **Fin de día argentino (C1):** el "día por día" pedía hasta `d T23:59:59Z` = 20:59 de Argentina, así que lo jugado de 21 a 24 h caía

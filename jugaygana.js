@@ -833,7 +833,7 @@ async function _verifyMoneyByBalance(username, before, expectedDelta, label) {
 }
 const _AMBIGUOUS_MSG = (label, why) => `JUGAYGANA no confirmó ${label} (${why}) y no se pudo verificar por saldo. NO reintentar a ciegas: VERIFICAR el saldo del cliente en JUGAYGANA antes de repetir la operación.`;
 
-async function creditUserBalance(username, amount, jugayganaUserId = null) {
+async function creditUserBalance(username, amount, jugayganaUserId = null, opts = {}) {
   console.log(`💰 Cargando $${amount} a ${username} (individual_bonus)${jugayganaUserId ? ' [usando ID guardado]' : ''}`);
 
   const ok = await ensureSession();
@@ -924,7 +924,14 @@ async function creditUserBalance(username, amount, jugayganaUserId = null) {
         console.error(`🛑 creditUserBalance(${username}, $${amount}) AMBIGUO — sin reintento: ${msg}`);
         return { success: false, ambiguous: true, error: msg };
       }
-      // not_applied → reintentar es seguro
+      // not_applied → reintentar es seguro… salvo que el primer envío se aplique TARDE (lo mostró la prueba real de Sorteos en VIPCARGAS:
+      // corte sin respuesta + crédito aplicado 30 s después ⇒ el reintento también entra = pago doble). `opts.noRetryAfterAmbiguous`
+      // (#225e, opcional; lo usan los premios de sorteos): en vez de reenviar corta como AMBIGUO. Sin la opción, igual que siempre.
+      if (opts && opts.noRetryAfterAmbiguous) {
+        const msg = _AMBIGUOUS_MSG(`el crédito de $${amount}`, lastError);
+        console.error(`🛑 creditUserBalance(${username}, $${amount}) sin respuesta clara y saldo sin cambios — NO se reenvía (noRetryAfterAmbiguous): ${msg}`);
+        return { success: false, ambiguous: true, error: msg };
+      }
     }
 
     if (attempt < 3) {

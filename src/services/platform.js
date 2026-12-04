@@ -370,6 +370,7 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
     });
     return _mapPartnerMoney(r, `el crédito de $${amount}`);
   }
+  if (opts && opts.noRetryAfterAmbiguous) return jugaygana.creditUserBalance(username, amount, jugayganaUserId, { noRetryAfterAmbiguous: true }); // #225e (premios de sorteos)
   return jugaygana.creditUserBalance(username, amount, jugayganaUserId);
 }
 

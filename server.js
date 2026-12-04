@@ -27517,7 +27517,7 @@ app.post('/api/admin/sorteos/:key/pay', authMiddleware, adminMiddleware, _sorteo
       // #225c: tope total de la llamada (los clientes tienen timeout por pedido, pero verifican y reintentan lecturas): pasado el tope
       // el resultado es "no se sabe" ⇒ frenado + aviso; se apaga el latido y el lock NO se suelta (vence solo).
       let late = false, dl = null;
-      const call = Promise.resolve().then(() => plat.creditUserBalance(user.username, amount, user.jugayganaUserId != null ? user.jugayganaUserId : null, { reference: ref, description: 'REGALO — Premio del sorteo — ' + label, rolloverFlow: 'sorteo' }));
+      const call = Promise.resolve().then(() => plat.creditUserBalance(user.username, amount, user.jugayganaUserId != null ? user.jugayganaUserId : null, { reference: ref, description: 'REGALO — Premio del sorteo — ' + label, rolloverFlow: 'sorteo', noRetryAfterAmbiguous: true }));
       call.then((r) => { // respuesta que llega DESPUÉS del tope: si dice que entró, se deja la marca "entró" y se avisa
         if (!late) return;
         logger.error(`[sorteos] premio ${ref}: la plataforma contestó DESPUÉS del tope: ${JSON.stringify({ success: !!(r && r.success), ambiguous: !!(r && r.ambiguous), error: r && r.error ? jugaygana.errToString(r.error) : null })}`);

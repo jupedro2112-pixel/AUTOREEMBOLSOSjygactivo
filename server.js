@@ -2907,6 +2907,12 @@ async function _peekLoteBonusAmount(user, amount) {
     return _loteBonusAmount(Number(amount), Number(pb.percent), _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || 0;
   } catch (_) { return 0; }
 }
+// #224b: en la carga MANUAL, el bono que esta carga daría sin el general = el que REALMENTE se aplicaría: el bono app de
+// 1ª carga pisa al del cajero; el lote / ruleta solo corre si no hay ninguno de los dos. (Pura: la usa el test.)
+function _generalBonusOthersManual(appPk, agentB, lotePk) {
+  const a = Number(appPk) > 0 ? Number(appPk) : 0, c = Number(agentB) > 0 ? Number(agentB) : 0, l = Number(lotePk) > 0 ? Number(lotePk) : 0;
+  return a > 0 ? a : (c > 0 ? c : l);
+}
 // ¿Va el bono general en esta carga? Se llama ANTES de acreditar la carga (el saldo tiene que ser el previo).
 // `others` = el bono que esta carga daría sin el general (el mayor de los que competirían). No escribe nada ni emite notas:
 // el llamador las emite con la carga ya acreditada. Devuelve { apply, pct, amount, rolloverX, rule, others, *Note }.
@@ -11667,6 +11673,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   try {
     let { userId, username, amount, bonus = 0, description } = req.body; // `bonus` puede pisarse con el bono de LOTE automático (#149)
     let _loteClaim = null; // #149: % de lote aplicado solo en esta carga (null = no hubo)
+    let _loteAmbiguousAmt = 0; // #224b: monto del lote automático que quedó ambiguo (para avisar al panel)
     _bankMovementId = req.body.movementId ? String(req.body.movementId).slice(0, 80) : null;
     const _bankOrigin = ['hgcash', 'otro_banco', 'sin_movimiento'].includes(req.body.origin) ? req.body.origin : (_bankMovementId ? 'hgcash' : null);
     const _bankOriginNote = String(req.body.originNote || '').trim().slice(0, 200);
@@ -11707,17 +11714,24 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // bono app de 1ª carga (que en la carga manual pisa al del cajero), el bono que tipeó el cajero y, sin ninguno de esos,
     // el % de lote / ruleta: va EL MAYOR (un bono mayor del cajero no se pisa). Multicuenta por banco (#152) ⇒ sin general.
     // Aplica a TODA carga manual, también "sin transferencia" (decisión del owner en BUFFALOGIROX, 2026-12-04).
-    let _genDec = null, _genPreDup;
+    let _genDec = null, _genPreDup, _genDupMv = null;
     try {
       const _gbCfg = await getGeneralDepositBonusConfig();
       if (_gbCfg.active) {
         _genPreDup = await _bankMultiAccountForUser(user.id);
-        if (!_genPreDup) {
+        // #224b: con transferencia elegida, también el titular de ESA transferencia: si ya fondeó otra cuenta nuestra, sin
+        // general (una cuenta nueva todavía no tiene movimientos propios y el chequeo por usuario no la ve). Solo frena el
+        // general: el bono app / lote de la carga manual siguen con el chequeo por usuario de siempre.
+        if (!_genPreDup && _bankClaimed) _genDupMv = await _findBankMultiAccount(_bankClaimed, user.id);
+        if (!_genPreDup && !_genDupMv) {
           const _amtN = parseFloat(amount);
           const _appPk = await _peekAppBonusAmount(user, _amtN, null, { firstOnly: true });
           const _agentB = parseFloat(bonus) > 0 ? parseFloat(bonus) : 0;
           const _lotePk = (_appPk > 0 || _agentB > 0) ? 0 : await _peekLoteBonusAmount(user, _amtN);
-          _genDec = await _generalBonusDecide(user, _amtN, { others: Math.max(_appPk, _agentB, _lotePk), cfg: _gbCfg });
+          // #224b: se compara contra lo que REALMENTE se daría: el bono app de 1ª carga PISA al del cajero, y el lote solo
+          // corre sin ninguno de los dos. (Antes era el mayor de los tres: el general podía perder contra un bono del
+          // cajero que después igual reemplazaba un bono app más chico.)
+          _genDec = await _generalBonusDecide(user, _amtN, { others: _generalBonusOthersManual(_appPk, _agentB, _lotePk), cfg: _gbCfg });
         }
       }
     } catch (e) { logger.warn(`[bono-general] carga manual: no evaluado (${e.message})`); _genDec = null; }
@@ -11774,6 +11788,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       }
       if (_genDec && _genDec.skippedNote) _emitAdminOnlyChatNote(user.id, user.username, _genDec.skippedNote).catch(() => {});
       if (_genDec && _genDec.belowMinNote) _emitAdminOnlyChatNote(user.id, user.username, _genDec.belowMinNote).catch(() => {});
+      if (_genDupMv) _emitAdminOnlyChatNote(user.id, user.username, `🚨 Bono general: esta carga va SIN el bono general porque el titular de la transferencia (${_genDupMv.holder}) ya fondeó otra cuenta (@${_genDupMv.matchedUsername || '?'}). Verificá si es multicuenta.`).catch(() => {});
       if (!_dupBankManual && !_genGo) {
         try {
           const cfgB = await getHgcashAppBonusConfig();
@@ -11815,6 +11830,10 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
           { rolloverFlow: 'bonoManual', description: _appFirst ? `BONO automático de la carga — bono app de primera carga (carga manual de $${amount})` : `BONO de la carga — bonificación que el agente ${(req.user && req.user.username) || '?'} sumó a la carga de $${amount}` } // #205 · #222 descripción detallada
         );
         bonusActuallyApplied = !!(bonusJgResult && bonusJgResult.success);
+        if (!bonusActuallyApplied && bonusJgResult && bonusJgResult.ambiguous) {
+          // #151 / #224b: el bono pudo haber entrado ⇒ NO se reintenta, se verifica a mano.
+          await _alertMoneyAmbiguous(_appFirst ? 'Bono app de primera carga (carga manual)' : 'Bono de la carga manual', user.id, user.username, parseFloat(bonus), bonusJgResult.error);
+        }
         if (!bonusActuallyApplied) {
           logger.error(
             `[deposit] BONUS FALLÓ user=${user.username} jgId=${user.jugayganaUserId || 'null'} ` +
@@ -11843,6 +11862,10 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
           await _emitAdminOnlyChatNote(user.id, user.username,
             `🎁 BONO APP (primera carga) aplicado AUTOMÁTICO en esta carga manual: ${money(_appFirst.expected)} = ${formula} sobre ${money(parseFloat(amount))}. ${cual}. El cupón quedó marcado USADO (no se repite). No hay que marcar nada.`);
           logger.info(`[deposit] bono app auto (manual) user=${user.username} amount=$${amount} bono=$${_appFirst.expected} agentPuso=$${_appFirst.agentBonus} by=${req.user.username}`);
+        } else if (bonusJgResult && bonusJgResult.ambiguous) {
+          // #224b: ambiguo ⇒ el bono pudo haber entrado: el cupón queda USADO (no se devuelve) y se verifica a mano.
+          await _emitAdminOnlyChatNote(user.id, user.username,
+            `🎁 ⚠️ El BONO APP automático de ${money(_appFirst.expected)} (${formula}) quedó SIN CONFIRMAR: la plataforma no respondió claro y pudo haber entrado. NO lo repitas: verificá el saldo en la plataforma. El cupón quedó marcado usado.`);
         } else {
           // Deshacer la marca del cupón para que el cliente no lo pierda sin cobrarlo.
           try {
@@ -11887,7 +11910,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
               (_lc.scope === 'first' ? 'El bono quedó USADO (era por una sola carga).' : 'El bono sigue vigente para sus próximas cargas.') + ' No hay que marcar nada.');
           } else if (_lcRes && _lcRes.ambiguous) {
             // #151: puede haber entrado → el bono queda consumido (no se revierte) y se verifica a mano.
-            _loteClaim = _lc;
+            _loteClaim = _lc; _loteAmbiguousAmt = _loteAmt;
             await _alertMoneyAmbiguous(`Bono de lote automático +${_lc.pct}%`, user.id, user.username, _loteAmt, _lcRes.error);
           } else {
             await revertAutoPromoPercent(_lc);
@@ -12072,7 +12095,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // crear un mensaje admin-only en el chat avisando al agente que tiene
       // que reintentar el bonus manualmente. El cliente NO ve este mensaje.
       // #224: un bono general AMBIGUO ya avisó con _alertMoneyAmbiguous ("no lo repitas sin mirar"): no pedir que lo reintenten.
-      if (bonusRequested && !bonusActuallyApplied && !(_genRes && _genRes.ambiguous)) {
+      if (bonusRequested && !bonusActuallyApplied && !(_genRes && _genRes.ambiguous) && !(bonusJgResult && bonusJgResult.ambiguous)) { // #224b: ambiguo (pudo haber entrado) ⇒ no pedir reintento
         try {
           const alertContent = `⚠️ BONUS NO APLICADO en JUGAYGANA\n\n• Carga: $${amount} ✅ acreditada\n• Bonus pedido: $${bonus} ❌ NO acreditado\n• Motivo: ${bonusJgResult?.error || 'desconocido'}\n\nReintentá el bonus desde el botón "Bonus". El cliente NO fue informado del bonus.`;
           const alertMsg = await Message.create({
@@ -12236,7 +12259,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
             // Trazabilidad: agente pidió bonus pero no entró. Sirve para reportes
             // de discrepancias y para que el admin sepa que hubo intento fallido.
             requestedBonus: parseFloat(bonus),
-            bonusFailureReason: bonusJgResult?.error || 'desconocido'
+            bonusFailureReason: jugaygana.errToString(bonusJgResult?.error || 'desconocido'),
+            bonusAmbiguous: !!(bonusJgResult && bonusJgResult.ambiguous) || undefined
           } : {}
         ),
         timestamp: new Date()
@@ -12250,7 +12274,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       }
 
       // Registrar bonificación como transacción separada solo si fue acreditada correctamente en JUGAYGANA
-      if (parseFloat(bonus) > 0 && bonusJgResult?.success && !_genGo) { // #224: la del bono general la deja _creditGeneralBonus
+      // #224b: ni la del lote automático (ya la dejó arriba con source 'notif_batch_auto': antes quedaban DOS).
+      if (parseFloat(bonus) > 0 && bonusJgResult?.success && !_genGo && !_loteClaim) { // #224: la del bono general la deja _creditGeneralBonus
         await Transaction.create({
           id: uuidv4(),
           type: 'bonus',
@@ -12295,17 +12320,25 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         `balanceLookup=${balanceResult.success ? 'ok' : 'failed'}`
       );
 
+      // #224b: bono AMBIGUO (pudo haber entrado) ⇒ mensaje propio: NUNCA "reintentá" (se le pagaría dos veces).
+      const _bonusAmbiguous = (bonusRequested && !bonusActuallyApplied && !!(bonusJgResult && bonusJgResult.ambiguous)) || _loteAmbiguousAmt > 0;
+      const _bonusEff = _loteAmbiguousAmt > 0 && !bonusRequested ? _loteAmbiguousAmt : (parseFloat(bonus) || 0); // monto del bono que corrió de verdad (general / app / lote / cajero)
       res.json({
         success: true,
-        message: bonusRequested && !bonusActuallyApplied
-          ? 'Depósito acreditado, pero el bonus FALLÓ en JUGAYGANA. Reintentá el bonus manualmente.'
-          : 'Depósito realizado correctamente',
+        message: _bonusAmbiguous
+          ? `Depósito acreditado, pero el bonus de $${Math.round(_bonusEff).toLocaleString('es-AR')} quedó SIN CONFIRMAR (pudo haber entrado). NO lo repitas: verificá el saldo en la plataforma.`
+          : (bonusRequested && !bonusActuallyApplied
+            ? 'Depósito acreditado, pero el bonus FALLÓ en JUGAYGANA. Reintentá el bonus manualmente.'
+            : 'Depósito realizado correctamente'),
         newBalance: newBalance,
         transactionId: result.data?.transfer_id || result.data?.transferId,
         // Banderas explícitas para que el panel admin sepa exactamente qué pasó.
         bonusRequested: bonusRequested,
         bonusApplied: bonusActuallyApplied,
-        bonusError: bonusRequested && !bonusActuallyApplied ? bonusJgResult?.error : null
+        bonusAmbiguous: _bonusAmbiguous,
+        bonusAmount: _bonusEff,
+        bonusKind: _genGo ? 'general' : (_appFirst ? 'app' : (_loteClaim ? 'lote' : (bonusRequested ? 'cajero' : null))),
+        bonusError: bonusRequested && !bonusActuallyApplied ? jugaygana.errToString(bonusJgResult?.error || 'sin respuesta') : null
       });
     } else {
       await _bankRelease(); // #155: la transferencia vuelve a la bandeja

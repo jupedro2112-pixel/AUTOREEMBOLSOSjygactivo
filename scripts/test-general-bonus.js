@@ -160,12 +160,35 @@ function reset(cfg) { state.cfg = cfg; state.platCfg = null; state.balance = nul
   const man = src.slice(src.indexOf("app.post('/api/admin/deposit'"), src.indexOf("app.post('/api/admin/deposit'") + 60000);
   const mDec = man.indexOf('_generalBonusDecide('), mDep = man.indexOf('plat.depositToUser(');
   t('manual: se decide ANTES de acreditar la carga', mDec > 0 && mDep > 0 && mDec < mDep);
-  t('manual: compite con el bono del cajero, el de 1ª carga y el lote', /Math\.max\(_appPk, _agentB, _lotePk\)/.test(man));
+  t('manual: compite contra lo que REALMENTE se daría (app pisa cajero; lote solo sin ninguno)', man.includes('others: _generalBonusOthersManual(_appPk, _agentB, _lotePk)') && !/Math\.max\(_appPk, _agentB, _lotePk\)/.test(man));
+  // #224b: la regla "va el mayor" de la carga manual
+  const othersMan = new Function(cut('_generalBonusOthersManual') + '; return _generalBonusOthersManual;')();
+  t('others: el bono app pisa a un bono MAYOR del cajero', othersMan(1000, 5000, 0) === 1000);
+  t('others: sin bono app, va el del cajero', othersMan(0, 5000, 0) === 5000);
+  t('others: sin app ni cajero, el lote', othersMan(0, 0, 3000) === 3000);
+  t('others: sin nada, 0', othersMan(0, 0, 0) === 0 && othersMan(null, undefined, NaN) === 0);
+  t('others: el lote no corre si hay bono del cajero', othersMan(0, 100, 9000) === 100);
+  // el override del bono app sobre el del cajero sigue en el código (si cambia, revisar _generalBonusOthersManual)
+  t('manual: el bono app de 1ª carga pisa el bonus del cajero', /_appFirst = \{ branch, expected, agentBonus: parseFloat\(bonus\) \|\| 0[^}]*\};\s*bonus = String\(expected\);/.test(man));
+  t('manual: el lote solo corre sin otro bono', man.includes('if (!bonusRequested && !_dupBankManual) {'));
+  // #224b: multicuenta por el titular de la transferencia elegida (solo para el general)
+  t('manual: con transferencia elegida, chequea el titular de ESA transferencia', man.includes('if (!_genPreDup && _bankClaimed) _genDupMv = await _findBankMultiAccount(_bankClaimed, user.id);') && man.includes('if (!_genPreDup && !_genDupMv) {'));
+  t('manual: el chequeo por titular solo frena el general (no toca _dupBankManual)', man.includes('const _dupBankManual = _genPreDup !== undefined ? _genPreDup : await _bankMultiAccountForUser(user.id);'));
+  t('manual: _findBankMultiAccount recibe (movimiento, userId)', /async function _findBankMultiAccount\(movement, userId\)/.test(src));
+  // #224b: bono ambiguo ⇒ nunca "reintentá"
+  t('manual: bono del cajero / app ambiguo ⇒ _alertMoneyAmbiguous', /if \(!bonusActuallyApplied && bonusJgResult && bonusJgResult\.ambiguous\) \{[\s\S]{0,300}_alertMoneyAmbiguous\(/.test(man));
+  t('manual: bono app ambiguo NO devuelve el cupón', /\} else if \(bonusJgResult && bonusJgResult\.ambiguous\) \{[\s\S]{0,500}NO lo repitas[\s\S]{0,200}\} else \{\s*\/\/ Deshacer la marca del cupón/.test(man));
+  t('manual: respuesta con bonusAmbiguous y mensaje propio', man.includes('bonusAmbiguous: _bonusAmbiguous,') && /_bonusAmbiguous\s*\?\s*`[^`]*NO lo repitas: verificá el saldo en la plataforma/.test(man));
+  t('manual: la respuesta trae el bono efectivo', man.includes('bonusAmount: _bonusEff,') && man.includes("bonusKind: _genGo ? 'general'"));
+  t('manual: la nota interna de "reintentá" no sale con bono ambiguo', man.includes('!(_genRes && _genRes.ambiguous) && !(bonusJgResult && bonusJgResult.ambiguous)'));
+  t('manual: lote ambiguo también avisa al panel', man.includes('_loteClaim = _lc; _loteAmbiguousAmt = _loteAmt;'));
+  // #224b: el bono de lote automático deja UNA sola Transaction (la de notif_batch_auto)
+  t('manual: sin Transaction genérica duplicada del lote', man.includes('bonusJgResult?.success && !_genGo && !_loteClaim)'));
   t('manual: multicuenta ⇒ sin general', man.includes('const _genGo = !!(_genDec && _genDec.apply && !_dupBankManual);'));
   t('manual: con el general no corre el bono app de 1ª carga', man.includes('if (!_dupBankManual && !_genGo) {'));
   t('manual: el general no se acredita dos veces', man.includes('if (bonusRequested && !_genGo) {'));
   t('manual: no gasta la promo, el fueguito ni el cupón', man.includes('!_loteClaim && !_genGo) { // #224: el bono general no gasta') && man.includes('bonusActuallyApplied && !_loteClaim && !_genGo) { // #149') && man.includes('!_loteClaim && !_genGo && parseFloat(bonus) >= _cupon100Threshold'));
-  t('manual: sin Transaction de bono duplicada', man.includes('bonusJgResult?.success && !_genGo)'));
+  t('manual: sin Transaction de bono duplicada', man.includes('bonusJgResult?.success && !_genGo && '));
   t('manual: un bono general ambiguo no pide reintentar', man.includes('!(_genRes && _genRes.ambiguous)'));
   const cr = cut('_creditGeneralBonus');
   t('crédito por plat.creditUserBalance con flujo bonoAuto', /plat\.creditUserBalance\(/.test(cr) && /rolloverFlow: 'bonoAuto'/.test(cr) && /opts\.rolloverX = dec\.rolloverX/.test(cr));
@@ -180,6 +203,8 @@ function reset(cfg) { state.cfg = cfg; state.platCfg = null; state.balance = nul
   t('ninguna función declarada dos veces en server.js', new Set(dups).size === dups.length);
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'adminprivado2026', 'index.html'), 'utf8');
   const adm = fs.readFileSync(path.join(__dirname, '..', 'public', 'adminprivado2026', 'admin.js'), 'utf8');
+  t('panel: bono ambiguo ⇒ "NO lo repitas" (no "Reintentá")', /if \(data\.bonusAmbiguous === true\) \{[\s\S]{0,400}NO lo repitas: verificá el saldo en la plataforma/.test(adm));
+  t('panel: el toast muestra el bono efectivo, no el tipeado', adm.includes("const effBonus = (typeof data.bonusAmount === 'number') ? data.bonusAmount : bonus;") && !adm.includes('BONUS $${bonus} NO se aplicó') && !adm.includes('formatMoney(amount + bonus)'));
   t('panel: la tarjeta llama a funciones expuestas en window', html.includes('onclick="saveGeneralDepositBonusCfg()"') && adm.includes('window.saveGeneralDepositBonusCfg = saveGeneralDepositBonusCfg') && adm.includes('window._gbPreview = _gbPreview'));
 
   console.log(`\n${bad ? '❌' : '✅'} bono general: ${ok} OK, ${bad} con error`);

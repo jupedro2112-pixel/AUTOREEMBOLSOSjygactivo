@@ -3398,13 +3398,22 @@ async function handleDeposit() {
         // Si el backend reporta que el bonus se solicitó pero no se aplicó
         // en JUGAYGANA, mostramos un toast destacado al agente para que sepa
         // que tiene que reintentar el bonus manualmente. La carga sí entró.
-        if (data.bonusRequested === true && data.bonusApplied === false) {
+        // #224b: el bono que corrió de verdad (general / app / lote / cajero) lo informa el backend; no el tipeado.
+        const effBonus = (typeof data.bonusAmount === 'number') ? data.bonusAmount : bonus;
+        if (data.bonusAmbiguous === true) {
+            // Pudo haber entrado: reintentarlo podría pagarle dos veces al cliente.
             showToast(
-                `⚠️ Carga $${amount} OK, pero BONUS $${bonus} NO se aplicó (${data.bonusError || 'JUGAYGANA intermitente'}). Reintentá el bonus desde el botón "Bonus".`,
+                `⚠️ Carga $${amount} OK, pero el BONUS ${formatMoney(effBonus)} quedó SIN CONFIRMAR (pudo haber entrado). NO lo repitas: verificá el saldo en la plataforma.`,
+                'error'
+            );
+        } else if (data.bonusRequested === true && data.bonusApplied === false) {
+            showToast(
+                `⚠️ Carga $${amount} OK, pero BONUS ${formatMoney(effBonus)} NO se aplicó (${data.bonusError || 'JUGAYGANA intermitente'}). Reintentá el bonus desde el botón "Bonus".`,
                 'error'
             );
         } else {
-            showToast(`Depósito de ${formatMoney(amount + bonus)} realizado`, 'success');
+            const appliedBonus = data.bonusApplied === true ? effBonus : 0;
+            showToast(`Depósito de ${formatMoney(amount + appliedBonus)} realizado${data.bonusKind === 'general' && appliedBonus > 0 ? ` (incluye bono general ${formatMoney(appliedBonus)})` : ''}`, 'success');
         }
         hideModal('depositModal');
         

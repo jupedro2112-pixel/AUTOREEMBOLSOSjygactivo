@@ -873,8 +873,11 @@ según `Config['bonusRolloverGlobal'].fallback` (`girox.setGiftFallbackResolver`
   `maxBalanceArs` > 0 lee el saldo previo con tope de 3 s; ilegible / timeout / `migrating` ⇒ va con nota "SIN revisar". Devuelve las notas
   (`skippedNote`, `belowMinNote`, `clipNote`, `uncheckedNote`) que el llamador emite con la carga ya acreditada.
 - `others` en `hgcashAutoCarga` (banco y asignada desde la bandeja) = `_peekAppBonusAmount` (bono app 1ª carga / 20%, sin consumir el cupón)
-  o, si es 0, `_peekLoteBonusAmount` (lote / ruleta automáticos, sin reservar). En `/api/admin/deposit` = máx(bono app de 1ª carga, bono del
-  cajero, lote si no hay ninguno de los otros). Multicuenta por banco (#152) ⇒ sin general.
+  o, si es 0, `_peekLoteBonusAmount` (lote / ruleta automáticos, sin reservar). En `/api/admin/deposit` = `_generalBonusOthersManual` = el que
+  REALMENTE se daría: bono app de 1ª carga (pisa al del cajero) > bono del cajero > lote (#224b). Multicuenta por banco (#152) ⇒ sin general;
+  en la manual con transferencia elegida también `_findBankMultiAccount(movimiento, userId)` (solo frena el general, #224b).
+- Carga manual: la respuesta trae `bonusAmbiguous` / `bonusAmount` / `bonusKind`. Bono (general, cajero o app) ambiguo ⇒
+  `_alertMoneyAmbiguous` + "NO lo repitas" en el panel, nunca "reintentá"; el cupón de 1ª carga ambiguo no se devuelve (#224b).
 - Si gana: `_creditGeneralBonus` (operación aparte, `plat.creditUserBalance` con `rolloverFlow:'bonoAuto'` + `rolloverX` propio ajustado al
   permitido; reference `vip-hggen-<coelsa|mov>` / `vip-genbono-<txId>`; description `BONO general de carga — …`; Transaction `type:'bonus'`
   `metadata.source:'general_deposit_bonus'` + `_giftMetaFields`). No corren el bono app ni el lote; en la manual tampoco se marcan usados

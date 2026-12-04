@@ -8,6 +8,32 @@
 
 ## Sesión 2026-12-04
 
+### 224b. 🛠️ Correcciones de la auditoría del #224 (carga manual) — admin-sw v91
+La auditoría independiente del #224 pasó; estos son sus hallazgos, todos en `/api/admin/deposit` (la carga manual):
+1. **Bono AMBIGUO ya no dice "Reintentá" (medio).** Si el crédito del bono general vuelve `ambiguous` (pudo haber entrado), la
+   respuesta seguía diciendo "el bonus FALLÓ… Reintentá" y el toast "Reintentá el bonus desde el botón Bonus": el cajero podía pagarlo
+   dos veces. Ahora la respuesta trae `bonusAmbiguous` con mensaje propio ("quedó SIN CONFIRMAR… NO lo repitas: verificá el saldo en la
+   plataforma") y el panel muestra eso. Lo mismo para el bono que tipea el cajero y el bono app de 1ª carga (bug previo: ni siquiera
+   llamaban a `_alertMoneyAmbiguous`): ahora lo llaman, el cupón de 1ª carga NO se devuelve si quedó ambiguo, y la nota interna
+   "⚠️ BONUS NO APLICADO… Reintentá" ya no sale. El lote automático ambiguo (que ya alertaba) también se informa al panel.
+   La respuesta trae además `bonusAmount` / `bonusKind` (el bono que corrió de verdad: general / app / lote / cajero) y el toast muestra
+   ESE monto (antes mostraba el tipeado: "+0" o "BONUS $0 NO se aplicó" cuando iba el general).
+2. **"Va el mayor" contra lo que realmente se aplicaría (bajo).** `others` era `máx(app, cajero, lote)`, pero el bono app de 1ª carga
+   PISA al del cajero: el general podía perder contra un bono del cajero que después igual reemplazaba un bono app más chico. Ahora
+   `_generalBonusOthersManual(app, cajero, lote)` = `app > 0 ? app : (cajero > 0 ? cajero : lote)` (verificado contra el override real:
+   `bonus = String(expected)` en el bloque `_appFirst`; el lote solo corre con `!bonusRequested`).
+3. **Multicuenta por el titular de la transferencia elegida (bajo).** Con movimiento elegido en el modal (`_bankClaimed`) también se mira
+   `_findBankMultiAccount(_bankClaimed, user.id)`: una cuenta NUEVA fondeada por un titular que ya fondeó otra no tiene movimientos
+   propios y el chequeo por usuario no la veía. Solo frena el GENERAL (con nota interna 🚨); el bono app / lote de la carga manual siguen
+   con el chequeo por usuario de siempre (no dependían de este).
+4. **Transaction de bono duplicada con el lote automático (bug previo).** Una carga manual con bono de lote automático dejaba DOS
+   Transactions `bonus` (la de `source:'notif_batch_auto'` y la genérica): la genérica ahora lleva `&& !_loteClaim`.
+
+Sin tocar (decide el owner): el tope de 30% del general y el aviso "instalá la app".
+**Validación:** `node --check` (server.js, admin.js, admin-sw.js), `scripts/check-tdz.js`, sin funciones duplicadas,
+`scripts/test-general-bonus.js` (84, +19: regla de `others`, chequeo por titular, ambiguo sin "reintentá", toast, sin Transaction
+duplicada) y los demás `scripts/test-*.js` OK. **NO probado** contra las plataformas ni en un navegador.
+
 ### 224. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, va el mayor — admin-sw v90
 **Réplica de #267 / #268 / #270 / #270b de BUFFALOGIROX** (commits `1da17af`, `08a41f0`, `aa84238`, `acfd5f3`, `de6ec7f`), adaptada a
 este repo. Allá el owner pidió: "dar un 20% en todas las cargas hasta el 30 sin que se tenga que cargar manual; si tiene varios bonos, el

@@ -108,6 +108,11 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   dentro de su `metadata`) y manda `opts.description` empezando por el TIPO en mayúsculas (`REEMBOLSO…`, `REGALO — …`, `BONO…`,
   `COMISIÓN…`, `DEVOLUCIÓN…`): ese texto solo viaja a jugaygana.io. Quien escriba `bonusRolloverGlobal` conserva `fallback`.
   Detalle en `docs/ARCHITECTURE.md` §10.3e. Test: `node scripts/test-gift-fallback.js`.
+- **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin
+  obligatoria) compite en la carga manual y en `hgcashAutoCarga`: `_generalBonusDecide` (ANTES de acreditar) contra el bono app / lote /
+  bono del cajero; **va el mayor, nunca se suman** y si gana el general los otros no se consumen (`_genGo`). Un bono automático NUEVO de
+  la carga tiene que sumarse al cálculo de `others` y respetar `_genGo`. Sin el tope de 30% (pendiente del owner). Detalle en
+  `docs/ARCHITECTURE.md` §10.3f. Test: `node scripts/test-general-bonus.js`.
 - **Corte fijo 1-ene-2027 (#204):** desde esa fecha un usuario mudado NO suma lo jugado en la JUGAYGANA vieja (reembolsos / referidos):
   `OLD_NETWIN_CUTOFF_MS` en `platform.js`, hardcodeado a pedido del owner ("irremovible"). No convertirlo en config ni moverlo sin que lo pida.
 - **JWT_SECRET y otros secrets** se cargan desde AWS SSM en el bootstrap async, NO al

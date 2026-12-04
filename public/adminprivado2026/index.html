@@ -751,6 +751,43 @@
                             <div id="hgAppBonusMsg" style="font-size:12px;margin-top:8px;color:#aaa;"></div>
                         </div>
 
+                        <!-- #224 BONO GENERAL DE CARGA: un % en TODAS las cargas hasta una fecha (réplica #267/#268 de BUFFALOGIROX; guardar = solo admin general) -->
+                        <div class="panel-subheader" style="margin-top: 24px;" id="genBonusHeader">
+                            <h3>🎉 Bono general de carga (un % en TODAS las cargas, hasta una fecha)</h3>
+                        </div>
+                        <div class="cbu-form" id="genBonusForm">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                Mientras esté activado, <b>toda carga de cualquier cliente</b> (manual del cajero, también "sin transferencia", o automática del banco) suma este bono sola,
+                                sin que el cajero marque nada, y <b>se apaga sola</b> al terminar el día elegido (hora argentina). Si a esa carga le tocaba otro bono automático
+                                (bono app de primera carga, % de lote o de ruleta), <b>se aplica el mayor, no se suman</b>; si gana el general, el otro NO se consume y le queda para otra carga.
+                                Si el cajero pone a mano un bono más grande, vale el del cajero. No se aplica a multicuentas confirmadas por banco.
+                                <b>Ojo:</b> este % NO tiene el tope de 30% de los demás bonos automáticos.
+                            </p>
+                            <label style="display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:10px 12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:10px;cursor:pointer;">
+                                <input type="checkbox" id="gbEnabled" onchange="_gbPreview()" style="width:20px;height:20px;cursor:pointer;">
+                                <span id="gbEnabledLabel" style="font-size:13px;color:#ddd;"></span>
+                            </label>
+                            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+                                <div class="form-group" style="flex:1;min-width:110px;"><label>% del bono (1–200)</label><input type="number" id="gbPct" min="1" max="200" placeholder="20"></div>
+                                <div class="form-group" style="flex:1;min-width:150px;"><label>Vale hasta el día (inclusive)</label><input type="date" id="gbUntil"></div>
+                                <div class="form-group" style="flex:1;min-width:150px;"><label>Tope de carga ($, 0 = sin tope)</label><input type="number" id="gbCap" min="0" placeholder="0"></div>
+                                <div class="form-group" style="flex:1;min-width:150px;"><label>% sobre lo que pase del tope</label><input type="number" id="gbExcess" min="0" max="200" placeholder="0"></div>
+                                <div class="form-group" style="flex:1;min-width:170px;"><label>Rollover (solo jugaygana.io)</label>
+                                    <select id="gbRollover" onchange="_gbPreview()">
+                                        <option value="">El de "Bonos automáticos de la carga"</option>
+                                        <option value="0">Sin rollover (libre)</option>
+                                        <option value="2">x2</option>
+                                        <option value="3">x3</option>
+                                        <option value="5">x5</option>
+                                        <option value="10">x10</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" style="flex:1;min-width:190px;"><label>Sin bono si ya tiene este saldo o más ($, 0 = no mirar)</label><input type="number" id="gbMaxBal" min="0" placeholder="0"></div>
+                            </div>
+                            <div id="gbPreview" style="font-size:12px;color:#ffd479;margin:0 0 8px;"></div>
+                            <button type="button" class="btn-primary" onclick="saveGeneralDepositBonusCfg()">💾 Guardar bono general de carga</button>
+                        </div>
+
                         <!-- #205 Rollover por tipo de regalo (solo admin general) -->
                         <div class="panel-subheader" style="margin-top: 24px; display:none;" id="giftRolloverHeader">
                             <h3>🔒 Rollover de regalos y bonos</h3>

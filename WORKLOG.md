@@ -4,7 +4,67 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-11-25**
+> **Última actualización: 2026-12-04**
+
+## Sesión 2026-12-04
+
+### 224. 🎉 Bono general de carga: un % en TODAS las cargas hasta una fecha, va el mayor — admin-sw v90
+**Réplica de #267 / #268 / #270 / #270b de BUFFALOGIROX** (commits `1da17af`, `08a41f0`, `aa84238`, `acfd5f3`, `de6ec7f`), adaptada a
+este repo. Allá el owner pidió: "dar un 20% en todas las cargas hasta el 30 sin que se tenga que cargar manual; si tiene varios bonos, el
+mayor; tope de plata por carga y un % para el resto; rollover configurable" + "sin bono si ya tiene cierto saldo".
+
+**Qué se hizo**
+- `Config['generalDepositBonus'] = { enabled, pct, capArs, excessPct, untilDate, rolloverX, maxBalanceArs }` (`getGeneralDepositBonusConfig`).
+  Default APAGADO; para activarlo la fecha de fin es obligatoria (vale hasta las 23:59:59 ART de ese día, máximo ~3 meses) y se apaga sola.
+  Monto: `pct`% hasta `capArs` (0 = sin tope) + `excessPct`% del resto (`_generalBonusAmount`, redondeo para abajo).
+- Tarjeta **"🎉 Bono general de carga"** en COMANDOS (debajo de "Bonos automáticos hgcash"); `GET/POST /api/admin/general-deposit-bonus`
+  (POST solo admin general). Mensaje al cliente: línea extra editable `/sys_deposit_general_bonus` (vacía = no se agrega).
+- **Dónde se engancha (acá el bono es una operación APARTE de la carga, no viaja dentro del depósito como en BUFFALOGIROX):**
+  - `_generalBonusDecide(user, monto, { others })` se llama **ANTES de acreditar** la carga (el tope de saldo mira el saldo previo) y no
+    escribe nada. `others` = el bono que esa carga daría sin el general. **Va el MAYOR**; empate ⇒ queda lo de siempre.
+  - **Carga automática / asignada desde la bandeja (`hgcashAutoCarga`):** compite contra el bono app (`_peekAppBonusAmount`: cupón 100% de
+    1ª carga o el 20%, mismas condiciones que `_hgcashApplyAppBonus` pero sin consumir) y, sin bono app, contra el % de lote / ruleta
+    (`_peekLoteBonusAmount`, sin reservar). Si gana el general: NO se llama a `_hgcashApplyAppBonus` (el cupón 100% no se consume) ni al lote.
+  - **Carga manual (`/api/admin/deposit`):** compite contra el bono app de 1ª carga, el bono que tipeó el cajero y (sin ninguno de esos) el
+    lote. Un bono MAYOR del cajero no se pisa. Si gana el general reemplaza al del cajero (que era menor) y NO marca usada la promo
+    vigente, ni el premio del fueguito, ni el cupón 100%. Aplica a toda carga manual, también "sin transferencia".
+  - Multicuenta por banco (#152: `_findBankMultiAccount` en la automática, `_bankMultiAccountForUser` en la manual) ⇒ sin general.
+- **Plata:** `_creditGeneralBonus` → `plat.creditUserBalance(..., { reference, rolloverFlow:'bonoAuto', rolloverX?, description:'BONO general
+  de carga — …' })`. Reference estable: `vip-hggen-<coelsa|movimiento>` (banco) / `vip-genbono-<id de la carga>` (manual). Sin reintentos:
+  `ambiguous` (o una excepción) ⇒ `_alertMoneyAmbiguous`; fallo común (incluido `code:'migrating'`) ⇒ nota "aplicalo a mano" y los otros
+  bonos del cliente NO se tocan (no se cambia de bono a ciegas). Transaction `type:'bonus'`, `metadata.source:'general_deposit_bonus'`, con
+  el monto PEDIDO y `_giftMetaFields` (#222: nunca `mergedTotal`).
+- **Rollover — decisión:** NO se sumó un flujo nuevo a `GIFT_ROLLOVER_FLOWS`: usa **`bonoAuto`** ("Bonos automáticos de la carga") cuando el
+  rollover del general queda vacío; con un valor propio (0/2/3/5/10, las opciones del panel de rollover) viaja como `opts.rolloverX` y se
+  ajusta al permitido por jugaygana.io (el más cercano hacia arriba, `bonusRollover.resolveGlobalRollover`), así que el guardado no
+  necesita consultar la plataforma (allá sí). Solo jugaygana.io: la JUGAYGANA vieja no tiene rollover.
+- **Saldo máximo (#268):** `maxBalanceArs` > 0 ⇒ si el saldo TOTAL previo es ≥ ese monto, esa carga va sin general (nota interna). Lectura
+  con tope de 3 s (`GENERAL_BONUS_BALANCE_TIMEOUT_MS`); si no responde, no informa saldo o la cuenta se está MUDANDO (`migrating:true`, nunca
+  se toma como $0) ⇒ la carga va CON el bono y nota "SIN revisar el saldo" (decisión del owner allá). Solo se lee si el general iba a ganar.
+- **Límites de bono de jugaygana.io (#270):** para un usuario `partner`, con `bonus.fixed_min/fixed_max` legibles: debajo del mínimo ⇒ sin
+  general (nota solo si iba a ganar); arriba del máximo ⇒ se recorta al máximo (nota solo si se dio). Acá un bono fuera de rango no
+  rechazaría la carga (es otra operación) pero `creditGift` lo mandaría por otra vía (depósito o sin rollover).
+- **Decisiones del owner en BUFFALOGIROX, quedan como están:** el general se aplica a toda carga manual, también "sin transferencia"; un
+  general con rollover sobre un bono activo: acá rige el modo de #222 (por defecto UNIFICA con el bono anterior).
+
+**⚠️ PARA QUE DECIDA EL OWNER — conflicto con el tope de 30%:** la regla del owner del 2026-07-08 capea a 30% los bonos AUTOMÁTICOS
+(`_getActivePromoBonus`, excepción 2026-08-15 = bono app de hgcash). El general es automático pero, como el owner pidió un % configurable,
+se dejó como en BUFFALOGIROX: **1–200%, sin el tope de 30%** (la tarjeta lo avisa). Si el owner quiere el tope, es una línea en
+`getGeneralDepositBonusConfig` + la validación del POST.
+
+**Diferencias con BUFFALOGIROX:** no hay `_pendingBonusFor` / `_settlePendingBonuses` ni "🚫 sin bonos automáticos" (#243); el bono es una
+operación separada (no hay riesgo de que un bono fuera de rango tumbe la carga); el cupón 100% de instalar NO se pierde si gana el general
+(acá no está atado a "la primera carga": sigue pendiente). El caso `duplicate` del #270/#270b no aplica igual: el candado `HgcashCharge`
+frena una transferencia repetida antes de cargar, y la reference del bono deduplica en jugaygana.io.
+
+**Riesgos / sin hacer:** dos transferencias simultáneas del mismo cliente leen el mismo saldo previo (las dos llevan general); en la
+JUGAYGANA vieja la reference no deduplica (igual que el resto de los bonos); la PWA no anuncia el bono general (el cliente lo ve en el
+mensaje de la carga); la carga manual suma hasta ~3 s + lecturas de DB cuando el general está activo.
+
+**Validación:** `node --check`, `scripts/check-tdz.js`, sin funciones duplicadas, `scripts/test-general-bonus.js` (nuevo, 65: fecha, monto,
+config, "va el mayor", límites, rollover, saldo con timeout / mudanza simulados, candados de las dos cargas) y los demás `scripts/test-*.js`.
+**NO probado** contra JUGAYGANA, jugaygana.io, hgcash/Finpro ni el panel en un navegador. **Pendiente (regla del owner):** auditoría
+independiente antes de desplegar.
 
 ## Sesión 2026-11-25
 

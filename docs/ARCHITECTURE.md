@@ -864,6 +864,25 @@ según `Config['bonusRolloverGlobal'].fallback` (`girox.setGiftFallbackResolver`
   tarjetas); `POST /api/admin/platform/rollover` conserva `fallback` (todo el que escriba `bonusRolloverGlobal` tiene que conservarlo).
   Test: `node scripts/test-gift-fallback.js`.
 
+### 10.3f Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX)
+`Config['generalDepositBonus'] = { enabled, pct (1–200), capArs, excessPct (≤ pct), untilDate, rolloverX, maxBalanceArs }`
+(COMANDOS → 🎉 Bono general de carga; `GET/POST /api/admin/general-deposit-bonus`, POST solo admin general). Activo = `enabled` + fecha de fin
+(23:59:59 ART inclusive, máx ~3 meses) no vencida: se apaga solo. Piezas (server.js, junto a `_hgcashApplyAppBonus`):
+- `_generalBonusDecide(user, monto, { others })` — se llama ANTES de acreditar la carga y no escribe nada. Va el MAYOR: si el general (tras
+  los límites `bonus.fixed_min/fixed_max` de jugaygana.io para un `partner`) no supera a `others`, no va (empate = lo de siempre). Con
+  `maxBalanceArs` > 0 lee el saldo previo con tope de 3 s; ilegible / timeout / `migrating` ⇒ va con nota "SIN revisar". Devuelve las notas
+  (`skippedNote`, `belowMinNote`, `clipNote`, `uncheckedNote`) que el llamador emite con la carga ya acreditada.
+- `others` en `hgcashAutoCarga` (banco y asignada desde la bandeja) = `_peekAppBonusAmount` (bono app 1ª carga / 20%, sin consumir el cupón)
+  o, si es 0, `_peekLoteBonusAmount` (lote / ruleta automáticos, sin reservar). En `/api/admin/deposit` = máx(bono app de 1ª carga, bono del
+  cajero, lote si no hay ninguno de los otros). Multicuenta por banco (#152) ⇒ sin general.
+- Si gana: `_creditGeneralBonus` (operación aparte, `plat.creditUserBalance` con `rolloverFlow:'bonoAuto'` + `rolloverX` propio ajustado al
+  permitido; reference `vip-hggen-<coelsa|mov>` / `vip-genbono-<txId>`; description `BONO general de carga — …`; Transaction `type:'bonus'`
+  `metadata.source:'general_deposit_bonus'` + `_giftMetaFields`). No corren el bono app ni el lote; en la manual tampoco se marcan usados
+  promo / fueguito / cupón 100% (`_genGo`). Ambiguo ⇒ `_alertMoneyAmbiguous`; fallo ⇒ nota "aplicalo a mano" sin caer a otro bono.
+- Cliente: línea `/sys_deposit_general_bonus` sumada al mensaje de la carga.
+- **Trampas:** un bono automático NUEVO de la carga tiene que entrar en el cálculo de `others` (o se sumaría con el general) y respetar `_genGo`.
+  El general NO tiene el tope de 30% de los automáticos (decisión pendiente del owner, WORKLOG #224). Test: `node scripts/test-general-bonus.js`.
+
 ### 10.4 Endpoints
 
 - Jugador: `GET /api/platform/info` → `{ sso, url }` (`sso` también si le toca mudarse); `POST /api/platform/session` → muda si

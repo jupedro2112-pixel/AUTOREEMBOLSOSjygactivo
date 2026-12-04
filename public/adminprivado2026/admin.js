@@ -6083,7 +6083,61 @@ async function loadCBUConfig() {
     loadFireMilestones();
     // Cargar el rollover por tipo de regalo (solo admin general) #205
     loadGiftRollover();
+    // #224 Bono general de carga
+    loadGeneralDepositBonusCfg();
 }
+
+// ---- #224 Bono general de carga (COMANDOS; réplica #267/#268 de BUFFALOGIROX) ----
+let _gbState = { flowRollover: null, active: false, expired: false };
+function _gbVals() {
+    const v = (id) => { const el = document.getElementById(id); return el ? String(el.value).trim() : ''; };
+    return { pct: Math.round(Number(v('gbPct')) || 0), capArs: Math.round(Number(v('gbCap')) || 0), excessPct: Math.round(Number(v('gbExcess')) || 0),
+        untilDate: v('gbUntil'), maxBalanceArs: Math.round(Number(v('gbMaxBal')) || 0), rolloverX: v('gbRollover') === '' ? null : Math.round(Number(v('gbRollover'))) };
+}
+function _gbPreview() {
+    const el = document.getElementById('gbPreview'); if (!el) return;
+    const c = _gbVals();
+    const money = (n) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
+    const bonus = (a) => { const cap = c.capArs > 0 ? c.capArs : a; return Math.floor(Math.min(a, cap) * c.pct / 100 + Math.max(0, a - cap) * c.excessPct / 100); };
+    const ex = c.capArs > 0 ? c.capArs * 2 : 20000;
+    const roll = c.rolloverX == null ? ('el de los bonos automáticos de la carga' + (_gbState.flowRollover != null ? ' (hoy x' + _gbState.flowRollover + ')' : '')) : (c.rolloverX === 0 ? 'sin rollover' : 'x' + c.rolloverX);
+    el.textContent = (c.capArs > 0 ? c.pct + '% hasta ' + money(c.capArs) + ' de carga y ' + c.excessPct + '% sobre el resto. ' : c.pct + '% sobre toda la carga. ') +
+        'Ejemplo: carga ' + money(ex) + ' → ' + money(bonus(ex)) + ' de bono. Rollover (jugaygana.io): ' + roll + '.' +
+        (c.maxBalanceArs > 0 ? ' Solo si el cliente tiene menos de ' + money(c.maxBalanceArs) + ' de saldo al cargar.' : '');
+    const en = document.getElementById('gbEnabled'), lb = document.getElementById('gbEnabledLabel');
+    if (lb) lb.innerHTML = en && en.checked
+        ? (_gbState.expired ? '<b style="color:#f59e0b;">VENCIDO</b> — la fecha ya pasó: no se está aplicando. Poné una fecha nueva y guardá.'
+            : '<b style="color:#4ade80;">ACTIVADO</b> — se suma solo en todas las cargas' + (c.untilDate ? ' hasta el ' + c.untilDate.split('-').reverse().join('/') + ' inclusive' : ''))
+        : '<b style="color:#f87171;">DESACTIVADO</b> — las cargas van sin este bono';
+}
+async function loadGeneralDepositBonusCfg() {
+    const form = document.getElementById('genBonusForm'), header = document.getElementById('genBonusHeader');
+    try {
+        const r = await authFetch('/api/admin/general-deposit-bonus');
+        if (!r.ok) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
+        if (form) form.style.display = ''; if (header) header.style.display = '';
+        const c = await r.json();
+        _gbState = { flowRollover: c.flowRollover, active: !!c.active, expired: !!c.expired };
+        const set = (id, v) => { const el = document.getElementById(id); if (el) { el.value = v == null ? '' : v; if (!el._wired) { el._wired = true; el.addEventListener('input', () => { _gbState.expired = false; _gbPreview(); }); } } };
+        set('gbPct', c.pct); set('gbCap', c.capArs); set('gbExcess', c.excessPct); set('gbUntil', c.untilDate); set('gbRollover', c.rolloverX); set('gbMaxBal', c.maxBalanceArs || '');
+        const en = document.getElementById('gbEnabled'); if (en) en.checked = c.enabled === true;
+        _gbPreview();
+    } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
+}
+async function saveGeneralDepositBonusCfg() {
+    try {
+        const body = Object.assign({ enabled: !!(document.getElementById('gbEnabled') || {}).checked }, _gbVals());
+        const r = await authFetch('/api/admin/general-deposit-bonus', { method: 'POST', body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        _gbState.active = !!j.active; _gbState.expired = !!j.expired; if (j.flowRollover !== undefined) _gbState.flowRollover = j.flowRollover;
+        showToast(j.active ? '✅ Bono general ACTIVADO: ' + j.pct + '% en todas las cargas hasta el ' + String(j.untilDate || '').split('-').reverse().join('/') : '⛔ Bono general DESACTIVADO (guardado)', 'success');
+        _gbPreview();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+window.loadGeneralDepositBonusCfg = loadGeneralDepositBonusCfg;
+window.saveGeneralDepositBonusCfg = saveGeneralDepositBonusCfg;
+window._gbPreview = _gbPreview;
 
 // ====== Bonos automáticos hgcash: app + notificaciones (solo admin general) ======
 // Interruptores y % del bono de primera carga y del bono en todas las cargas

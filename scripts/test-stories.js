@@ -65,7 +65,7 @@ function mkCol(uniq) {
 }
 
 function build(src, over) {
-  const W = Object.assign({ flag: true, flagThrows: false, cfg: {}, logs: [], notes: [], pushes: [], hooks: [], timers: 0, plat: 0 }, over || {});
+  const W = Object.assign({ flag: true, flagThrows: false, cfg: {}, logs: [], notes: [], pushes: [], hooks: [], timers: 0, plat: 0, later: [], intervals: [] }, over || {});
   W.Story = mkCol(['id', 'autoKey']); W.StoryMedia = mkCol(['storyId']); W.StoryView = mkCol(['key']); W.PromoBonus = mkCol(['id']); W.User = mkCol(['id']);
   const routes = {};
   const reg = (m) => (p, ...h) => { routes[m + ' ' + p] = h.flat(); };
@@ -81,7 +81,7 @@ function build(src, over) {
   let n = 0;
   const env = {
     app, require: requireD, authMiddleware, adminMiddleware, rateLimit, uuidv4: () => 'aaaaaaaa-0000-4000-8000-' + String(++n).padStart(12, '0'),
-    featureFlags: { isOn: async (k) => { if (W.flagThrows) throw new Error('db'); return k === 'stories' && W.flag; } },
+    featureFlags: { isOn: async (k) => { if (W.flagThrows) throw new Error('db'); return k === 'stories' && (W.flagCached != null ? W.flagCached : W.flag); }, isOnFresh: async (k) => { W.fresh = (W.fresh || 0) + 1; if (W.flagThrows) throw new Error('db'); return k === 'stories' && W.flag; } },
     _isGeneralAdminReq: (req) => !!(req.user && req.user.role === 'admin'),
     getConfig: async (k, d) => (k in W.cfg ? W.cfg[k] : d), setConfig: async (k, v) => { if (W.cfgFail) return false; W.cfg[k] = v; return true; },
     logger: { info: (m) => W.logs.push(String(m)), warn: (m) => W.logs.push('WARN ' + m), error: (m) => W.logs.push('ERR ' + m) },
@@ -89,12 +89,12 @@ function build(src, over) {
     sendNotificationToAllUsers: async (U, title, body, data, filter) => { W.pushes.push({ title, body, data, filter }); return { success: true, successCount: 1, failureCount: 0, totalUsers: 1 }; },
     onFeaturesChanged: (fn) => W.hooks.push(fn), _schedArtKey: (d) => new Date(d.getTime() - 3 * 3600 * 1000).toISOString().slice(0, 10),
     PromoBonus: W.PromoBonus, User: W.User,
-    setTimeout: (fn, ms) => { W.timers++; if (ms <= 300) return setTimeout(fn, 0); return 0; }, setInterval: () => { W.timers++; return 0; },
+    setTimeout: (fn, ms) => { W.timers++; if (ms <= 300) return setTimeout(fn, 0); W.later.push({ fn, ms }); return 0; }, setInterval: (fn, ms) => { W.timers++; W.intervals.push({ fn, ms }); return 0; },
     // nada de esto puede aparecer en el bloque: si lo usa, el test lo ve
     plat: new Proxy({}, { get: () => () => { W.plat++; throw new Error('el bloque de historias NO mueve plata'); } }), Transaction: new Proxy({}, { get: () => () => { W.plat++; throw new Error('el bloque no escribe Transaction'); } })
   };
   const names = Object.keys(env);
-  const expose = "\nreturn { _storyLinkOk, _storyMediaUrlOk, _storyDecodeImage, _storyText, _storyInt, _storyBonusLive, _storyBonusId, _storyAutoTick, _storiesRepeatTick, _storyBonusCancel, _storyPublic, STORY_BONUS_MAX_PCT, STORY_APP_LINKS };";
+  const expose = "\nreturn { _storyBonusUsable, _storyBonusBlocker, _storyBonusReconcile, _storiesFlagWatch, _storyBonusSweep, _storyLinkOk, _storyMediaUrlOk, _storyDecodeImage, _storyText, _storyInt, _storyBonusLive, _storyBonusId, _storyAutoTick, _storiesRepeatTick, _storyBonusCancel, _storyPublic, STORY_BONUS_MAX_PCT, STORY_APP_LINKS };";
   const X = new Function(...names, src + expose)(...names.map((k) => env[k]));
   const call = async (key, req) => {
     const hs = routes[key]; if (!hs) throw new Error('ruta no registrada: ' + key);
@@ -235,17 +235,18 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     pb.status = 'used'; r = await claim(B, cli(1)); t('después de usarlo: 409 USED (una vez por cliente por historia)', r.code === 409 && r.body.code === 'USED' && B.W.PromoBonus.docs.length === 1);
     t('equipo 403 · bloqueado 403 · sin sesión 401 · historia sin bono / inexistente 400', (await claim(B, ADMIN)).code === 403 && (await claim(B, CAJA)).code === 403 && (await claim(B, { userId: 'ub', username: 'bloq', role: 'user' })).code === 403 && (await B.call('POST /api/stories/:id/claim-bonus', { params: { id } })).code === 401 && (await claim(B, cli(2), 'no-existe-123')).code === 400 && B.W.PromoBonus.docs.length === 1);
     // no pisa lo mejor
-    const lote = (u, o) => B.W.PromoBonus.docs.push(Object.assign({ id: 'l-' + u, username: 'cli' + u, percent: 50, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', sourceRuleCode: 'lote' }, o));
+    const lote = (u, o) => B.W.PromoBonus.docs.push(Object.assign({ id: 'l-' + u, username: 'cli' + u, percent: 50, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: true, usesCount: 0, sourceRuleCode: 'lote' }, o));
     lote(3, {}); r = await claim(B, cli(3)); t('con un % mayor activo: 409 HAS_BONUS, su bono intacto', r.code === 409 && r.body.code === 'HAS_BONUS' && B.W.PromoBonus.docs.filter((d) => d.username === 'cli3').length === 1 && B.W.PromoBonus.docs.find((d) => d.id === 'l-3').status === 'active');
     lote(4, { percent: 20 }); r = await claim(B, cli(4)); t('con un % igual: 409 (no se cambia uno por otro)', r.code === 409);
     lote(5, { percent: 0, montoFijoARS: 1500 }); r = await claim(B, cli(5)); t('con un regalo de fichas pendiente: 409 HAS_GIFT, regalo intacto', r.code === 409 && r.body.code === 'HAS_GIFT' && B.W.PromoBonus.docs.find((d) => d.id === 'l-5').status === 'active');
     lote(6, { percent: 5, applyScope: 'all' }); r = await claim(B, cli(6)); t('con un bono "todas las cargas" (aunque menor): 409, no se lo pisa', r.code === 409 && B.W.PromoBonus.docs.find((d) => d.id === 'l-6').status === 'active');
     lote(7, { percent: 10 }); r = await claim(B, cli(7)); const c7 = B.W.PromoBonus.docs.filter((d) => d.username === 'cli7');
-    t('con un % menor de una carga: entra y lo REEMPLAZA ⇒ un solo bono activo (nunca dos a la vez)', r.code === 200 && c7.filter((d) => d.status === 'active').length === 1 && c7.find((d) => d.status === 'active').percent === 20 && B.W.PromoBonus.docs.find((d) => d.id === 'l-7').status === 'expired');
+    t('con un % AUTOMÁTICO menor, de una carga y sin tope propio: entra y lo REEMPLAZA ⇒ un solo bono activo (nunca dos a la vez)', r.code === 200 && c7.filter((d) => d.status === 'active').length === 1 && c7.find((d) => d.status === 'active').percent === 20 && B.W.PromoBonus.docs.find((d) => d.id === 'l-7').status === 'expired');
     lote(8, { percent: 50, expiresAt: new Date(Date.now() - 1000) }); r = await claim(B, cli(8)); t('un bono mayor pero VENCIDO no bloquea', r.code === 200);
     // fallo al guardar: no se pisa nada
     lote(9, { percent: 10 }); B.W.PromoBonus.failCreate = true; r = await claim(B, cli(9)); B.W.PromoBonus.failCreate = false;
     t('si falla el guardado del bono nuevo: 500 y el bono menor que tenía sigue activo (no queda sin nada)', r.code === 500 && B.W.PromoBonus.docs.find((d) => d.id === 'l-9').status === 'active');
+    B.W.PromoBonus.docs.find((d) => d.id === 'l-9').status = 'expired'; // (no interviene en lo que sigue)
     // cortes
     const active = () => B.W.PromoBonus.docs.filter((d) => d.sourceRuleCode === 'historia' && d.status === 'active').length;
     t('(antes de pausar hay bonos de historia sin usar)', active() === 2);
@@ -262,17 +263,125 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     await B3.W.hooks[0]({ changed: ['stories'], after: { stories: false } });
     t('apagar la llave: bonos de historia sin usar dados de baja; otra llave no toca nada; los lotes comunes tampoco', still === 'active' && B3.W.PromoBonus.docs[0].status === 'expired' && B3.W.PromoBonus.docs[1].status === 'active');
     // mutaciones
-    let Bm = await mk(BLOCK.replace("const keep = others.filter((o) => Number(o.percent) >= pct || o.applyScope === 'all');", 'const keep = [];')); Bm.W.PromoBonus.docs.push({ id: 'l-3', username: 'cli3', percent: 50, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first' });
-    r = await claim(Bm, cli(3), Bm.W.Story.docs[0].id); t('MUTACIÓN (sin mirar el bono mejor): pisa un 50% con un 20% ⇒ el test lo ve', r.code === 200 && Bm.W.PromoBonus.docs.find((d) => d.id === 'l-3').status === 'expired');
+    let Bm = await mk(BLOCK.replace("const why = others.map((o) => _storyBonusBlocker(o, pct));", 'const why = [];')); Bm.W.PromoBonus.docs.push({ id: 'l-3', username: 'cli3', percent: 50, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: true, usesCount: 0 });
+    r = await claim(Bm, cli(3), Bm.W.Story.docs[0].id); t('MUTACIÓN (sin mirar el bono mejor al entrar): el reclamo NO se rechaza de entrada ⇒ el test lo ve (la reconciliación igual lo retira)', r.code === 409 && Bm.W.PromoBonus.docs.find((d) => d.id === 'l-3').status === 'active' && Bm.W.PromoBonus.docs.length === 1);
     Bm = await mk(BLOCK.replace("function _storyBonusId(storyId, userId) { return 'st-' + storyId + '-' + userId; }", "let _n = 0; function _storyBonusId(storyId, userId) { return 'st-' + storyId + '-' + userId + '-' + (++_n); }"));
     await claim(Bm, cli(1), Bm.W.Story.docs[0].id); Bm.W.PromoBonus.docs[0].status = 'used'; r = await claim(Bm, cli(1), Bm.W.Story.docs[0].id);
     t('MUTACIÓN (id del bono no fijo): se reclama otra vez después de usarlo ⇒ el test lo ve', r.code === 200 && Bm.W.PromoBonus.docs.length === 2);
-    Bm = await mk(BLOCK.replace("if (set.isActive === false && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusCancel(doc.id);", '')); await claim(Bm, cli(1), Bm.W.Story.docs[0].id);
+    Bm = await mk(BLOCK.replace("if (pausing && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusSweep(doc.id, 'pausa ' + doc.id);", '')); await claim(Bm, cli(1), Bm.W.Story.docs[0].id);
     await Bm.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: Bm.W.Story.docs[0].id }, body: { isActive: false } });
     t('MUTACIÓN (pausar sin cortar bonos): el bono sigue activo ⇒ el test lo ve', Bm.W.PromoBonus.docs[0].status === 'active');
     Bm = await mk(BLOCK.replace("if (!_storyBonusLive(s)) return res.status(400).json({ error: 'Este bono ya no está vigente.', code: 'NOT_ACTIVE' });", '')); Bm.W.Story.docs[0].bonusUntil = new Date(Date.now() - 1000);
-    r = await claim(Bm, cli(1), Bm.W.Story.docs[0].id); t('MUTACIÓN (sin mirar la vigencia): se reclama un bono vencido ⇒ el test lo ve', r.code === 200);
+    r = await claim(Bm, cli(1), Bm.W.Story.docs[0].id); t('MUTACIÓN (sin mirar la vigencia): se llega a guardar un bono ya vencido ⇒ el test lo ve (igual no queda activo)', Bm.W.PromoBonus.docs.length === 1 && r.code !== 200);
     const Bv = await mk(); Bv.W.Story.docs[0].bonusUntil = new Date(Date.now() - 1000); t('bono vencido: 400, nada creado', (await claim(Bv, cli(1), Bv.W.Story.docs[0].id)).code === 400 && Bv.W.PromoBonus.docs.length === 0);
+  }
+
+
+  // ================= 6b) #237b: correcciones de la auditoría (H1, H2, H3, H4, H5) =================
+  {
+    const mk2 = async (src, over) => { const B = build(src || BLOCK, over); await publish(B, { title: 'B10', bonusPct: 10, bonusHours: 2, text: 'a' }); await publish(B, { title: 'B20', bonusPct: 20, bonusHours: 2, text: 'b' }); await publish(B, { title: 'B20b', bonusPct: 20, bonusHours: 2, text: 'c' }); for (let i = 1; i <= 40; i++) B.W.User.docs.push({ id: 'u' + i, username: 'Cli' + i, role: 'user' }); return B; };
+    const claim = (BB, u, sid) => BB.call('POST /api/stories/:id/claim-bonus', { user: u, params: { id: sid } });
+    const act = (BB, n) => BB.W.PromoBonus.docs.filter((d) => d.username === 'cli' + n && d.status === 'active');
+    // --- H1: dos reclamos a la vez de dos historias
+    const race = async (src) => { const B = await mk2(src); const [s10, s20, s20b] = B.W.Story.docs.map((d) => d.id); let two = 0, bad = 0, wrong = 0;
+      for (let i = 1; i <= 12; i++) { const rs = await Promise.all(i % 2 ? [claim(B, cli(i), s10), claim(B, cli(i), s20)] : [claim(B, cli(i), s20), claim(B, cli(i), s10)]); const a = act(B, i); if (a.length === 2) two++; if (a.length !== 1) bad++; else if (a[0].percent !== 20) wrong++; if (!rs.some((r) => r.code === 200)) wrong++; }
+      for (let i = 13; i <= 20; i++) { await Promise.all([claim(B, cli(i), s20), claim(B, cli(i), s20b)]); const a = act(B, i); if (a.length !== 1) bad++; else if (a[0].id !== [B.X._storyBonusId(s20, 'u' + i), B.X._storyBonusId(s20b, 'u' + i)].sort()[0]) wrong++; }
+      return { two, bad, wrong, B, s10, s20 }; };
+    let R = await race();
+    t('H1: 20 pares de reclamos SIMULTÁNEOS de dos historias ⇒ siempre UN solo bono activo, el de mayor % (empate: menor id)', R.bad === 0 && R.wrong === 0);
+    t('H1: el perdedor de la carrera no deja rastro que le impida reclamar después', R.B.W.PromoBonus.docs.filter((d) => d.username === 'cli1').length <= 2 && (await claim(R.B, cli(1), R.s20)).body.already === true);
+    R = await race(BLOCK.replace("try { rec = await _storyBonusReconcile(uname, pbId); }", "try { rec = { alive: true, bestPct: pct }; }"));
+    t('MUTACIÓN H1 (sin reconciliar después de crear): quedan DOS bonos activos ⇒ el test lo ve', R.two > 0);
+    { const B = await mk2(); const D = B.W.PromoBonus.docs; const base = { username: 'cli1', percent: 10, montoFijoARS: 0, sourceRuleCode: 'historia', autoApply: true, applyScope: 'first', usesCount: 0, expiresAt: new Date(Date.now() + 1e7) };
+      D.push(Object.assign({}, base, { id: 'st-a-u1', status: 'expired' }), Object.assign({}, base, { id: 'st-b-u1', percent: 20, status: 'active' }));
+      const r1 = await B.X._storyBonusReconcile('cli1', 'st-a-u1');
+      t('H1: el perdedor que el ganador ya dio de baja retira su fila y contesta "ya tenés +20%" (no "ya lo usaste")', r1.alive === false && r1.removed === true && !r1.usedMeanwhile && r1.bestPct === 20 && D.length === 1 && D[0].id === 'st-b-u1' && D[0].status === 'active');
+      D.push(Object.assign({}, base, { id: 'st-z-u1', status: 'expired' })); const rz = await B.X._storyBonusReconcile('cli1', 'st-z-u1', true); const kept = D.some((d) => d.id === 'st-z-u1'); D.splice(D.findIndex((d) => d.id === 'st-z-u1'), 1);
+      t('H1: la pasada diferida NO borra un bono que un barrido (pausa / llave apagada) dio de baja', rz.alive === false && rz.removed === false && kept);
+      D.push(Object.assign({}, base, { id: 'st-c-u1', status: 'used', usesCount: 1 }));
+      const r2 = await B.X._storyBonusReconcile('cli1', 'st-c-u1');
+      t('H1: si una carga reservó el bono en ese instante, queda como usado y no se toca nada más', r2.alive === false && r2.usedMeanwhile === true && D.length === 2 && D[0].status === 'active' && D[1].status === 'used'); }
+    // reconciliar con error ⇒ no queda el bono nuevo
+    { const B = await mk2(); const s20 = B.W.Story.docs[1].id; const of = B.W.PromoBonus.find; let n = 0; B.W.PromoBonus.find = (q) => { if (++n === 2) throw new Error('db caída'); return of(q); };
+      const r = await claim(B, cli(1), s20); B.W.PromoBonus.find = of;
+      t('H1: si la reconciliación falla, el bono recién creado se retira (500, nada activo)', r.code === 500 && B.W.PromoBonus.docs.length === 0); }
+    // carrera con un lote creado en el medio: la pasada diferida lo resuelve
+    { const B = await mk2(); const s20 = B.W.Story.docs[1].id; const r = await claim(B, cli(1), s20);
+      B.W.PromoBonus.docs.push({ id: 'l-mid', username: 'cli1', percent: 50, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: true, usesCount: 0, sourceRuleCode: 'lote' });
+      const late = B.W.later.find((x) => x.ms === 4000); await late.fn(); await new Promise((x) => setTimeout(x, 5));
+      t('H1: un lote MEJOR creado justo después del reclamo ⇒ la segunda pasada (4 s) retira el de historia y deja el lote', r.code === 200 && !!late && act(B, 1).length === 1 && act(B, 1)[0].id === 'l-mid'); }
+    // --- H5
+    { const B = await mk2(); const s20 = B.W.Story.docs[1].id; const L = (n, o) => B.W.PromoBonus.docs.push(Object.assign({ id: 'l-' + n, username: 'cli' + n, percent: 15, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: true, usesCount: 0, sourceRuleCode: 'lote' }, o));
+      L(1, { autoApply: false }); L(2, { capARS: 1000000 }); L(3, { capExcessPct: 19 }); L(4, { percent: 19, capARS: 0 }); L(5, {});
+      const rs = []; for (let i = 1; i <= 5; i++) rs.push(await claim(B, cli(i), s20));
+      t('H5: NO reemplaza un cartel que aplica el cajero ni un bono con tope propio (aunque el % sea menor): 409 HAS_BONUS y quedan intactos', rs.slice(0, 4).every((r) => r.code === 409 && r.body.code === 'HAS_BONUS') && [1, 2, 3, 4].every((n) => act(B, n).length === 1 && act(B, n)[0].id === 'l-' + n));
+      t('H5: SÍ reemplaza un % automático menor, de una carga y sin tope propio', rs[4].code === 200 && act(B, 5).length === 1 && act(B, 5)[0].percent === 20);
+      t('H5: regla pura', B.X._storyBonusBlocker({ montoFijoARS: 5 }, 20) === 'gift' && B.X._storyBonusBlocker({ percent: 5, autoApply: true, applyScope: 'first' }, 20) === '' && ['bonus'].includes(B.X._storyBonusBlocker({ percent: 5, applyScope: 'first' }, 20)) && B.X._storyBonusBlocker({ percent: 20, autoApply: true }, 20) === 'bonus' && B.X._storyBonusBlocker({ percent: 5, autoApply: true, applyScope: 'all' }, 20) === 'bonus' && B.X._storyBonusBlocker({ percent: 0, autoApply: true }, 20) === 'bonus');
+      const Bm = await mk2(BLOCK.replace("if (o.autoApply !== true) return 'bonus';", '').replace("if (o.capARS != null || o.capExcessPct != null) return 'bonus';", ''));
+      Bm.W.PromoBonus.docs.push({ id: 'l-1', username: 'cli1', percent: 15, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: false, usesCount: 0 }, { id: 'l-2', username: 'cli2', percent: 19, capARS: 1000000, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: true, usesCount: 0 });
+      await claim(Bm, cli(1), Bm.W.Story.docs[1].id); await claim(Bm, cli(2), Bm.W.Story.docs[1].id);
+      t('MUTACIÓN H5 (sin mirar cartel manual / tope propio): los pisa ⇒ el test lo ve', Bm.W.PromoBonus.docs.find((d) => d.id === 'l-1').status === 'expired' && Bm.W.PromoBonus.docs.find((d) => d.id === 'l-2').status === 'expired'); }
+    // --- H2
+    { const B = await mk2(null, {}); const s20 = B.W.Story.docs[1].id;
+      B.W.flagCached = true; B.W.flag = false; // OTRA instancia apagó la llave: la memoria de esta todavía dice "prendida"
+      const r = await claim(B, cli(1), s20);
+      t('H2: llave apagada en otra instancia (memoria de esta todavía prendida) ⇒ el reclamo NO pasa: 404 FEATURE_OFF, nada creado', r.code === 404 && r.body.code === 'FEATURE_OFF' && B.W.PromoBonus.docs.length === 0 && B.W.fresh >= 1);
+      const Bm = await mk2(BLOCK.replace("if (!(await featureFlags.isOnFresh('stories'))) return res.status(404).json({ error: 'Historias está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });", '')); Bm.W.flagCached = true; Bm.W.flag = false;
+      t('MUTACIÓN H2 (reclamo con la llave en memoria): el bono se crea con la llave apagada ⇒ el test lo ve', (await claim(Bm, cli(1), Bm.W.Story.docs[1].id)).code === 200 && Bm.W.PromoBonus.docs.length === 1);
+      t('H2: si no se puede leer la llave sin memoria, el reclamo no pasa', (await (async () => { const b2 = build(BLOCK); await publish(b2, { bonusPct: 20, text: 'x' }); b2.W.User.docs.push({ id: 'u1', username: 'cli1', role: 'user' }); b2.W.flagCached = true; const orig = b2.W; let r; const sid = b2.W.Story.docs[0].id; Object.defineProperty(orig, 'flag', { get() { throw new Error('db'); } }); r = await claim(b2, cli(1), sid); return r.code === 500 && b2.W.PromoBonus.docs.length === 0; })()));
+      // cinturón: la carga no aplica un bono de historia con la llave apagada / historia pausada / borrada
+      const Bu = await mk2(); const sid = Bu.W.Story.docs[1].id; await claim(Bu, cli(1), sid); const pb = Bu.W.PromoBonus.docs[0];
+      t('H2 cinturón: llave prendida + historia viva ⇒ el bono se puede aplicar; un bono que no es de historia no se mira', (await Bu.X._storyBonusUsable(pb)) === true && (await Bu.X._storyBonusUsable({ id: 'l', sourceRuleCode: 'lote' })) === true && pb.status === 'active');
+      Bu.W.flag = false; Bu.W.flagCached = true;
+      t('H2 cinturón: llave apagada (aunque la memoria diga prendida) ⇒ NO se aplica y queda dado de baja', (await Bu.X._storyBonusUsable(pb)) === false && pb.status === 'expired');
+      Bu.W.flag = true; pb.status = 'active'; Bu.W.Story.docs[1].isActive = false;
+      t('H4 cinturón: historia pausada ⇒ un bono que volvió a "active" NO se aplica', (await Bu.X._storyBonusUsable(pb)) === false && pb.status === 'expired');
+      pb.status = 'active'; Bu.W.Story.docs.splice(1, 1);
+      t('H4 cinturón: historia borrada ⇒ tampoco', (await Bu.X._storyBonusUsable(pb)) === false && pb.status === 'expired');
+      pb.status = 'active'; Bu.W.flagThrows = true;
+      t('cinturón: si no puede leer la llave ⇒ no se aplica (y no lo da de baja a ciegas)', (await Bu.X._storyBonusUsable(pb)) === false && pb.status === 'active');
+      const g1 = /if \(pb\.sourceRuleCode === 'historia' && !\(await _storyBonusUsable\(pb\)\)\) return \{ pct: 0, claimed: false \};/.test(srv.slice(srv.indexOf('async function claimAutoPromoPercent'), srv.indexOf('async function revertAutoPromoPercent')));
+      const pk = srv.slice(srv.indexOf('async function _peekLoteBonusAmount'), srv.indexOf('function _generalBonusOthersManual'));
+      t('cinturón enganchado en claimAutoPromoPercent (antes de reservar) y en _peekLoteBonusAmount, solo para bonos de historia', g1 && /if \(pb\.sourceRuleCode === 'historia' && !\(await _storyBonusUsable\(pb\)\)\) return 0;/.test(pk) && srv.indexOf("if (pb.sourceRuleCode === 'historia' && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };") < srv.indexOf("upd = await PromoBonus.updateOne(\n        { id: pb.id, status: 'active' },"));
+      // barridos repetidos y vigía por instancia
+      const Bs = await mk2(); const s2 = Bs.W.Story.docs[1].id; await claim(Bs, cli(1), s2); Bs.W.later.length = 0;
+      await Bs.W.hooks[0]({ changed: ['stories'], after: { stories: false } });
+      const delays = Bs.W.later.map((x) => x.ms).sort((a, b) => a - b);
+      t('H2: al apagar se barre ya y se programan dos barridos más (~35 s y ~70 s)', Bs.W.PromoBonus.docs[0].status === 'expired' && delays.join() === '35000,70000');
+      Bs.W.PromoBonus.docs[0].status = 'active'; // una carga rechazada lo devolvió a active, u otra instancia dejó pasar un reclamo
+      await Bs.W.later[0].fn(); await new Promise((x) => setTimeout(x, 5));
+      t('H2/H4: el barrido diferido da de baja el que revivió después del primero', Bs.W.PromoBonus.docs[0].status === 'expired');
+      const Bw = await mk2(); const s3 = Bw.W.Story.docs[1].id; await claim(Bw, cli(1), s3);
+      t('H2: hay un vigía de la llave cada 20 s en cada instancia', Bw.W.intervals.some((x) => x.ms === 20000));
+      await Bw.X._storiesFlagWatch(); const st1 = Bw.W.PromoBonus.docs[0].status; Bw.W.flag = false; await Bw.X._storiesFlagWatch(); const st2 = Bw.W.PromoBonus.docs[0].status;
+      Bw.W.PromoBonus.docs[0].status = 'active'; const c0 = Bw.W.PromoBonus.calls; await Bw.X._storiesFlagWatch();
+      t('H2: la instancia que VE pasar la llave de prendida a apagada barre sola; con la llave quieta no hace nada', st1 === 'active' && st2 === 'expired' && Bw.W.PromoBonus.calls === c0 && Bw.W.PromoBonus.docs[0].status === 'active');
+      const Bo = build(BLOCK, { flag: false }); await Bo.X._storiesFlagWatch(); await Bo.X._storiesFlagWatch();
+      t('H2: apagada desde el arranque ⇒ el vigía no consulta nada', Bo.W.PromoBonus.calls === 0 && Bo.W.Story.calls === 0);
+      const Bm2 = await mk2(BLOCK.replace("if (was === true && on === false) {", 'if (false) {')); await claim(Bm2, cli(1), Bm2.W.Story.docs[1].id); await Bm2.X._storiesFlagWatch(); Bm2.W.flag = false; await Bm2.X._storiesFlagWatch();
+      t('MUTACIÓN H2 (vigía que no barre): el bono sigue activo ⇒ el test lo ve', Bm2.W.PromoBonus.docs[0].status === 'active');
+      // el barrido no puede tocar nada que no sea de historias
+      const Bc = await mk2(); Bc.W.PromoBonus.docs.push({ id: 'uuid-lote', sourceRuleCode: 'historia', status: 'active', usesCount: 0 }, { id: 'st-x', sourceRuleCode: 'lote', status: 'active', usesCount: 0 }, { id: 'st-ok', sourceRuleCode: 'historia', status: 'active', usesCount: 0 }, { id: 'st-used', sourceRuleCode: 'historia', status: 'active', usesCount: 1 });
+      const n = await Bc.X._storyBonusCancel(null);
+      t('H7: el barrido exige las DOS marcas (código historia + id st-) y sin usos', n === 1 && Bc.W.PromoBonus.docs.filter((d) => d.status === 'active').length === 3); }
+    // --- H3
+    { const B = await mk2(); const s20 = B.W.Story.docs[1].id; await claim(B, cli(1), s20);
+      let r = await B.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: s20 }, body: { isActive: false } });
+      const closed = new Date(B.W.Story.docs[1].bonusUntil).getTime() <= Date.now();
+      r = await B.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: s20 }, body: { isActive: true } }); const afterResume = r.body.story.bonusActive;
+      const c2 = await claim(B, cli(2), s20);
+      r = await B.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: s20 }, body: { hours: 5 } }); const c3 = await claim(B, cli(3), s20);
+      t('H3: pausar una historia con bono CIERRA el bono (bonusUntil = ahora); reanudar o extender NO lo reabre', closed && afterResume === false && c2.code === 400 && r.body.story.isActive === true && r.body.story.bonusActive === false && c3.code === 400 && B.W.PromoBonus.docs.filter((d) => d.status === 'active').length === 0);
+      t('H4: pausar programa los barridos diferidos de ESA historia', B.W.later.filter((x) => x.ms === 35000 || x.ms === 70000).length >= 2);
+      const s10 = B.W.Story.docs[0].id; const bu = B.W.Story.docs[0].bonusUntil; await B.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: s10 }, body: { text: 'otro texto' } });
+      t('H3: editar el texto (sin pausar) no toca el bono', new Date(B.W.Story.docs[0].bonusUntil).getTime() === new Date(bu).getTime());
+      const Bm = await mk2(BLOCK.replace("if (pausing) await Story.updateOne({ id, autoKey: { $exists: false }, bonusPct: { $gt: 0 }, bonusUntil: { $gt: new Date() } }, { $set: { bonusUntil: new Date() } });", '')); const sm = Bm.W.Story.docs[1].id;
+      await Bm.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: sm }, body: { isActive: false } }); await Bm.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: sm }, body: { isActive: true } });
+      t('MUTACIÓN H3 (pausar sin cerrar la ventana): al reanudar se vuelve a reclamar ⇒ el test lo ve', (await claim(Bm, cli(2), sm)).code === 200); }
+    // --- H7: limpieza de imágenes viejas
+    { const B = build(BLOCK); await publish(B, { text: 'vieja', mediaDataUrl: dataUrl('image/png', PNG) }); await publish(B, { text: 'nueva', mediaDataUrl: dataUrl('image/png', PNG) });
+      B.W.Story.docs[0].expiresAt = new Date(Date.now() - 31 * 86400000); await B.X._storiesRepeatTick();
+      t('H7: la imagen subida de una historia vencida hace más de 30 días se borra de la base; la reciente queda', B.W.StoryMedia.docs.length === 1 && B.W.StoryMedia.docs[0].storyId === B.W.Story.docs[1].id && B.W.Story.docs[0].mediaType === 'none' && B.W.Story.docs[0].mediaUrl === ''); }
   }
 
   // ================= 7) historias automáticas =================
@@ -312,7 +421,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('el bloque no llama a la plataforma ni escribe Transaction / saldo', !/\bplat\.|jugaygana\.|girox\.|Transaction\.|creditUserBalance|depositToUser|makeBonus|BankMovement\./.test(code));
     t('el bloque no escribe en disco ni baja URLs', !/\bfs\.|writeFile|multer|fetch\(|axios|https?\.get/.test(code));
     const main = srv.slice(0, srv.indexOf(A)) + srv.slice(srv.indexOf(Z));
-    t('fuera del bloque, server.js no menciona historias salvo la llave pública en /api/config/access', !/\b_stor(y|ies)[A-Z]|\bStory(Media|View)?\.|\bSTORY_|storyAuto\b|storyImage\b/.test(main) && /out\.features\.stories = await featureFlags\.isOn\('stories'\)/.test(main));
+    t('fuera del bloque, server.js solo conoce historias por la llave pública de /api/config/access y por el cinturón del bono (2 llamadas)', !/\b_stor(y|ies)[A-Z]|\bStory(Media|View)?\.|\bSTORY_|storyAuto\b|storyImage\b/.test(main.replace(/_storyBonusUsable\(pb\)/g, '')) && (main.match(/_storyBonusUsable\(pb\)/g) || []).length === 2 && /out\.features\.stories = await featureFlags\.isOn\('stories'\)/.test(main));
     t('los flujos de carga no conocen el bono de historia (lo aplica el camino de los lotes)', !/'historia'|[Ss]tory/.test(srv.slice(srv.indexOf("app.post('/api/admin/deposit'"), srv.indexOf("app.post('/api/admin/deposit'") + 30000).replace(/\/\/.*$/gm, '')) && (srv.match(/claimAutoPromoPercent\(/g) || []).length === 3);
     t('tope de lectura: un bono con código distinto de lote / ruleta se lee como máximo a 30%', /if \(!\['lote', 'ruleta'\]\.includes\(b\.sourceRuleCode\) && Number\(b\.percent\) > 30\) b\.percent = 30;/.test(srv));
     const ff = read('src/services/featureFlags.js');
@@ -328,8 +437,8 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('PWA: el link externo solo se pone si es https y con rel noopener', /function _safeHttps\(u\) \{ u = String\(u \|\| ''\); return \/\^https:/.test(js) && /link\.setAttribute\('href', https\); link\.setAttribute\('target', '_blank'\); link\.setAttribute\('rel', 'noopener noreferrer'\)/.test(js) && (jsCode.match(/setAttribute\('href'/g) || []).length === 2);
     t('PWA: la imagen solo de rutas propias o https', /function _safeImg\(u\)/.test(js) && /im\.src = img;/.test(js) && (jsCode.match(/\.src = /g) || []).length === 1);
     t('PWA: cada pedido pasa por la llave (features.stories === true)', /c\.features\.stories === true/.test(js) && /if \(!_enabled\(\) \|\| !_token\(\)\) \{ _showButton\(false\); return; \}/.test(js) && /if \(!_enabled\(\) \|\| _logged\) \{ ring\.style\.display = 'none'; return; \}/.test(js) && /var tok = _token\(\); if \(!tok \|\| !_enabled\(\)\) return Promise\.resolve\(null\);/.test(js) && (jsCode.match(/fetch\(/g) || []).length === 3);
-    t('PWA: botón, anillo y visor nacen ocultos; ids únicos', /id="navHistorias"[^>]*style="display:none;"/.test(html) && /id="lgStoriesRing"[^>]*style="display:none;"/.test(html) && ['navHistorias', 'lgStoriesRing', 'storyViewer', 'storyBars', 'storyMedia', 'storyTap', 'storyCaption', 'storyReact', 'storyLink', 'storyClose', 'storiesBadge', 'lgStoriesCount', 'storyWhen'].every((i) => (html.match(new RegExp('id="' + i + '"', 'g')) || []).length === 1));
-    t('PWA: versión v85 en index.html (todos los ?v) y en el SW', !/\?v=84/.test(html) && /stories\.js\?v=85/.test(html) && /stories\.css\?v=85/.test(html) && /CACHE_VERSION = 'v85'/.test(sw));
+    t('PWA: botón, anillo y visor nacen ocultos; ids únicos', /id="navHistorias"[^>]*style="display:none;"/.test(html) && /id="lgStoriesRing"[^>]*style="display:none;"/.test(html) && ['navHistorias', 'lgStoriesRing', 'storyViewer', 'storyBars', 'storyMedia', 'storyTap', 'storyCaption', 'storyReact', 'storyLink', 'storyClose', 'storiesBadge', 'lgStoriesCount', 'storyWhen', 'storyMsg'].every((i) => (html.match(new RegExp('id="' + i + '"', 'g')) || []).length === 1));
+    t('PWA: versión v86 en index.html (todos los ?v) y en el SW', !/\?v=8[45]"/.test(html) && /stories\.js\?v=86/.test(html) && /stories\.css\?v=86/.test(html) && /CACHE_VERSION = 'v86'/.test(sw));
     t('PWA: ui.js / auth.js avisan a historias (entrar, config pública, salir)', /VIP\.stories\.init\(\)/.test(ui) && /VIP\.stories\.onAccess\(\)/.test(au) && /VIP\.stories\.reset\(\)/.test(au));
     t('PWA: las secciones del botón existen en el server', /cargar: function/.test(js) && require('vm') && ['cargar', 'retirar', 'ruleta', 'reembolso', 'referidos', 'verificar', 'soporte', 'instalar', 'casino', 'sorteos'].every((k) => new RegExp('\\b' + k + ': function').test(js) && BLOCK.includes("'" + k + "'")));
     // panel
@@ -342,7 +451,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('panel: menú con la llave y solo admin general; secciones presentes', /data-section="stories" data-feature="stories" data-admin-only="1" style="display:none"/.test(ah) && /data-section="cronohist" data-feature="stories" data-admin-only="1" style="display:none"/.test(ah) && /id="storiesSection"/.test(ah) && /id="cronohistSection"/.test(ah));
     t('panel: entrar a la sección exige admin general + llave prendida', /if \(section === 'stories' \|\| section === 'cronohist'\) \{\n\s+if \(currentAdmin\?\.role !== 'admin'\)[^\n]+\n\s+if \(!_featureOnOrToast\('stories', 'Historias'\)\) return;/.test(adm));
     t('panel: el campo del bono no deja pasar de 30', /id="stBonusPct"[^>]*max="30"/.test(ah));
-    t('panel: versión del SW del panel v103', /CACHE_VERSION = 'v103'/.test(asw));
+    t('panel: versión del SW del panel v104', /CACHE_VERSION = 'v104'/.test(asw));
     const dups = (s) => { const m = s.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const c = {}; m.forEach((x) => { const n = x.split(' ').pop(); c[n] = (c[n] || 0) + 1; }); return Object.keys(c).filter((k) => c[k] > 1); };
     t('sin funciones duplicadas en server.js ni en admin.js', dups(srv).length === 0 && dups(adm).length === 0);
   }
@@ -359,14 +468,14 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
         Object.defineProperty(e, 'textContent', { get() { return this._txt; }, set(v) { this._txt = String(v); this.children = []; } });
         Object.defineProperty(e, 'innerHTML', { set() { throw new Error('innerHTML usado'); }, get() { return ''; } });
         return e; };
-      ['navHistorias', 'storiesBadge', 'lgStoriesRing', 'lgStoriesCount', 'storyViewer', 'storyBars', 'storyMedia', 'storyTap', 'storyCaption', 'storyReact', 'storyLink', 'storyClose', 'storyWhen', 'messageInput'].forEach((i) => { els[i] = mkEl(i); });
+      ['navHistorias', 'storiesBadge', 'lgStoriesRing', 'lgStoriesCount', 'storyViewer', 'storyBars', 'storyMedia', 'storyTap', 'storyCaption', 'storyReact', 'storyLink', 'storyClose', 'storyWhen', 'storyMsg', 'messageInput'].forEach((i) => { els[i] = mkEl(i); });
       els.navHistorias.style.display = 'none'; els.lgStoriesRing.style.display = 'none';
       const document = { getElementById: (i) => els[i] || null, createElement: (tag) => { const e = mkEl('new-' + tag); e.tag = tag; return e; }, createTextNode: (x) => ({ text: String(x) }), querySelector: () => null, addEventListener() {}, body: mkEl('body'), hidden: false };
       const VIP = { config: { API_URL: '' }, state: { currentToken: opts && opts.token === false ? null : 'tok' }, auth: { getAccessConfig: () => (cur === undefined ? null : { features: cur }) },
         ui: { showToast: (m, k) => toasts.push([k, m]), loadAndShowCBU: () => opened.push('cbu'), showModal: (m) => opened.push('modal:' + m), openReferralModal: () => opened.push('ref'), openPlatformModal: () => opened.push('casino'), showInstallInstructions: () => opened.push('inst') },
         withdraw: { openWithdrawModal: () => opened.push('retiro') }, roulette: { open: () => opened.push('ruleta') }, refunds: { showRefundModal: () => opened.push('reembolso') }, sorteos: { open: () => opened.push('sorteos') }, appTest: { doInstall: () => opened.push('instalar') }, promoBonus: { load: () => opened.push('promo') } };
       const fetchD = async (url, o) => { fetches.push([(o && o.method) || 'GET', url]);
-        if (/\/claim-bonus$/.test(url)) return { ok: true, status: 200, json: async () => ({ success: true, pct: 20, message: 'ok bono' }) };
+        if (/\/claim-bonus$/.test(url)) return (opts && opts.claimFails) ? { ok: false, status: 409, json: async () => ({ error: 'Ya tenés un bono de +50% activo', code: 'HAS_BONUS' }) } : { ok: true, status: 200, json: async () => ({ success: true, pct: 20, message: 'ok bono' }) };
         if (/\/api\/stories\/(active|public)$/.test(url)) return { ok: true, status: 200, json: async () => ({ items, claimed: [] }) };
         return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
       const win = { VIP }; const timers = [];
@@ -418,6 +527,12 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('PWA: reclamar manda UN pedido, avisa y cierra; al reabrir dice "reclamado"', w.fetches.filter((f) => /aaaaaaaa-4\/claim-bonus$/.test(f[1])).length === 1 && w.toasts.some((x) => x[0] === 'success' && x[1] === 'ok bono') && !w.els.storyViewer.classList.contains('open') && (w.VIP.stories.open(3), /Bono reclamado/.test(w.els.storyLink.textContent)));
     w.VIP.stories.close(); w.VIP.stories.reset(); await tick();
     t('PWA: al cerrar sesión se esconde el botón', w.els.navHistorias.style.display === 'none');
+    // #237b H6 / H7
+    w = mkWorld({ stories: true }, ITEMS, { late: true, claimFails: true }); w.VIP.stories.init(); w.arrive(); await tick();
+    t('H7: el visor nace con display:none en línea y stories.js lo abre / cierra por estilo (no depende del CSS)', /id="storyViewer" class="story-viewer" aria-hidden="true" style="display:none;"/.test(read('public/index.html')) && (w.VIP.stories.open(3), w.els.storyViewer.style.display === 'flex') && (w.VIP.stories.close(), w.els.storyViewer.style.display === 'none'));
+    w.VIP.stories.open(3); w.els.storyLink.onclick({ preventDefault() {} }); await tick(); await tick();
+    t('H6: el error del reclamo se muestra DENTRO del visor (como texto), no en el cartel tapado', w.els.storyViewer.classList.contains('open') && /Ya tenés un bono de \+50%/.test(w.els.storyMsg.textContent) && w.els.storyMsg.style.display === '' && /err/.test(w.els.storyMsg.className) && w.toasts.length === 0);
+    w.VIP.stories.close(); t('H6: al cerrar el visor el mensaje se limpia', w.els.storyMsg.style.display === 'none' && w.els.storyMsg.textContent === '');
     // llegada por notificación
     w = mkWorld({ stories: true }, ITEMS, { search: '?story=aaaaaaaa-3', late: true }); w.VIP.stories.init(); w.arrive(); await tick(); await tick(); w.timers.forEach((f) => { try { f(); } catch (_) {} }); await tick();
     t('PWA: llegar por la notificación (/?story=<id>) abre ESA historia', w.els.storyViewer.classList.contains('open') && w.els.storyMedia.children[0] && w.els.storyMedia.children[0].src === '/api/stories/aaaaaaaa-3/media?v=1');

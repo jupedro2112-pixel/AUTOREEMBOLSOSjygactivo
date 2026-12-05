@@ -31,7 +31,19 @@
     }
     function _token() { try { return (VIP.state && VIP.state.currentToken) || null; } catch (_) { return null; } }
     function _api() { return (VIP.config && VIP.config.API_URL) || ''; }
-    function _toast(msg, type) { try { VIP.ui.showToast(msg, type || 'info'); } catch (_) {} }
+    // Aviso al cliente. Con el visor ABIERTO el cartel común de la app queda tapado (el visor va por encima de todo): el mensaje
+    // se muestra DENTRO del visor, como texto. Con el visor cerrado, el cartel de siempre.
+    var _msgTimer = null;
+    function _toast(msg, type) {
+        var v = _el('storyViewer'), box = _el('storyMsg');
+        if (v && box && v.classList.contains('open')) {
+            box.textContent = String(msg || ''); box.className = 'st-msg' + (type === 'error' ? ' err' : (type === 'success' ? ' ok' : '')); box.style.display = '';
+            clearTimeout(_msgTimer); _msgTimer = setTimeout(function () { box.style.display = 'none'; box.textContent = ''; }, 5000);
+            return;
+        }
+        try { VIP.ui.showToast(msg, type || 'info'); } catch (_) {}
+    }
+    function _clearMsg() { var box = _el('storyMsg'); if (box) { box.style.display = 'none'; box.textContent = ''; } clearTimeout(_msgTimer); }
     // Una historia republicada (repetición semanal) vuelve a figurar como nueva: la marca de "vista" lleva la fecha de publicación.
     function _seenId(s) { return s.id + '@' + (new Date(s.publishedAt).getTime() || 0); }
     function _seen() { try { var v = JSON.parse(localStorage.getItem(SEEN_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (_) { return []; } }
@@ -107,7 +119,7 @@
         if (i < 0) { for (var k = 0; k < _items.length; k++) { if (seen.indexOf(_seenId(_items[k])) === -1) { i = k; break; } } }
         if (i < 0 || i >= _items.length) i = 0;
         _idx = i;
-        v.classList.add('open');
+        v.classList.add('open'); v.style.display = 'flex';
         v.setAttribute('aria-hidden', 'false');
         document.body.classList.add('story-open');
         _render();
@@ -119,8 +131,8 @@
     }
     function close() {
         var v = _el('storyViewer'); if (!v) return;
-        clearTimeout(_timer); _timer = null;
-        v.classList.remove('open');
+        clearTimeout(_timer); _timer = null; _paused = false;
+        v.classList.remove('open'); v.style.display = 'none'; _clearMsg();
         v.setAttribute('aria-hidden', 'true');
         document.body.classList.remove('story-open');
         var media = _el('storyMedia'); if (media) media.textContent = '';
@@ -150,7 +162,7 @@
     function _render() {
         var v = _el('storyViewer'), s = _items[_idx];
         if (!v || !s) { close(); return; }
-        clearTimeout(_timer); _paused = false;
+        clearTimeout(_timer); _paused = false; _clearMsg();
         var bars = _el('storyBars');
         if (bars) {
             bars.textContent = '';
@@ -219,13 +231,13 @@
             var r = await _post('/api/stories/' + encodeURIComponent(id) + '/claim-bonus');
             if (!r) { _toast('Ingresá a tu cuenta para reclamar el bono.', 'info'); return; }
             var j = await r.json().catch(function () { return {}; });
-            if (!r.ok) { _toast('❌ ' + (j.error || 'No se pudo reclamar'), 'error'); if (j.code === 'USED' || j.code === 'GONE') { _claimed[id] = true; } return; }
+            if (!r.ok) { pause(); _toast('❌ ' + (j.error || 'No se pudo reclamar'), 'error'); if (j.code === 'USED' || j.code === 'GONE') { _claimed[id] = true; } setTimeout(resume, 4000); return; }
             _claimed[id] = true;
             _click(id);
             close();
             _toast(j.already ? ('🎁 Ya lo tenés: +' + (Number(j.pct) || pct) + '% en tu próxima carga.') : (j.message || ('🎁 ¡Listo! +' + (Number(j.pct) || pct) + '% en tu próxima carga. Se aplica solo cuando cargues.')), 'success');
             try { if (VIP.promoBonus && VIP.promoBonus.load) VIP.promoBonus.load(); } catch (_) {}
-        } catch (_) { _toast('Error de conexión', 'error'); }
+        } catch (_) { _toast('Error de conexión. Probá de nuevo.', 'error'); }
         finally { _claiming = false; }
     }
 
@@ -270,6 +282,7 @@
     }
     function resume() {
         if (!_paused) return;
+        var vw = _el('storyViewer'); if (!vw || !vw.classList.contains('open')) { _paused = false; return; }
         _paused = false; _startedAt = Date.now();
         var cur = document.querySelector('#storyBars i.cur b');
         if (cur) { void cur.offsetWidth; cur.style.transition = 'width ' + _remaining + 'ms linear'; cur.style.width = '100%'; }

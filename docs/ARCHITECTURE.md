@@ -1499,7 +1499,7 @@ La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
 - `StoryView` (`storyviews`): `key` única `<storyId>:<userId>`, `clicked`, `reaction`, TTL 45 días en `createdAt`.
 - Config: `storiesConfig` (horas / segundos por defecto), `storyAuto` (`enabled`, llave propia de las automáticas), `storyAutoDiag`.
 
-### 15.2 Rutas (todas con `_storiesGate` → 404 `FEATURE_OFF`)
+### 15.2 Rutas (todas con `_storiesGate` → 404 `FEATURE_OFF`; las del panel piden antes sesión y rol: sin sesión 401)
 - App: `GET /api/stories/public` (sin sesión, lista corta), `GET /api/stories/active` (+ `claimed`), `POST /api/stories/:id/view|click|react`
   (solo `role:'user'`, límite 90/min por cliente), `POST /api/stories/:id/claim-bonus`, `GET /api/stories/:id/media`, `GET /api/stories/:id/auto.svg`.
 - Panel (`_storiesAdminMw` = sesión → rol de panel → llave → solo admin general): `GET|POST /api/admin/stories`, `POST …/config`,
@@ -1514,19 +1514,33 @@ anti-multicuenta y tope global de lotes. Consecuencias que hay que conocer:
 - En las notas de la carga y en la Transaction figura como "bono de lote automático … Historia "<título>"" (fuente `notif_batch_auto`).
 - La carga manual acredita el bono de lote SIN `reference` (ya era así en `main`); la del banco con `vip-hglote-<chargeKey>`.
 - Un bono AMBIGUO queda `used` con alerta `_alertMoneyAmbiguous` y no se reintenta solo; uno RECHAZADO vuelve a `active`.
-- Reclamo rechazado si el cliente tiene un regalo de fichas pendiente (`HAS_GIFT`), un bono "todas las cargas" o un % ≥ (`HAS_BONUS`);
-  un % menor de una sola carga se reemplaza DESPUÉS de guardar el nuevo.
-- `_storyBonusCancel(storyId|null)` da de baja los `active` con `usesCount` 0: al pausar, al borrar y al apagar la llave
+- Reclamo rechazado (`_storyBonusBlocker`) si el cliente tiene un regalo de fichas pendiente (`HAS_GIFT`) o, con `HAS_BONUS`: un
+  cartel que aplica el cajero (`autoApply:false`), un bono "todas las cargas", uno con tope propio (`capARS` / `capExcessPct`) o un
+  % ≥. Solo se reemplaza un % automático, de una carga, sin tope propio y menor.
+- **Reconciliación (#237b):** después de crear, `_storyBonusReconcile(uname, id)` relee los activos y deja UNO: entre bonos de
+  historia gana el mayor % (empate: menor id); el perdedor borra el suyo y contesta 409. Segunda pasada a los 4 s (en memoria) por
+  un lote / ruleta % creado en el medio (`_activateBatchPromoBonus` / `_activateRoulettePromoBonus` no reconcilian).
+- **La llave para la plata se lee SIN memoria** (`featureFlags.isOnFresh`): en el reclamo y en el cinturón `_storyBonusUsable(pb)`,
+  que llaman `claimAutoPromoPercent` y `_peekLoteBonusAmount` solo si el bono es de historia: llave apagada o historia pausada /
+  borrada / con `bonusUntil` vencido ⇒ se da de baja y la carga entra sin él (cubre otra instancia, un bono revivido por un
+  rechazo de la plataforma y un barrido que no llegó a correr).
+- Pausar una historia con bono pone `bonusUntil = ahora`: reanudar o extender NO reabre el bono.
+- `_storyBonusSweep(storyId|null)` = `_storyBonusCancel` ahora + a los ~35 s y ~70 s (timers en memoria). `_storiesFlagWatch`
+  (cada 20 s en cada instancia) barre cuando ve pasar la llave de prendida a apagada.
+- `_storyBonusCancel(storyId|null)` da de baja los `active` con `usesCount` 0, código `historia` e id `st-…`: al pausar, al borrar y al apagar la llave
   (`onFeaturesChanged`). Extender una historia NO extiende su bono.
 - Las métricas del bono en el panel se LEEN de los PromoBonus (`usesCount`, `usesTotalBonus`, `cargaMonto`).
 
 ### 15.4 Archivos e imágenes
 Nada en disco. Subida: data URL → `_storyDecodeImage` (tipo por primeros bytes, ≤ 4 MB) → `StoryMedia`; se sirve con
-`Content-Security-Policy: default-src 'none'; sandbox` y memoria de las últimas 6 por instancia. URL: `_storyMediaUrlOk` (solo
-`https://…` o `/img|/icons/…` con extensión de imagen); el server nunca la pide. Automáticas / "bono en 1 toque":
+`Content-Security-Policy: default-src 'none'; sandbox` y memoria de las últimas 6 por instancia. URL: `_storyMediaUrlOk` (cualquier
+`https://…`, sin exigir extensión — la pide el teléfono con `<img>` y ese sitio ve la IP del cliente — o `/img|/icons/…` con
+extensión de imagen); el server nunca la pide. La imagen subida de una historia manual vencida hace más de 30 días se borra sola. Automáticas / "bono en 1 toque":
 `storyImage.renderSvg(autoImg)` a pedido (`auto.svg`, CSP cerrada). Sin video (la CSP de la app tampoco deja `media-src` externo).
 
-### 15.5 Motores (los dos salen sin consultar nada con la llave apagada)
+### 15.5 Motores (con la llave apagada solo leen la llave; son 3 `setInterval`, contando el vigía `_storiesFlagWatch`)
+La llave tiene 30 s de memoria por instancia: apagarla corta al instante en la instancia que la apaga y en hasta 30 s en las demás
+para MOSTRAR historias; la plata (reclamo y aplicación del bono) la lee sin memoria.
 - `_storyAutoTick` (cada 5 min, arranca a los 2 min): exige además `Config['storyAuto'].enabled`. Publica las del día según
   `storyAutopilot.planDay(día ART)` (5 horarios 00:05–00:09; "soporte" fijo + 4 que rotan sin repetir el día anterior), apaga las
   de días anteriores y borra las vencidas hace más de 30 días. `autoKey` único ⇒ una sola por horario con varias instancias.
@@ -1543,5 +1557,7 @@ Nada en disco. Subida: data URL → `_storyDecodeImage` (tipo por primeros bytes
 - No agregar un hook del bono de historia en las cargas ni un `User.storyBonus`: se sumaría con el PromoBonus.
 - Subir el tope de 30% exige cambiar `STORY_BONUS_MAX_PCT`, el `max` del modelo, el `max` del campo del panel y sumar `'historia'`
   a la excepción de `_getActivePromoBonus` — y es decisión del owner.
+- No reemplazar `featureFlags.isOnFresh` por `isOn` en el reclamo ni en `_storyBonusUsable`, ni sacar la reconciliación de
+  después del `create`: son los dos arreglos de plata de #237b.
 - `StoryView.createdAt` no lleva `index:true` (anularía el TTL). No guardar bytes de imagen dentro de `Story`.
 - Test: `node scripts/test-stories.js`.

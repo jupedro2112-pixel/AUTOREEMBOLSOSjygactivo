@@ -65,6 +65,16 @@ async function isOn(name) {
   return all[name] === true;
 }
 
+// #237b: lectura SIN memoria de UNA llave, para decisiones de plata (reclamar / aplicar un bono) que no pueden esperar los 30 s
+// de la memoria cuando otra instancia la apagó. Lectura ESTRICTA: si la base no contesta, TIRA (el llamador no sigue). De paso
+// deja la memoria al día.
+async function isOnFresh(name) {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULTS, name)) return false;
+  const v = _normalize(await Config.get(KEY, null));
+  _cache = { at: Date.now(), v };
+  return v[name] === true;
+}
+
 // `patch` = { flag: boolean, ... }; devuelve { before, after, changed:[flag...] }.
 // Lee la base FRESCA antes de escribir (no el cache): dos instancias no se pisan con un valor viejo. Si esa lectura falla, TIRA.
 async function set(patch, updatedBy) {
@@ -84,4 +94,4 @@ async function set(patch, updatedBy) {
 
 function invalidate() { _cache = { at: 0, v: null }; }
 
-module.exports = { KEY, DEFAULTS, LABELS, getAll, isOn, set, invalidate };
+module.exports = { KEY, DEFAULTS, LABELS, getAll, isOn, isOnFresh, set, invalidate };

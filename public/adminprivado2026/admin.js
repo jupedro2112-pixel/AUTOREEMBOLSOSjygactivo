@@ -17549,12 +17549,12 @@ async function _stPatch(id, body) {
     return j;
 }
 async function extendAppStory(id) {
-    const v = prompt('¿Cuántas horas más, contando desde AHORA? (1 a 720)\nNo extiende el bono de la historia.', '24'); if (v == null) return;
+    const v = prompt('¿Cuántas horas más, contando desde AHORA? (1 a 720)\nNo extiende ni reabre el bono de la historia.', '24'); if (v == null) return;
     const h = Number(v); if (!Number.isInteger(h) || h < 1 || h > 720) { showToast('Horas: un número entre 1 y 720', 'error'); return; }
     if (await _stPatch(id, { hours: h })) { showToast('Historia extendida', 'success'); loadAppStories(); }
 }
 async function toggleAppStory(id, isOn, hasBonus) {
-    if (isOn && hasBonus && !confirm('Pausar esta historia da de BAJA los bonos que los clientes reclamaron y todavía no usaron. No se pueden recuperar.\n\n¿Pausar?')) return;
+    if (isOn && hasBonus && !confirm('Pausar esta historia CIERRA su bono para siempre:\n· los bonos que los clientes reclamaron y todavía no usaron se dan de BAJA (no se recuperan);\n· nadie más lo va a poder reclamar, aunque después la reanudes o la extiendas.\nPara volver a dar un bono, publicá una historia nueva.\n\n¿Pausar?')) return;
     const j = await _stPatch(id, { isActive: !isOn });
     if (j) { showToast(isOn ? ('Historia pausada' + (j.bonusCancelled ? ' · ' + j.bonusCancelled + ' bonos sin usar dados de baja' : '')) : 'Historia reanudada', 'success'); loadAppStories(); }
 }

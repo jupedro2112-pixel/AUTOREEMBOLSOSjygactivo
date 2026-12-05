@@ -19,7 +19,7 @@ const storySchema = new mongoose.Schema({
   text: { type: String, default: '', trim: true, maxlength: 300 },
   // 'image' | 'none' (solo texto sobre color). Sin video (ver docs/ARCHITECTURE.md §15).
   mediaType: { type: String, enum: ['image', 'none'], default: 'none' },
-  // Ruta propia (/images/… · /icons/… · /api/stories/<id>/media|auto.svg) o https. Nunca un archivo del disco local.
+  // Ruta propia (/img/… · /icons/… · /api/stories/<id>/media|auto.svg) o https. Nunca un archivo del disco local.
   mediaUrl: { type: String, default: '', maxlength: 500 },
   bgColor: { type: String, default: '#06070d', maxlength: 9 },
   linkUrl: { type: String, default: '', maxlength: 500 },

@@ -176,7 +176,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - **Historias (#237; APAGADO de fábrica, llave `stories`):** el bono de una historia es un `PromoBonus` (`sourceRuleCode:'historia'`,
   id fijo `st-<historia>-<usuario>`, máx. 30%) que aplica el camino de los lotes: **no agregar un hook propio en las cargas ni un
   `User.storyBonus`** (se sumarían). El bloque de `server.js` (entre `// ===== #237 HISTORIAS` y `// ===== fin #237 HISTORIAS =====`,
-  no renombrar) no acredita plata. Imágenes: a la base (`StoryMedia`), nunca a disco, nunca SVG subido ni video; el server no baja
+  no renombrar) no acredita plata. El reclamo y el cinturón `_storyBonusUsable` (lo llaman `claimAutoPromoPercent` y
+  `_peekLoteBonusAmount`) leen la llave SIN memoria (`featureFlags.isOnFresh`) y el reclamo reconcilia después de crear
+  (`_storyBonusReconcile`): no quitar ninguna de las dos cosas (#237b). Imágenes: a la base (`StoryMedia`), nunca a disco, nunca SVG subido ni video; el server no baja
   URLs. Toda ruta nueva de historias pasa por `_storiesGate`; las automáticas tienen llave propia (`Config['storyAuto']`). Subir el
   tope de 30% es decisión del owner. Detalle en `docs/ARCHITECTURE.md` §15. Test: `node scripts/test-stories.js`.
 - **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin

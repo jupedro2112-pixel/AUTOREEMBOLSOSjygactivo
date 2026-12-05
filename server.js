@@ -2921,6 +2921,7 @@ async function _peekLoteBonusAmount(user, amount) {
     const now = new Date();
     const pb = await PromoBonus.findOne({ username: uname, status: 'active', expiresAt: { $gt: now }, autoApply: true, percent: { $gt: 0 } }).sort({ activatedAt: -1 }).lean();
     if (!pb || !_inDailyWindow(pb.applyFromMin, pb.applyToMin, now)) return 0;
+    if (pb.sourceRuleCode === 'historia' && !(await _storyBonusUsable(pb))) return 0; // #237b: mismo cinturón que claimAutoPromoPercent
     return _loteBonusAmount(Number(amount), Number(pb.percent), _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || 0;
   } catch (_) { return 0; }
 }
@@ -24623,6 +24624,8 @@ async function claimAutoPromoPercent(user, usedBy) {
       } catch (_) {}
       return { pct: 0, claimed: false };
     }
+    // #237b: un bono de HISTORIA solo se aplica con la llave prendida y su historia viva (si no, se da de baja y la carga entra sin él).
+    if (pb.sourceRuleCode === 'historia' && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };
     if (!_inDailyWindow(pb.applyFromMin, pb.applyToMin, now)) {
       const reason = `fuera de la franja horaria ${_fmtMinOfDay(pb.applyFromMin)}-${_fmtMinOfDay(pb.applyToMin)} (hora AR); el bono sigue vigente`;
       logger.info(`[promo-auto] ${uname}: bono de lote +${pb.percent}% NO se aplica — ${reason}`);
@@ -27826,14 +27829,22 @@ app.post('/api/admin/datos-ia/calibration', async (req, res) => {
 // Historias estilo Instagram en la app del cliente: las publica el admin general (📽️ Historias) o el motor de historias de
 // SERVICIO (📖 Cronograma historias: 5 por día que explican la app). El cliente las ve en el botón "Historias" y en el anillo
 // de la pantalla de ingreso.
-// INTERRUPTOR: `featureFlags.stories` (COMANDOS → 🧩 Funciones nuevas), APAGADO de fábrica ⇒ TODAS las rutas responden
-// 404 FEATURE_OFF antes de mirar la sesión o la base, los dos motores salen sin consultar nada y la PWA no pide nada
-// (`/api/config/access` → `features.stories:false`). Las historias automáticas tienen además su PROPIA llave
-// (`Config['storyAuto'].enabled`, apagada): prender Historias no publica nada solo.
+// INTERRUPTOR: `featureFlags.stories` (COMANDOS → 🧩 Funciones nuevas), APAGADO de fábrica ⇒ las rutas de la APP responden
+// 404 FEATURE_OFF antes de mirar la sesión o la base; las del PANEL piden primero sesión y rol (sin sesión 401) y después
+// 404 FEATURE_OFF; los motores salen sin consultar historias y la PWA no pide nada (`/api/config/access` →
+// `features.stories:false`). Lo que SÍ existe con la llave apagada: las 3 colecciones vacías con sus índices (las crea el
+// arranque), 3 `setInterval` que solo leen la llave (motor de automáticas, repetición semanal, vigía de la llave), los 2
+// archivos estáticos de la PWA y el campo `features.stories` de `/api/config/access`.
+// La llave tiene 30 s de memoria por instancia: al apagarla, la instancia que la apaga corta al instante y las demás en hasta
+// 30 s para MOSTRAR historias. Para la PLATA no hay espera: el reclamo y la aplicación del bono la leen sin memoria (#237b).
+// Las historias automáticas tienen además su PROPIA llave (`Config['storyAuto'].enabled`, apagada): prender Historias no
+// publica nada solo.
 // Permisos: publicar / configurar / ver métricas = SOLO admin general (lista de permitidos: `_storiesAdminOnly`).
 // ARCHIVOS: nada en el disco local (hay varias instancias y el disco es efímero). La imagen subida va a la base
-// (`StoryMedia`, solo png / jpeg / webp / gif validados por sus primeros bytes, ≤ 4 MB; nunca SVG ni HTML) o es una URL
-// `https:` / una ruta propia que carga el teléfono del cliente (el server NUNCA baja una URL: no hay SSRF). Sin video.
+// (`StoryMedia`, solo png / jpeg / webp / gif validados por sus primeros bytes, ≤ 4 MB; nunca SVG ni HTML) o es una dirección
+// `https://…` CUALQUIERA (no se exige extensión ni se mira qué devuelve: la pide el teléfono del cliente con <img>, que no
+// ejecuta nada; el sitio de esa dirección ve la IP de quien abre la historia) o una ruta `/img/…` · `/icons/…` del propio sitio
+// con extensión de imagen. El server NUNCA baja una URL: no hay SSRF. Sin video.
 // MÉTRICAS: `StoryView` (una fila por historia + cliente, índice único, TTL 45 días): una vista, un toque y una reacción
 // por cliente aunque el pedido se repita o caiga en dos instancias; la fila la arma el server con el usuario del token.
 // PLATA — una historia puede llevar un BONO ("+X% en tu próxima carga", X ≤ 30). Este bloque NO acredita nada ni toca
@@ -27892,7 +27903,8 @@ function _storyLinkOk(u) {
   if (m) return STORY_APP_LINKS.includes(m[1]);
   return /^https:\/\/[^\s"'<>\\`]{4,490}$/i.test(u);
 }
-// Imagen por URL: una ruta de imágenes del propio sitio o `https://…`. La carga el teléfono del cliente con <img>; el server no la pide.
+// Imagen por URL: una ruta `/img/…` o `/icons/…` del propio sitio (png / jpg / webp / gif) o CUALQUIER `https://…` (sin exigir
+// extensión). La carga el teléfono del cliente con <img>; el server no la pide.
 function _storyMediaUrlOk(u) {
   if (/^\/(img|icons)\/[A-Za-z0-9_\-./]{1,200}\.(png|jpe?g|webp|gif)$/i.test(u)) return !/\.\.|\/\//.test(u);
   return /^https:\/\/[^\s"'<>\\`()]{4,490}$/i.test(u);
@@ -28080,21 +28092,103 @@ app.get('/api/stories/:id/media', _storiesGate, async (req, res) => {
 // Id FIJO del PromoBonus de (historia, cliente): el índice único de `PromoBonus.id` garantiza UNA vez por cliente por historia,
 // aunque toque dos veces, desde dos teléfonos o caiga en dos instancias; y después de usarlo no se puede volver a reclamar.
 function _storyBonusId(storyId, userId) { return 'st-' + storyId + '-' + userId; }
+const _storyBonusIsStory = (o) => !!o && o.sourceRuleCode === 'historia' && /^st-/.test(String(o.id || ''));
 // Da de baja los bonos de historia reclamados y SIN USAR (de una historia o de todas). No toca uno ya reservado por una carga
-// en curso (ese pasó a 'used' al reservarse). Devuelve cuántos.
+// en curso (ese pasó a 'used' al reservarse). El filtro pide las DOS marcas de un bono de historia (código + id `st-…`): no puede
+// barrer un lote, una ruleta ni nada que no haya creado este bloque. Devuelve cuántos.
 async function _storyBonusCancel(storyId) {
-  const q = { sourceRuleCode: 'historia', status: 'active', usesCount: { $in: [0, null] } };
+  const q = { sourceRuleCode: 'historia', id: { $regex: '^st-' }, status: 'active', usesCount: { $in: [0, null] } };
   if (storyId) q.sourceRuleId = storyId;
   const r = await PromoBonus.updateMany(q, { $set: { status: 'expired' } });
   return (r && r.modifiedCount) || 0;
 }
+// Barrido REPETIDO (#237b): ahora, a los ~35 s y a los ~70 s. El segundo y el tercero cubren (a) un reclamo que otra instancia
+// dejó pasar con la llave todavía en su memoria y (b) un bono que una carga rechazada por la plataforma devolvió a 'active'
+// después del primer barrido. Si la instancia muere antes, queda el cinturón de `_storyBonusUsable` (la carga no lo aplica).
+const STORY_SWEEP_DELAYS_MS = [35 * 1000, 70 * 1000];
+async function _storyBonusSweep(storyId, why) {
+  let n = 0;
+  try { n = await _storyBonusCancel(storyId || null); } catch (e) { logger.warn(`[stories] barrido de bonos (${why}): ${e.message}`); }
+  for (const ms of STORY_SWEEP_DELAYS_MS) {
+    const t = setTimeout(() => {
+      _storyBonusCancel(storyId || null).then((k) => { if (k) logger.info(`[stories] barrido diferido (${why}): ${k} bonos de historia sin usar dados de baja`); }).catch(() => {});
+    }, ms);
+    if (t && typeof t.unref === 'function') t.unref();
+  }
+  return n;
+}
+// CINTURÓN (#237b) — lo consultan `claimAutoPromoPercent` y `_peekLoteBonusAmount` SOLO cuando el bono que encontraron es de
+// historia: ¿se puede aplicar todavía? Exige la llave prendida (leída SIN memoria) y la historia viva, activa y con su bono
+// dentro de la ventana. Si no, lo da de baja ahí mismo y la carga entra sin ese bono. Ante cualquier error: NO se aplica.
+async function _storyBonusUsable(pb) {
+  try {
+    if (!pb || pb.sourceRuleCode !== 'historia') return true;
+    let ok = await featureFlags.isOnFresh('stories');
+    if (ok) {
+      const s = pb.sourceRuleId ? await Story.findOne({ id: pb.sourceRuleId }).select('id isActive bonusPct bonusUntil').lean() : null;
+      ok = !!(s && s.isActive === true && Number(s.bonusPct) > 0 && s.bonusUntil && new Date(s.bonusUntil).getTime() > Date.now());
+    }
+    if (!ok) {
+      await PromoBonus.updateOne({ id: pb.id, sourceRuleCode: 'historia', status: 'active', usesCount: { $in: [0, null] } }, { $set: { status: 'expired' } }).catch(() => {});
+      logger.info(`[stories] bono de historia ${pb.id} NO se aplica (llave apagada o historia pausada / borrada / vencida): dado de baja`);
+    }
+    return ok;
+  } catch (e) { logger.warn(`[stories] no se pudo validar el bono de historia ${pb && pb.id}: ${e.message}`); return false; }
+}
+// ¿Este OTRO bono activo del cliente impide reclamar uno de historia de `pct`%? (#237b: ante la duda, NO se reemplaza)
+// Devuelve '' (se puede reemplazar: es claramente peor), 'gift' o 'bonus'.
+// Solo es reemplazable un % automático, de UNA sola carga, sin tope propio y MENOR que el de la historia.
+function _storyBonusBlocker(o, pct) {
+  if (Number(o.montoFijoARS) > 0) return 'gift';
+  if (o.autoApply !== true) return 'bonus';                 // cartel que aplica el cajero
+  if (o.applyScope === 'all') return 'bonus';                // vale para todas sus cargas
+  if (o.capARS != null || o.capExcessPct != null) return 'bonus'; // tope propio: puede rendir más que el % de la historia
+  if (!(Number(o.percent) > 0) || Number(o.percent) >= pct) return 'bonus';
+  return '';
+}
+// RECONCILIACIÓN (#237b) después de crear el bono: dos reclamos a la vez (dos historias, dos teléfonos, dos instancias) leen
+// "no tiene nada" y crean uno cada uno. Cada pedido, con SU bono ya guardado, relee los activos del cliente y aplica la misma
+// regla determinística: entre bonos de historia gana el de mayor % (empate: el de menor id); contra cualquier otro bono rige
+// `_storyBonusBlocker`. El que pierde borra el suyo (podrá reclamarlo más adelante) y el que gana da de baja a los demás, siempre
+// con filtro `status:'active'` y sin usos. Como cada pedido reconcilia DESPUÉS de crear, el último en crear ve a los dos.
+// `late` = segunda pasada (4 s después): solo actúa si el bono propio sigue activo. Devuelve { alive, bestPct, removed }.
+async function _storyBonusReconcile(uname, mineId, late) {
+  const now = new Date();
+  const act = await PromoBonus.find({ username: uname, status: 'active', expiresAt: { $gt: now } }).select('id percent montoFijoARS applyScope autoApply capARS capExcessPct sourceRuleCode').lean();
+  const mine = act.find((o) => o.id === mineId);
+  const bestOf = (list) => list.reduce((m, o) => Math.max(m, Number(o.percent) || 0), 0);
+  if (!mine && late) return { alive: false, bestPct: bestOf(act), removed: false }; // pasada diferida: si ya no está activo (usado, o dado de baja por un barrido), no se toca
+  if (!mine) {
+    // Ya no está activo: otro reclamo simultáneo ganó y lo dio de baja (se retira el resto para que pueda reclamarlo más
+    // adelante), o una carga lo reservó en este instante (queda como usado).
+    const d0 = await PromoBonus.deleteOne({ id: mineId, sourceRuleCode: 'historia', status: 'expired', usesCount: { $in: [0, null] } });
+    const still = d0 && d0.deletedCount ? null : await PromoBonus.findOne({ id: mineId }).select('status').lean();
+    return { alive: false, bestPct: bestOf(act), removed: !!(d0 && d0.deletedCount), usedMeanwhile: !!(still && still.status === 'used'), gift: act.some((o) => Number(o.montoFijoARS) > 0) };
+  }
+  const rest = act.filter((o) => o.id !== mineId);
+  const pct = Number(mine.percent) || 0;
+  const blocked = rest.some((o) => !_storyBonusIsStory(o) && _storyBonusBlocker(o, pct));
+  const beaten = rest.some((o) => _storyBonusIsStory(o) && (Number(o.percent) > pct || (Number(o.percent) === pct && String(o.id) < String(mineId))));
+  if (blocked || beaten) {
+    // Se retira el propio, recién creado y sin usos (también si el ganador ya lo había dado de baja en su pasada).
+    const d = await PromoBonus.deleteOne({ id: mineId, sourceRuleCode: 'historia', status: { $in: late ? ['active'] : ['active', 'expired'] }, usesCount: { $in: [0, null] } });
+    if (d && d.deletedCount) return { alive: false, bestPct: bestOf(rest), removed: true, gift: rest.some((o) => Number(o.montoFijoARS) > 0) };
+    // No se pudo borrar: una carga lo acaba de reservar. Queda como usado; el resto del cliente no se toca.
+    return { alive: false, bestPct: pct, removed: false, usedMeanwhile: true };
+  }
+  if (rest.length) await PromoBonus.updateMany({ id: { $in: rest.map((o) => o.id) }, status: 'active', usesCount: { $in: [0, null] } }, { $set: { status: 'expired' } });
+  return { alive: true, bestPct: pct, removed: false };
+}
 // El cliente toca "Reclamar" ⇒ queda un bono de carga automático para su PRÓXIMA carga (vence con el bono de la historia).
 // NO acredita nada: lo aplica la carga (manual sin bonus del cajero, o por banco) como cualquier % de lote.
-// No pisa lo que el cliente ya tiene: con un regalo en fichas pendiente, un bono para todas sus cargas, o un % igual o mayor,
-// el reclamo se rechaza y nada cambia. Solo reemplaza un % MENOR de una sola carga (un cartel a la vez, como los lotes).
+// No pisa lo que el cliente ya tiene (`_storyBonusBlocker`): con un regalo en fichas pendiente, un cartel que aplica el cajero,
+// un bono para todas sus cargas, uno con tope propio o un % igual o mayor, el reclamo se rechaza y nada cambia. Solo reemplaza
+// un % automático MENOR de una sola carga y sin tope propio (un cartel a la vez, como los lotes).
+// La llave se lee SIN memoria (#237b): apagada en otra instancia, este reclamo ya no pasa.
 app.post('/api/stories/:id/claim-bonus', _storiesGate, authMiddleware, _storyClaimLimiter, async (req, res) => {
   try {
     if (!req.user || req.user.role !== 'user') return res.status(403).json({ error: 'Solo clientes' });
+    if (!(await featureFlags.isOnFresh('stories'))) return res.status(404).json({ error: 'Historias está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
     const id = String(req.params.id || '');
     if (!STORY_ID_RE.test(id)) return res.status(400).json({ error: 'Historia inválida' });
     const s = await Story.findOne({ id }).lean();
@@ -28112,15 +28206,14 @@ app.post('/api/stories/:id/claim-bonus', _storiesGate, authMiddleware, _storyCla
       if (pb.status === 'used') return res.status(409).json({ error: 'Ya usaste este bono en una carga.', code: 'USED' });
       return res.status(409).json({ error: 'Este bono ya no está disponible.', code: 'GONE' });
     };
+    const hasGift = () => res.status(409).json({ error: 'Tenés un regalo pendiente de reclamar. Reclamalo primero y después volvé a esta historia.', code: 'HAS_GIFT' });
+    const hasBonus = (best) => res.status(409).json({ error: (best > 0 ? `Ya tenés un bono de +${best}% activo para tus cargas.` : 'Ya tenés un bono activo para tus cargas.') + ' No se suma con el de esta historia.', code: 'HAS_BONUS' });
     const mine = await PromoBonus.findOne({ id: pbId }).lean();
     if (mine) return answerExisting(mine);
-    const others = await PromoBonus.find({ username: uname, status: 'active', expiresAt: { $gt: now } }).select('id percent montoFijoARS applyScope').lean();
-    if (others.some((o) => Number(o.montoFijoARS) > 0)) return res.status(409).json({ error: 'Tenés un regalo pendiente de reclamar. Reclamalo primero y después volvé a esta historia.', code: 'HAS_GIFT' });
-    const keep = others.filter((o) => Number(o.percent) >= pct || o.applyScope === 'all');
-    if (keep.length) {
-      const best = keep.reduce((m, o) => Math.max(m, Number(o.percent) || 0), 0);
-      return res.status(409).json({ error: `Ya tenés un bono de +${best}% activo para tus cargas. No se suma con el de esta historia.`, code: 'HAS_BONUS' });
-    }
+    const others = await PromoBonus.find({ username: uname, status: 'active', expiresAt: { $gt: now } }).select('id percent montoFijoARS applyScope autoApply capARS capExcessPct').lean();
+    const why = others.map((o) => _storyBonusBlocker(o, pct));
+    if (why.includes('gift')) return hasGift();
+    if (why.includes('bonus')) return hasBonus(others.reduce((m, o) => Math.max(m, Number(o.percent) || 0), 0));
     try {
       await PromoBonus.create({
         id: pbId, userId: user.id, username: uname, percent: pct, montoFijoARS: 0,
@@ -28132,8 +28225,22 @@ app.post('/api/stories/:id/claim-bonus', _storiesGate, authMiddleware, _storyCla
       if (e && e.code === 11000) { const again = await PromoBonus.findOne({ id: pbId }).lean(); if (again) return answerExisting(again); }
       throw e;
     }
-    // Recién con el bono nuevo guardado se da de baja el % menor que tenía (solo los que se leyeron arriba, y solo si siguen activos).
-    if (others.length) await PromoBonus.updateMany({ id: { $in: others.map((o) => o.id) }, status: 'active' }, { $set: { status: 'expired' } }).catch(() => {});
+    // Con el bono nuevo ya guardado: reconciliar (da de baja el % menor que tenía, o retira ESTE si otro reclamo simultáneo ganó).
+    let rec;
+    try { rec = await _storyBonusReconcile(uname, pbId); }
+    catch (e) {
+      // No se pudo reconciliar: se retira el bono recién creado (nunca dejar dos activos por un error) y se avisa.
+      await PromoBonus.deleteOne({ id: pbId, sourceRuleCode: 'historia', status: 'active', usesCount: { $in: [0, null] } }).catch(() => {});
+      throw e;
+    }
+    if (!rec.alive) {
+      if (rec.usedMeanwhile) return res.status(409).json({ error: 'Ya usaste este bono en una carga.', code: 'USED' });
+      if (rec.gift) return hasGift();
+      return hasBonus(rec.bestPct);
+    }
+    // Segunda pasada a los 4 s: cubre un lote / ruleta % que se haya creado justo en el medio (esos caminos no reconcilian).
+    const t2 = setTimeout(() => { _storyBonusReconcile(uname, pbId, true).catch(() => {}); }, 4000);
+    if (t2 && typeof t2.unref === 'function') t2.unref();
     await Story.updateOne({ id: s.id }, { $inc: { bonusClaims: 1 } }).catch(() => {});
     const vence = new Date(s.bonusUntil).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
     let message = null;
@@ -28264,12 +28371,17 @@ app.patch('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
       set.hours = h; set.expiresAt = new Date(Date.now() + h * 36e5); set.isActive = true; // "Extender": desde AHORA (no extiende el bono)
     }
     if (!Object.keys(set).length) return res.status(400).json({ error: 'Nada para cambiar.' });
+    // #237b: PAUSAR una historia con bono es un freno DEFINITIVO del bono: se cierra su ventana (`bonusUntil` = ahora), así
+    // reanudarla o extenderla después NO lo reabre. La condición va en el filtro (solo si el bono seguía abierto).
+    const pausing = b.isActive === false && set.isActive === false;
+    if (pausing) await Story.updateOne({ id, autoKey: { $exists: false }, bonusPct: { $gt: 0 }, bonusUntil: { $gt: new Date() } }, { $set: { bonusUntil: new Date() } });
     const doc = await Story.findOneAndUpdate({ id, autoKey: { $exists: false } }, { $set: set }, { new: true }).lean(); // las automáticas se manejan en el cronograma
     if (!doc) return res.status(404).json({ error: 'Historia no encontrada' });
     _storiesBust();
-    // Pausar una historia con bono da de baja los bonos reclamados que todavía nadie usó (freno de mano de la plata).
+    // Pausar una historia con bono da de baja los bonos reclamados que todavía nadie usó (freno de mano de la plata), y se
+    // repite a los ~35 s y ~70 s por si una carga rechazada devuelve alguno a 'active'.
     let bonusCancelled = 0;
-    if (set.isActive === false && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusCancel(doc.id);
+    if (pausing && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusSweep(doc.id, 'pausa ' + doc.id);
     if (bonusCancelled) logger.info(`[stories] ${req.user.username} pausó ${doc.id}: ${bonusCancelled} bonos sin usar dados de baja`);
     res.json({ success: true, story: _storyAdminView(doc), bonusCancelled });
   } catch (e) { logger.warn(`[stories] editar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
@@ -28281,7 +28393,7 @@ app.delete('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
     const s = await Story.findOne({ id, autoKey: { $exists: false } }).select('id bonusPct').lean();
     if (!s) return res.status(404).json({ error: 'Historia no encontrada' });
     // Primero la plata (bonos sin usar), después la historia y lo suyo.
-    const bonusCancelled = Number(s.bonusPct) > 0 ? await _storyBonusCancel(id) : 0;
+    const bonusCancelled = Number(s.bonusPct) > 0 ? await _storyBonusSweep(id, 'borrado ' + id) : 0;
     const r = await Story.deleteOne({ id });
     await StoryMedia.deleteOne({ storyId: id }).catch(() => {});
     await StoryView.deleteMany({ key: { $gte: id + ':', $lt: id + ';' } }).catch(() => {}); // rango sobre el índice único de `key`
@@ -28291,11 +28403,27 @@ app.delete('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
   } catch (e) { logger.warn(`[stories] borrar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 // Apagar la llave corta la plata pendiente: los bonos de historia reclamados y sin usar se dan de baja (los ya usados no cambian).
+// (#237b) El barrido se repite a los ~35 s y ~70 s, y CADA instancia barre por su cuenta cuando ve pasar la llave de prendida a
+// apagada (`_storiesFlagWatch`): la instancia que apaga no es la única que puede tener reclamos en curso.
+let _storiesLastOn = null; // lo último que ESTA instancia vio de la llave (null = todavía no miró)
 onFeaturesChanged(async (info) => {
   if (!info || !info.changed.includes('stories')) return;
   _storiesBust();
-  if (!info.after.stories) { const n = await _storyBonusCancel(null); if (n) logger.info(`[stories] llave apagada: ${n} bonos de historia sin usar dados de baja`); }
+  _storiesLastOn = info.after.stories === true;
+  if (!info.after.stories) { const n = await _storyBonusSweep(null, 'llave apagada'); if (n) logger.info(`[stories] llave apagada: ${n} bonos de historia sin usar dados de baja`); }
 });
+// Cada 20 s lee la llave con la misma memoria de 30 s que usan las rutas (a lo sumo una lectura de Config['features'] cada 30 s). Solo si la ve pasar de
+// PRENDIDA a APAGADA hace algo: limpia su memoria de historias y barre los bonos sin usar. Apagada desde el arranque: nada.
+async function _storiesFlagWatch() {
+  let on; try { on = await _storiesOn(); } catch (_) { return; }
+  const was = _storiesLastOn; _storiesLastOn = on;
+  if (was === true && on === false) {
+    _storiesBust();
+    const n = await _storyBonusSweep(null, 'llave apagada (vista por esta instancia)');
+    if (n) logger.info(`[stories] esta instancia vio la llave apagada: ${n} bonos de historia sin usar dados de baja`);
+  }
+}
+setInterval(() => { _storiesFlagWatch().catch(() => {}); }, 20 * 1000);
 // ---- Motor de HISTORIAS AUTOMÁTICAS de servicio (📖 Cronograma historias) ----
 // Corre solo con las DOS llaves prendidas: `featureFlags.stories` y `Config['storyAuto'].enabled` (apagada de fábrica; solo
 // admin general). Publica las 5 del día (00:05–00:09, hora argentina) y apaga las de días anteriores. No manda avisos, no
@@ -28363,7 +28491,15 @@ async function _storiesRepeatTick() {
       const r = await Story.updateOne({ id: st.id, repeatWeekly: true, isActive: true, publishedAt: st.publishedAt }, { $set: { publishedAt: now, expiresAt: new Date(now.getTime() + (Number(st.hours) || 24) * 36e5) } });
       if (r.modifiedCount > 0) { _storiesBust(); logger.info(`[historias] republicada (semanal): ${st.title || st.id}`); }
     }
-  } catch (e) { logger.warn(`[historias] repetición semanal: ${e.message}`); }
+    // #237b: la imagen SUBIDA de una historia manual vencida hace más de 30 días (y que no se repite) se borra de la base; la
+    // historia queda en la lista del panel sin imagen. De a 20 por hora.
+    const old = await Story.find({ autoKey: { $exists: false }, repeatWeekly: { $ne: true }, mediaUrl: { $regex: '^/api/stories/[^/]+/media' }, expiresAt: { $lt: new Date(Date.now() - 30 * 86400000) } }).select('id').limit(20).lean();
+    for (const st of old) {
+      await StoryMedia.deleteOne({ storyId: st.id });
+      await Story.updateOne({ id: st.id }, { $set: { mediaType: 'none', mediaUrl: '' } });
+      _storyMediaCache.delete(st.id);
+    }
+  } catch (e) { logger.warn(`[historias] repetición semanal / limpieza: ${e.message}`); }
 }
 setInterval(() => { _storiesRepeatTick().catch(() => {}); }, 60 * 60 * 1000);
 // Panel → 📖 Cronograma historias: hoy y los próximos 6 días (lo que saldría), qué ya salió y cómo le fue.

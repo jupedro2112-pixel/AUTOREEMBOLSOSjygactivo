@@ -11,7 +11,7 @@
 .tb-stories .st-badge { position:absolute; top:-6px; right:-8px; min-width:15px; height:15px; padding:0 4px; border-radius:999px; background:#ff1744; color:#fff; font:900 9px/15px inherit; text-align:center; border:2px solid #0b0b14; }
 @media (max-width:420px) { .tb-stories .tb-stories-text { display:none; } .tb-stories { padding:0 6px; } }
 .story-viewer { position:fixed; inset:0; z-index:30000; background:#000; display:none; flex-direction:column; color:#fff; --st-l:max(0px, calc(50% - 100dvh * 9 / 32)); -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
-.story-viewer.open { display:flex; }
+.story-viewer.open { display:flex; } /* además el visor lleva display:none en línea (index.html) y stories.js lo cambia: si este archivo no carga, no se ve */
 body.story-open { overflow:hidden; }
 .story-viewer::before { content:""; position:absolute; top:0; left:var(--st-l); right:var(--st-l); height:120px; background:linear-gradient(180deg, rgba(0,0,0,.62), transparent); z-index:3; pointer-events:none; }
 .story-viewer .st-bars { position:absolute; top:calc(10px + env(safe-area-inset-top, 0px)); left:calc(var(--st-l) + 10px); right:calc(var(--st-l) + 10px); display:flex; gap:4px; z-index:5; }
@@ -32,6 +32,9 @@ body.story-open { overflow:hidden; }
 .story-viewer .st-caption { font-weight:700; font-size:14px; line-height:1.35; text-align:center; text-shadow:0 1px 6px rgba(0,0,0,.8); white-space:pre-wrap; overflow-wrap:anywhere; }
 .story-viewer .st-link { pointer-events:auto; display:inline-block; width:calc(100% - 24px); max-width:360px; text-align:center; background:linear-gradient(135deg,#d4af37,#b8860b); color:#111; font-weight:900; font-size:13px; text-transform:uppercase; letter-spacing:.6px; padding:12px 18px; border-radius:999px; text-decoration:none; }
 .story-viewer #storyLink.st-bonus { background:linear-gradient(135deg,#0a7a3e,#16a34a); color:#fff; animation:stPulse 1.6s ease-in-out infinite; }
+.story-viewer .st-msg { pointer-events:none; max-width:360px; width:calc(100% - 24px); box-sizing:border-box; text-align:center; font-weight:800; font-size:13px; line-height:1.35; padding:10px 12px; border-radius:12px; background:rgba(20,20,28,.92); border:1px solid rgba(255,255,255,.25); color:#fff; overflow-wrap:anywhere; }
+.story-viewer .st-msg.err { background:rgba(120,12,24,.95); border-color:#ff6b7a; }
+.story-viewer .st-msg.ok { background:rgba(10,90,46,.95); border-color:#4ade80; }
 .story-viewer .st-react { pointer-events:auto; display:flex; gap:6px; justify-content:center; margin:6px 0 2px; }
 .story-viewer .st-rbtn { pointer-events:auto; border:1px solid rgba(255,255,255,.35); background:rgba(0,0,0,.35); color:#fff; border-radius:999px; padding:4px 10px; font-size:16px; line-height:1; cursor:pointer; display:inline-flex; align-items:center; gap:4px; }
 .story-viewer .st-rbtn b { font-size:11px; font-weight:800; }

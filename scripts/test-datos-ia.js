@@ -383,7 +383,7 @@ const MM = require('./_mini-mongo');
   t('panel: estilos de Datos IA bajo .dia (no pisan los de Sorteos)', /\.dia \{ --p-bg/.test(css) && /\.srt-adm \.dia-kpi/.test(css));
   t('panel: al abrir Datos IA se calcula UNA cosa (el panorama); llenar las fechas ya no dispara un análisis', /if \(!_diaInited\) \{\n\s*diaPreset\(30, 'day'\);[^\n]*\n\s*_diaInited = true;/.test(adm) && /if \(_diaProjBusy === qs && auto\) return;/.test(adm));
   const asw = read('public/admin-sw.js');
-  t('panel: versión del SW del panel subida', /CACHE_VERSION = 'v103'/.test(asw));
+  t('panel: versión del SW del panel subida', /CACHE_VERSION = 'v104'/.test(asw));
 
   console.log(bad ? `❌ DATOS IA: ${bad} con error (${ok} OK)` : `DATOS IA + medidor (#233) OK · ${ok} verificaciones`);
   process.exit(bad ? 1 : 0);

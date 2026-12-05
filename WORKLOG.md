@@ -8,13 +8,46 @@
 
 ## Sesión 2026-12-05
 
+### 237b. 🛠️ Correcciones de la auditoría de Historias (H1–H7) — PWA v86 · admin-sw v104
+**Estado: rama `fase2-t5`, sobre el resguardo `7516be3`, SIN commitear. No toca `platform.js` ni `jugaygana.js`.**
+- **H1 (plata) — dos reclamos a la vez dejaban DOS bonos activos** (dos historias con bono; el auditor midió 6 de 8 con dos
+  instancias y los dos se usaron en dos cargas). Ahora cada reclamo, con su bono ya guardado, **reconcilia**
+  (`_storyBonusReconcile`): relee los activos del cliente y aplica una regla fija — entre bonos de historia gana el de mayor %
+  (empate: menor id); el que pierde BORRA el suyo (puede reclamarlo después) y contesta 409 `HAS_BONUS` con lo que quedó; el que
+  gana da de baja al resto (`status:'active'`, sin usos). Segunda pasada a los 4 s para un lote / ruleta % creado justo en el
+  medio (esos caminos no se tocaron: dan de baja todo lo activo y crean el suyo, sin reconciliar). Límite conocido: esa segunda
+  pasada vive en la memoria de la instancia; si se reinicia en esos 4 s, no corre.
+- **H2 (plata) — apagar la llave no cortaba los reclamos en las OTRAS instancias por hasta 30 s** y ese bono se acreditaba con
+  la llave apagada. Ahora: (1) el reclamo lee la llave SIN memoria (`featureFlags.isOnFresh`); (2) al apagar se barre ya, a los
+  ~35 s y a los ~70 s; (3) cada instancia tiene un vigía (`_storiesFlagWatch`, cada 20 s) que barre cuando VE pasar la llave de
+  prendida a apagada; (4) **cinturón** `_storyBonusUsable`: `claimAutoPromoPercent` y `_peekLoteBonusAmount` (el servicio de los
+  lotes, no las rutas de carga) no aplican un bono de historia si la llave está apagada (leída sin memoria) o su historia está
+  pausada / borrada / con el bono vencido: lo dan de baja y la carga entra sin él. Es la única línea nueva fuera del bloque
+  (2 llamadas) y solo se evalúa cuando el bono encontrado es de historia.
+  **"404 al instante" vale en la instancia que apaga**; las demás dejan de MOSTRAR historias en hasta 30 s (la plata, al instante).
+- **H3 — pausar una historia con bono cierra el bono para siempre** (`bonusUntil` = ahora): reanudarla o extenderla no lo reabre.
+  El panel lo avisa en el `confirm`.
+- **H4 — un rechazo de la plataforma revivía un bono dado de baja**: lo cubren los barridos diferidos (también tras pausar o
+  borrar una historia puntual) y, sobre todo, el cinturón (no se aplica aunque esté `active`).
+- **H5 — el reclamo podía reemplazar un bono MEJOR**: `_storyBonusBlocker` rechaza con `HAS_BONUS` si el otro bono es un cartel
+  que aplica el cajero (`autoApply:false`), tiene tope propio (`capARS` / `capExcessPct`), vale para todas las cargas o tiene un %
+  igual o mayor. Solo se reemplaza un % automático, de una sola carga, sin tope propio y menor.
+- **H6 — el error del reclamo no se veía** (el visor tapa el cartel de la app): ahora se muestra dentro del visor (`#storyMsg`).
+- **H7 —** el visor nace con `display:none` en línea (no depende de `stories.css`); `_storyBonusCancel` exige las dos marcas de un
+  bono de historia (código `historia` + id `st-…`); la imagen subida de una historia manual vencida hace más de 30 días se borra
+  de la base (de a 20 por hora; la historia queda sin imagen); comentarios y docs corregidos (imagen por `https://` sin exigir
+  extensión; `/img/`, no `/images/`; las rutas del panel dan 401 sin sesión; qué existe con la llave apagada).
+- **Con la llave apagada existe:** 3 colecciones vacías con índices, 3 `setInterval` que solo leen la llave (uno nuevo: el vigía,
+  cada 20 s, con la memoria de 30 s de siempre), 2 estáticos de la PWA y `features.stories` en `/api/config/access`.
+- Tests: `scripts/test-stories.js` pasa a 160 verificaciones (mutaciones nuevas para H1, H2, H3 y H5).
+
 ### 237. 📽️ Historias + 📖 Cronograma historias (réplica ADAPTADA del #117 de VIPCARGASANTINOagostonuevo) — APAGADA de fábrica · PWA v85 · admin-sw v103
 **Estado: rama `fase2-t5`, SIN commitear, pendiente de auditoría. No toca `platform.js` ni `jugaygana.js` ni ningún flujo de carga.**
 - **Qué es:** historias estilo Instagram en la app (botón "Historias" del header + anillo en el ingreso + visor a pantalla completa
   con reacciones). Las publica el admin general desde **📽️ Historias**; **📖 Cronograma historias** publica solas 5 historias de
   SERVICIO por día (cómo cargar, retirar, reembolsos, soporte…), con llave PROPIA también apagada.
 - **Llave:** `featureFlags.stories` (COMANDOS → 🧩 Funciones nuevas, solo admin general), apagada de fábrica. Apagada: las 17 rutas
-  contestan 404 `FEATURE_OFF` antes de mirar sesión o base (las del panel: sesión → rol → llave), los 2 motores salen sin consultar,
+  contestan 404 `FEATURE_OFF` (las de la app antes de mirar sesión o base; las del panel: sesión → rol → llave, sin sesión 401), los motores salen sin consultar,
   la PWA no hace ni un pedido (`/api/config/access` → `features.stories:false`) y las cargas son idénticas a `main` (e2e comparado).
   Lo único que existe apagada: las colecciones vacías `stories` / `storymedias` / `storyviews` con sus índices (las crea el arranque).
 - **Bono de una historia = un PromoBonus más (decisión de diseño, distinta del origen):** el bloque NO acredita plata ni engancha
@@ -27,7 +60,7 @@
   tope de los bonos automáticos (solo describe el bono semanal de +100%; las excepciones escritas son para lotes y bono general).
   Además rige el tope global de los lotes de esta app (hoy: el % hasta $5.000 de carga y el resto al 20% ⇒ 30% sobre $10.000 = $2.500).
 - **Reglas del reclamo:** solo clientes no bloqueados; una vez por cliente por historia; se rechaza si tiene un regalo de fichas
-  pendiente, un bono "todas las cargas" o un % igual o mayor; reemplaza un % menor de una sola carga. Pausar o borrar la historia,
+  pendiente, un bono "todas las cargas" o un % igual o mayor; reemplaza un % menor de una sola carga (afinado en #237b). Pausar o borrar la historia,
   o apagar la llave, da de baja los bonos reclamados SIN usar.
 - **Archivos:** nada en disco. Imagen subida → `StoryMedia` en la base (png / jpeg / webp / gif validados por sus primeros bytes,
   ≤ 4 MB; nunca SVG ni HTML), servida con CSP cerrada. Imagen por URL: solo `https://` o `/img|/icons` del sitio, la carga el teléfono

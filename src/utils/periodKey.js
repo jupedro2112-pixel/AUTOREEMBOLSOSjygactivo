@@ -44,8 +44,15 @@ function formatPeriodKey(year, month) {
  */
 function getPeriodRange(periodKey) {
   const [year, month] = periodKey.split('-').map(Number);
-  const fromDate = new Date(year, month - 1, 1, 0, 0, 0, 0);
-  const toDate = new Date(year, month, 0, 23, 59, 59, 999); // last day of month
+  // #227 (réplica del Fix 2 de #102 de VIPCARGAS): mes calendario en hora ARGENTINA
+  // (-03:00, sin horario de verano): día 1 00:00:00 → último día 23:59:59. Antes usaba
+  // `new Date(y, m-1, 1)` = hora LOCAL del proceso, que en AWS es UTC → el mes de
+  // comisiones de referidos arrancaba y terminaba a las 21:00 ART (3 h corridas respecto
+  // del panel de JUGAYGANA y de la parte jugaygana.io de platform.getUserRevenueForPeriod).
+  const mm = String(month).padStart(2, '0');
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate(); // último día del mes (no depende de la TZ del proceso)
+  const fromDate = new Date(`${year}-${mm}-01T00:00:00-03:00`);
+  const toDate = new Date(`${year}-${mm}-${String(lastDay).padStart(2, '0')}T23:59:59-03:00`);
   return {
     fromEpoch: Math.floor(fromDate.getTime() / 1000),
     toEpoch: Math.floor(toDate.getTime() / 1000),

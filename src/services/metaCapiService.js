@@ -14,6 +14,7 @@
 // ============================================
 
 const crypto = require('crypto');
+const net = require('net');
 const axios = require('axios');
 
 let logger = console;
@@ -59,6 +60,7 @@ function newEventId() {
 
 // Construye el bloque user_data hasheando PII según especificación de Meta.
 // userInfo: { email, phone, externalId, firstName, lastName, country, city, gender, dateOfBirth }
+//           + { fbp, fbc, clientIp, clientUserAgent } persistidos (fallback cuando no hay request)
 // requestCtx: { ip, userAgent, fbp, fbc }
 function buildUserData(userInfo = {}, requestCtx = {}) {
   const user_data = {};
@@ -90,8 +92,15 @@ function buildUserData(userInfo = {}, requestCtx = {}) {
   const dobHash = sha256(userInfo.dateOfBirth);
   if (dobHash) user_data.db = [dobHash];
 
-  if (requestCtx.ip) user_data.client_ip_address = requestCtx.ip;
-  if (requestCtx.userAgent) user_data.client_user_agent = requestCtx.userAgent;
+  // #228 (réplica #119 de VIPCARGAS): sin request (carga automática del banco, crons) se usa la
+  // IP / navegador del JUGADOR guardados en su registro (userInfo.clientIp / clientUserAgent).
+  // Si hay request, manda el request (comportamiento de siempre). La IP guardada solo se manda
+  // si tiene forma de IP: Meta rechaza el evento entero con una IP mal formada.
+  const storedIp = userInfo.clientIp && net.isIP(String(userInfo.clientIp).trim()) ? String(userInfo.clientIp).trim() : null;
+  const clientIp = requestCtx.ip || storedIp;
+  const clientUa = requestCtx.userAgent || userInfo.clientUserAgent;
+  if (clientIp) user_data.client_ip_address = clientIp;
+  if (clientUa) user_data.client_user_agent = clientUa;
   // fbp / fbc — identificadores de Meta Ads (fbp = navegador, fbc = clic del
   // anuncio, clave para atribuir conversiones a la pauta).
   // Prioridad: la cookie viva del request (eventos browser-side / self-service).
@@ -246,6 +255,7 @@ function valueCategory(amount) {
 module.exports = {
   isConfigured,
   newEventId,
+  buildUserData,
   extractRequestContext,
   sendEvent,
   track,

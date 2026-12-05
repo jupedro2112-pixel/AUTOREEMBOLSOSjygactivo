@@ -706,49 +706,41 @@ VIP.auth = (function () {
             ? VIP.state.currentUser.phone
             : null;
 
-        // En el cambio OBLIGATORIO (link de autologin / alta por agente) el
-        // teléfono es OPCIONAL: el usuario entra igual y verifica después. El
-        // SMS pasa a ser obligatorio recién al RETIRAR (lo corta /api/withdraw
-        // con phoneVerified !== true). Fuera del cambio obligatorio se sigue
-        // exigiendo, porque ahí no hay urgencia de dejarlo entrar.
-        const phoneOptional = VIP.state.passwordChangePending === true;
+        // #229 (réplica #114 de VIPCARGAS): el teléfono es OPCIONAL en TODO cambio de
+        // contraseña — el obligatorio (link de autologin / alta por agente) y, desde
+        // ahora, también el voluntario. El SMS es obligatorio recién al RETIRAR (lo
+        // corta el server con phoneVerified !== true → PHONE_VERIFICATION_REQUIRED).
+        // Si ya está verificado, el campo ni se muestra.
         const whatsappLabel = document.getElementById('changePasswordWhatsAppLabel');
         const whatsappHint = document.getElementById('changePasswordWhatsAppHint');
 
         if (whatsappGroup) {
-            if (verifiedPhone) {
-                whatsappGroup.style.display = 'none';
-                if (whatsappInput) whatsappInput.removeAttribute('required');
-            } else {
-                whatsappGroup.style.display = '';
-                if (whatsappInput) {
-                    if (phoneOptional) whatsappInput.removeAttribute('required');
-                    else whatsappInput.setAttribute('required', '');
-                }
-            }
+            whatsappGroup.style.display = verifiedPhone ? 'none' : '';
+            if (whatsappInput) whatsappInput.removeAttribute('required');
         }
-        if (whatsappLabel) {
-            whatsappLabel.textContent = phoneOptional
-                ? 'Número de WhatsApp (opcional)'
-                : 'Número de WhatsApp *';
-        }
+        if (whatsappLabel) whatsappLabel.textContent = 'Número de WhatsApp (opcional)';
         if (whatsappHint) {
-            whatsappHint.innerHTML = phoneOptional
-                ? 'Podés dejarlo vacío y cargarlo después. <strong style="color:#ffb84d;">Para RETIRAR tus premios vas a necesitar verificarlo por SMS.</strong>'
-                : 'Necesario para recuperar tu cuenta. Te vamos a enviar un código por SMS para verificarlo.';
+            whatsappHint.innerHTML = 'Podés dejarlo vacío y cargarlo después. <strong style="color:#ffb84d;">Para RETIRAR tus premios vas a necesitar verificarlo por SMS.</strong>';
         }
         if (whatsappInfo) {
             whatsappInfo.style.display = verifiedPhone ? 'block' : 'none';
             whatsappInfo.textContent = verifiedPhone ? `✅ Teléfono verificado: ${verifiedPhone}` : '';
         }
+        // #229: botón "Omitir por ahora" — solo si no hay teléfono verificado.
+        const skipPhoneBtn = document.getElementById('changePasswordSkipPhoneBtn');
+        if (skipPhoneBtn) skipPhoneBtn.style.display = verifiedPhone ? 'none' : '';
 
-        // Campo "contraseña actual": se pide solo en el cambio voluntario con
-        // teléfono ya verificado (caso sin OTP). En el cambio obligatorio de
-        // primer ingreso o en el alta de teléfono (con OTP) no se pide.
+        // Campo "contraseña actual": se MUESTRA en todo cambio voluntario (#229). El
+        // server la exige cuando no hay OTP de por medio (sin teléfono nuevo); si el
+        // usuario agrega un teléfono con OTP no hace falta. Por eso el `required`
+        // nativo queda solo con teléfono ya verificado (caso que nunca pasa por OTP);
+        // sin teléfono verificado la validación está en el submit. En el cambio
+        // obligatorio de primer ingreso no se pide.
         const currentPwGroup = document.getElementById('currentPasswordGroup');
         const currentPwInput = document.getElementById('currentPasswordInput');
-        const needCurrentPw = !VIP.state.passwordChangePending && !!verifiedPhone;
-        if (currentPwGroup) currentPwGroup.style.display = needCurrentPw ? '' : 'none';
+        const showCurrentPw = !VIP.state.passwordChangePending;
+        const needCurrentPw = showCurrentPw && !!verifiedPhone;
+        if (currentPwGroup) currentPwGroup.style.display = showCurrentPw ? '' : 'none';
         if (currentPwInput) {
             currentPwInput.value = '';
             if (needCurrentPw) currentPwInput.setAttribute('required', '');
@@ -792,6 +784,17 @@ VIP.auth = (function () {
     // Recuerda si la entrada temporal pidió cerrar todas las sesiones, para
     // forzar un re-login al cerrar el panel de resultado.
     let _temporalCloseAllSessions = false;
+
+    // #229 (réplica #114 de VIPCARGAS): "Omitir por ahora" el teléfono — vacía el
+    // campo y manda el formulario (con sus validaciones de siempre). Sin teléfono,
+    // el submit guarda la clave y el retiro sigue pidiendo el SMS.
+    function skipPhoneAndContinue() {
+        const wpInput = document.getElementById('changePasswordWhatsApp');
+        if (wpInput) wpInput.value = '';
+        const form = document.getElementById('changePasswordForm');
+        if (form && typeof form.requestSubmit === 'function') form.requestSubmit();
+        else handleChangePassword(null);
+    }
 
     function _stopChangePwdResendCooldown() {
         if (_vipChangePwdResendTimer) {
@@ -856,9 +859,10 @@ VIP.auth = (function () {
             return;
         }
 
-        // Cambio voluntario con teléfono ya verificado → se exige la contraseña actual.
+        // Cambio voluntario SIN teléfono nuevo (no hay OTP que pruebe identidad) → se
+        // exige la contraseña actual (#229; el server lo rechaza igual si falta).
         const currentPassword = (document.getElementById('currentPasswordInput')?.value || '');
-        if (verifiedPhone && !VIP.state.passwordChangePending && !currentPassword) {
+        if (!VIP.state.passwordChangePending && !currentPassword && (verifiedPhone || !whatsappFull)) {
             errorDiv.textContent = 'Ingresá tu contraseña actual';
             errorDiv.classList.add('show');
             return;
@@ -879,13 +883,14 @@ VIP.auth = (function () {
             });
         }
 
-        // CASO A2: cambio OBLIGATORIO (link de autologin / alta por agente) y el
-        // usuario decidió NO cargar teléfono. Se le deja entrar sin SMS: queda
-        // sin teléfono verificado y /api/withdraw lo va a frenar cuando quiera
-        // retirar. El backend acepta este caso sin pedir la contraseña actual
-        // porque `mustChangePassword` está en true.
-        if (!whatsappFull && !verifiedPhone && VIP.state.passwordChangePending) {
-            return _commitPasswordChange({
+        // CASO A2: SIN teléfono verificado y el usuario decidió NO cargar uno. El
+        // teléfono es OPCIONAL (#229): vale en el cambio OBLIGATORIO (link de
+        // autologin / alta por agente — el backend no pide la contraseña actual
+        // porque `mustChangePassword` está en true) y en el VOLUNTARIO (ahí la
+        // contraseña actual ya se validó arriba y el backend la vuelve a exigir).
+        // Queda sin teléfono verificado: el retiro lo va a pedir sí o sí.
+        if (!whatsappFull && !verifiedPhone) {
+            const ok = await _commitPasswordChange({
                 newPassword,
                 closeAllSessions,
                 phone: null,
@@ -893,17 +898,19 @@ VIP.auth = (function () {
                 currentPassword,
                 errorDiv
             });
+            if (ok) {
+                // Después del aviso de "guardada" (los toasts se pisan entre sí).
+                setTimeout(() => {
+                    try { VIP.ui.showToast('📱 Recordá: para RETIRAR vas a tener que verificar tu teléfono por SMS.', 'info'); } catch (e) { /* opcional */ }
+                }, 3200);
+            }
+            return ok;
         }
 
         // CASO B: se está agregando o cambiando teléfono → OTP obligatorio.
-        if (!whatsappFull) {
-            errorDiv.textContent = 'El número de WhatsApp es obligatorio (más de 10 dígitos con prefijo internacional)';
-            errorDiv.classList.add('show');
-            return;
-        }
         const digits = whatsappFull.replace(/\D/g, '');
         if (digits.length <= 10) {
-            errorDiv.textContent = 'El número de WhatsApp es obligatorio (más de 10 dígitos con prefijo internacional)';
+            errorDiv.textContent = 'El número de WhatsApp debe tener más de 10 dígitos con prefijo internacional (o dejalo vacío para omitirlo)';
             errorDiv.classList.add('show');
             return;
         }
@@ -1602,6 +1609,7 @@ VIP.auth = (function () {
         ensureUserLoaded,
         initializeSession,
         handleChangePassword,
+        skipPhoneAndContinue,
         handleChangePasswordOtpVerify,
         handleChangePasswordOtpResend,
         handleChangePasswordOtpBack,

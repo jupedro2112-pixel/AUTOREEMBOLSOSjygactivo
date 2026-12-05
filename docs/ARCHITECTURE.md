@@ -179,6 +179,11 @@ modelos); sus migraciones corren únicamente si algo llamara a ese connectDB.
   necesita otro campo, sumarlo ahí), chequea isActive/isBlocked/`tokenVersion`.
   publisher_admin: lockdown contra `PUBLISHER_ADMIN_ALLOWED_PATHS`. mustChangePassword:
   solo deja pasar `MUST_CHANGE_PASSWORD_ALLOWED_PATHS` (admins se auto-limpian).
+- **Cambio de contraseña (`POST /api/auth/change-password`) — el celular es OPCIONAL (#229):** en el obligatorio (ya lo
+  era) y en el voluntario. Sin teléfono nuevo no hay OTP ⇒ el server exige `currentPassword` (salvo `mustChangePassword`);
+  con teléfono nuevo va el OTP y no se pide la actual. La PWA muestra "Contraseña actual" en todo cambio voluntario y el
+  botón "⏭ Omitir por ahora" (`VIP.auth.skipPhoneAndContinue`) cuando no hay celular verificado. Quien no lo verifica no
+  puede RETIRAR (`PHONE_VERIFICATION_REQUIRED`). "Cerrar todas las sesiones" devuelve un `token` nuevo para la sesión que pide el cambio.
 - Middlewares de rol: `adminMiddleware` (admin/depositor/withdrawer/comunidad),
   `depositorMiddleware` (admin/depositor/comunidad), `withdrawerMiddleware`
   (admin/withdrawer), `publisherAdminMiddleware`. Acciones sensibles re-chequean
@@ -308,7 +313,9 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   comparación por sufijo ≥6 dígitos; si muestra ALIAS se compara con
   `Config.cbu.alias`): el titular NO alcanza porque es el mismo en
   todos los proyectos → comprobante a otro CBU queda `bankMatchStatus:'other_cbu'`
-  con nota ⛔ al agente y nunca se auto-carga (#125). `hgcashAutoCarga`: claims atómicos de movimiento y comprobante → modo
+  con nota ⛔ al agente y nunca se auto-carga (#125). Al terminar bien (automática o asignada desde la bandeja, hgcash o
+  Finpro) manda el `Purchase` a Meta (`content_name:'deposit_hgcash'`, IP / navegador del REGISTRO del jugador, URL de su
+  landing) y el aviso a fb-ads — sin esperar respuesta, después de acreditar; un movimiento = un Purchase (#228). `hgcashAutoCarga`: claims atómicos de movimiento y comprobante → modo
   sombra o real → **mínimo $1.500** (menor → needs_review + aviso; era $2.000 hasta
   2026-08-19) → candado
   HgcashCharge por coelsa → guard anti-duplicado (misma carga <8min → needs_review, salvo
@@ -556,7 +563,7 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   auth, socket, chat, ui, refunds, fire, roulette, reviews, promobonus, notifications,
   withdraw, installbonus, notifsurvey, publisherwelcome, campaign, meta-pixel, apptest,
   app). El orden real de carga está en index.html (el comentario de app.js está viejo).
-- **SW único**: `firebase-messaging-sw.js` (CACHE_VERSION v61) — FCM + caché:
+- **SW único**: `firebase-messaging-sw.js` (CACHE_VERSION v82 al #229) — FCM + caché:
   `/js/` y `/css/` stale-while-revalidate (deploy llega en la SIGUIENTE carga sin
   bumpear versión), `/app.js` y manifest network-first, API/socket nunca. `user-sw.js`
   es un stub de auto-desregistro (no volver a registrarlo).
@@ -671,7 +678,10 @@ El backfill de `usernameLower` corre en CADA arranque (idempotente) y setea
   reemplaza `{amount}` (el `$` queda como signo); texto como `{username}` sin `$`.
 - **Identidad**: `user.id` (uuid), no `_id`. Username case-insensitive →
   `findUserByUsernameCI` (indexado + fallback), NUNCA regex nuevo.
-- **periodKey**: `YYYY-MM` (referidos); RefundClaim usa `weekly:YYYY-MM-DD` /
+- **periodKey**: `YYYY-MM` (referidos). `getPeriodRange(periodKey)` (`src/utils/periodKey.js`) devuelve el mes en hora
+  ARGENTINA (día 1 00:00:00 -03:00 → último día 23:59:59 -03:00), corra donde corra el proceso (#227; antes usaba la hora
+  local del server = UTC en AWS y el mes quedaba corrido 3 h). ⚠️ `getCurrentPeriodKey` / `getPreviousPeriodKey` SIGUEN
+  usando la hora del proceso: el "mes en curso" cambia a las 21:00 ART del último día. RefundClaim usa `weekly:YYYY-MM-DD` /
   `monthly:YYYY-MM` (`daily:YYYY-MM-DD` solo en filas históricas — el diario se
   eliminó 2026-07-28).
 - **Montos JUGAYGANA**: centavos (×100) al enviar; balances vuelven /100.
@@ -995,8 +1005,9 @@ de residuos). Los retiros de clientes (`plat.withdrawFromUser`) siguen exactamen
 - `giroxService.getUserInfoByName` devuelve `null` también cuando falla la API: para decidir usar `lookupPlayer`.
 - `_deductChipsAtConfirm` compara contra el saldo total (`balBefore`) para el anti-fantasma y contra `available` para "¿le alcanza?";
   en la nueva, `duplicate:true` cuenta como descuento confirmado.
-- Los períodos de referidos de la nueva se anclan a `-03:00` dentro de `plat.getUserRevenueForPeriod` (el `getPeriodRange` de este
-  repo usa la hora del proceso).
+- Los períodos de referidos de la nueva se anclan a `-03:00` dentro de `plat.getUserRevenueForPeriod`; desde el #227 el
+  `getPeriodRange` que usa la parte de la JUGAYGANA vieja da el MISMO mes argentino (antes iba 3 h corrido), así que las dos
+  mitades de un usuario mudado cubren el mismo rango (el comentario de `platform.js` que dice "usa la hora del proceso" quedó viejo).
 - La API no tiene historial de movimientos ni saldo del agente: `getUserMovements` devuelve `not_supported` y el cierre diario no cruza
   el cajero de la nueva.
 - Tests: `node scripts/test-platform-migration.js` (motor en frío) y `node scripts/check-tdz.js`.

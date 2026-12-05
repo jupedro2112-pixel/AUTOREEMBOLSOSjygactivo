@@ -8,6 +8,78 @@
 
 ## Sesión 2026-12-05
 
+### 229. 🔐 Cambio de contraseña: el celular es OPCIONAL también en el cambio VOLUNTARIO + botón "Omitir por ahora" — réplica #114 de VIPCARGASANTINOagostonuevo — PWA v82
+- **Qué había acá antes:** dos de las tres partes del #114 de VIPCARGAS ya estaban (pedido del owner 2026-08-22): el celular opcional
+  en el cambio OBLIGATORIO y "Cerrar todas las sesiones" con token nuevo para la sesión que pide el cambio. Faltaba la tercera: en el
+  cambio VOLUNTARIO (⚙️ Configuración → cambiar contraseña) un usuario sin celular verificado no podía guardar la clave sin cargar y
+  verificar un número.
+- **Qué cambia (solo PWA; el server NO se tocó):** `public/js/auth.js` — el campo del celular queda siempre "(opcional)"; "Contraseña
+  actual" se muestra en todo cambio voluntario (antes solo con celular ya verificado) y se exige en el submit cuando no hay teléfono
+  nuevo; sin teléfono se guarda la clave por el mismo `POST /api/auth/change-password` de siempre y a los 3 s aparece el recordatorio
+  "para RETIRAR vas a tener que verificar tu teléfono por SMS". Botón nuevo "⏭ Omitir por ahora (lo verificás cuando quieras retirar)"
+  (`changePasswordSkipPhoneBtn` → `VIP.auth.skipPhoneAndContinue`): vacía el campo y manda el formulario. Se ve solo sin celular
+  verificado (en el cambio obligatorio también).
+- **Seguridad (sin cambios en el server):** sin teléfono nuevo no hay OTP ⇒ `/api/auth/change-password` exige `currentPassword`
+  (401 `BAD_CURRENT_PASSWORD`) salvo en el cambio obligatorio; eso ya era así. El retiro sigue exigiendo el celular verificado
+  (`PHONE_VERIFICATION_REQUIRED`). El registro con SMS obligatorio (#166) no se toca: esto afecta a cuentas sin celular verificado
+  (altas por agente / publicista, cuentas viejas).
+- **Con celular verificado:** todo igual que antes (campo oculto, contraseña actual obligatoria).
+- **Diferencias con VIPCARGAS:** allá el recordatorio pisaba el aviso "Contraseña guardada" (los toasts se reemplazan); acá sale 3,2 s
+  después. "Contraseña actual" conserva el `required` nativo cuando hay celular verificado (como estaba acá).
+- **Archivos:** `public/js/auth.js`, `public/js/app.js`, `public/index.html` (`?v=82`), `public/firebase-messaging-sw.js` (v82).
+  Test nuevo: `node scripts/test-change-password-phone.js` (carga `auth.js` con un DOM simulado y recorre los casos).
+- **Probar tras el deploy:** con una cuenta SIN celular verificado → ⚙️ cambiar contraseña → poner la actual y la nueva, tocar
+  "Omitir por ahora" → guarda; intentar retirar → pide verificar el celular.
+- **Observación, NO tocada (existe igual en VIPCARGAS):** `/api/auth/change-password/pending` ("entrada temporal" cuando el SMS no
+  llega) cambia la clave sin OTP y sin pedir la contraseña actual también en el cambio voluntario. Con un token robado alcanza para
+  cambiar la clave. Decisión del owner si se quiere exigir la actual ahí.
+
+### 228. 📣 Meta: la carga que entra por el BANCO ahora manda el `Purchase` — réplica #119 de VIPCARGASANTINOagostonuevo
+- **Qué pasaba:** `hgcashAutoCarga` (transferís y se acredita sola; también la carga ASIGNADA desde la bandeja del banco) no llamaba a
+  `metaCapi.track('Purchase')` ni a `fbAdsWebhook.notify`: solo lo hacían la carga manual del agente (`deposit_admin`) y la
+  autogestionada (`deposit_self_service`). Meta veía los registros y casi ninguna venta de las que entran por el banco.
+- **Fix:** en el camino de ÉXITO de `hgcashAutoCarga` (después de acreditar y de los avisos, antes del `return`), `Purchase` con
+  `content_name:'deposit_hgcash'`, `value` / `currency:'ARS'`, `content_category` por monto, `order_id` = id de la operación en la
+  plataforma (o el id de la Transaction local si la plataforma no devuelve uno, p. ej. jugaygana.io), `externalId` / email / teléfono
+  / `fbc` / `fbp` del cliente, **IP y navegador de su registro** y `eventSourceUrl` = su landing; y el aviso a fb-ads. No espera la
+  respuesta, va en try/catch y nunca frena ni deshace la carga. Un movimiento del banco se acredita una sola vez (`chargeKey`) ⇒ un
+  Purchase por transferencia. Bloque marcado con `// #228 …` / `// ===== fin #228 Purchase de la carga del banco =====` (el test lo
+  recorta por esos comentarios: no renombrarlos).
+- **`src/services/metaCapiService.js`:** `buildUserData` usa `userInfo.clientIp` / `clientUserAgent` cuando NO hay request (con
+  request manda el request, como siempre). Se exporta `buildUserData` (para el test).
+- **Adaptaciones respecto de VIPCARGAS:** (1) acá `hgcashAutoCarga` también atiende la carga asignada desde la bandeja y las de
+  Finpro: mandan el mismo evento (misma etiqueta `deposit_hgcash` para no partir las conversiones en Meta); (2) la IP guardada solo
+  se manda si tiene forma de IP (`net.isIP`): Meta rechaza el evento entero con una IP mal formada.
+- **Qué va a notar el owner:** con el píxel configurado (`META_PIXEL_ID` + `META_CAPI_ACCESS_TOKEN`), Meta empieza a recibir un
+  Purchase por cada carga del banco (antes cero) — el número de compras del píxel sube de golpe; no es doble conteo (la carga manual
+  y la del banco son caminos distintos). Sin píxel configurado no cambia nada. Si está cargado `META_TEST_EVENT_CODE`, todos los
+  eventos salen como PRUEBA y no cuentan: dejarlo vacío fuera de las pruebas.
+- **Archivos:** `server.js`, `src/services/metaCapiService.js`. Test nuevo: `node scripts/test-meta-purchase-bank.js` (axios simulado).
+  Sin front (no hay bump de SW). No toca plata.
+
+### 227. 🗓️ Referidos: el mes (`periodKey`) va en hora ARGENTINA — réplica del Fix 2 del #102 de VIPCARGASANTINOagostonuevo
+- **Bug:** `getPeriodRange('YYYY-MM')` (`src/utils/periodKey.js`) armaba el mes con `new Date(y, m-1, 1)` = hora LOCAL del proceso,
+  que en AWS es UTC ⇒ el período de comisiones de referidos iba de las 21:00 ART del último día del mes anterior a las 21:00 ART del
+  último día del mes: 3 h corrido respecto del panel de JUGAYGANA. Además, para un referido MUDADO, la mitad de jugaygana.io ya se
+  pedía con el mes argentino (`plat.getUserRevenueForPeriod`) y la mitad de la JUGAYGANA vieja con el mes corrido.
+- **Fix:** el rango es día 1 00:00:00 -03:00 → último día 23:59:59 -03:00, igual en cualquier zona horaria del proceso (probado en
+  seis zonas; 2026-08 → 1785553200 / 1788231599, los mismos números verificados en VIPCARGAS contra el panel de JUGAYGANA).
+  Único consumidor: `referralRevenueService.getUserRevenueForPeriod` (lo llama la fachada para la JUGAYGANA vieja).
+- **El Fix 1 del #102 NO se replica:** acá ya estaba resuelto de otra forma en el #148 (formato de fechas `epoch_s` por defecto y
+  elegible desde Config privada). No se tocó.
+- **Efecto:** el netwin del mes de cada referido en la JUGAYGANA vieja pasa a coincidir con el mes calendario argentino. Cambia
+  (poco) la base de la comisión: entran las últimas 3 h del mes y salen las últimas 3 h del mes anterior. Los períodos ya
+  calculados / pagados no se recalculan solos. Con el formato de fechas en `iso` (texto, UTC — no es el de fábrica) el "hasta"
+  pasa a mandarse como el día 1 del mes siguiente, igual que ya hacen los reembolsos con ese formato.
+- **Sin tocar (a propósito):** `platform.js` (su comentario "getPeriodRange usa la hora del proceso" quedó viejo; no se edita para
+  no abrir el procedimiento de despliegue del motor por un comentario) y `getCurrentPeriodKey` / `getPreviousPeriodKey` (siguen
+  con la hora del proceso, igual que en VIPCARGAS: el "mes en curso" cambia a las 21:00 ART del último día).
+- **Observación, NO tocada:** `referralRevenueService.js` usa `REVENUE_DATE_FORMAT` (variable que ya no existe) dentro del log del
+  HTTP 422 de `getUserRevenueForPeriod`: si JUGAYGANA responde 422 ahí, sale un `ReferenceError` en vez del aviso. Es de antes de
+  este cambio; se arregla con `getDateFormat()`.
+- **Archivos:** `src/utils/periodKey.js`. Test nuevo: `node scripts/test-period-range.js`. Sin front. No toca plata directa (cambia
+  la base con la que se calcula la comisión de referidos).
+
 ### 226. 🛑 MUDANZA — carrera del motor (plata retirada de JUGAYGANA y nunca cargada en jugaygana.io) + fueguito con reference estable y premios frenados + correcciones de plata — admin-sw v96
 
 Réplica del estado FINAL de las rondas 129d / 129e / 129f de VIPCARGASANTINOagostonuevo (HEAD `44e2a58`), adaptada a este repo, que

@@ -52,8 +52,18 @@ const platformMigrationSchema = new mongoose.Schema({
   oldResidual: { type: Number, default: 0 },
   // #201 Robustez del motor:
   reviewAutoUntil: { type: Date, default: null },  // retiro dudoso: hasta cuándo se re-verifica solo (con candado) antes de pasarlo a una persona
+  reviewIntactAt: { type: Date, default: null },   // #226: primera lectura "saldo intacto" de esa revisión (la cancelación sola exige una segunda, minutos después)
   wdFailBalance: { type: Number, default: 0 },     // saldo viejo y monto del último retiro que la vieja "rechazó": si al reintentar
   wdFailAmount: { type: Number, default: 0 },      //   el saldo bajó ese monto, el retiro en realidad se hizo → revisión (no se muda el resto)
+  // #226 (N1-iii): se mudó con una memoria de retiro pendiente y el saldo era MENOR al esperado sin llegar a "bajó justo ese
+  // monto" (no se puede saber solo si el retiro aterrizó). No frena: queda para que una persona mire. `wdGapOpen` = sin mirar.
+  wdGapOpen: { type: Boolean, default: false },
+  wdGapAt: { type: Date, default: null },
+  wdGapBalance: { type: Number, default: null },   // saldo encontrado en la vieja
+  wdGapExpected: { type: Number, default: null },  // saldo esperado (wdFailBalance, al día con lo que la app movió)
+  wdGapAmount: { type: Number, default: null },    // monto del retiro que figuraba NO hecho
+  wdGapAckBy: { type: String, default: null },
+  wdGapAckAt: { type: Date, default: null },
   depositClaimAt: { type: Date, default: null },   // un solo proceso a la vez carga en la nueva (claim optimista)
   // #201 Traslado de un residuo (plata que apareció en la vieja después de mudarse), con estado persistido:
   //   null → nada en curso | 'withdrawing' → retirando en la vieja (si queda colgado: revisión humana)
@@ -76,5 +86,9 @@ const platformMigrationSchema = new mongoose.Schema({
 platformMigrationSchema.index({ status: 1, updatedAt: -1 });
 platformMigrationSchema.index({ status: 1, oldRecheckAt: 1 });
 platformMigrationSchema.index({ status: 1, oldLocked: 1, oldLockNextAt: 1 });
+platformMigrationSchema.index({ residualPhase: 1 }); // #226: contador de atención del panel (residuos a medias)
+platformMigrationSchema.index({ wdFailAmount: 1 }, { partialFilterExpression: { wdFailAmount: { $gte: 1 } } }); // #226: ¿queda alguna memoria pendiente? (sondeo del tick)
+platformMigrationSchema.index({ wdGapOpen: 1 }, { partialFilterExpression: { wdGapOpen: true } }); // #226: marcas "saldo menor al esperado" sin mirar
+platformMigrationSchema.index({ phase: 1, status: 1 }); // #226: barrido de sanación del tick (failed/held con fase de tránsito)
 
 module.exports = mongoose.models['PlatformMigration'] || mongoose.model('PlatformMigration', platformMigrationSchema);

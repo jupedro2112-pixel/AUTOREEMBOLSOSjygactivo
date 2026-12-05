@@ -809,7 +809,9 @@ async function _readBalanceForVerify(username, attempts = 3) {
   }
   return null;
 }
-async function _verifyMoneyByBalance(username, before, expectedDelta, label) {
+// #226: `minStable` = lecturas "saldo sin cambios" necesarias para dar la operación por NO aplicada. Por defecto 2 (lo de siempre);
+// solo el retiro del motor de mudanza (`opts.strictUnclear`) pide 4 tras un timeout / corte.
+async function _verifyMoneyByBalance(username, before, expectedDelta, label, minStable = 2) {
   if (before === null || before === undefined) return 'unknown';
   let stableReads = 0;
   // #159: 6 lecturas en ~40 s (2,5 · 3 · 5 · 8 · 10 · 12 s). Con el proxy intermitente, 3
@@ -825,7 +827,7 @@ async function _verifyMoneyByBalance(username, before, expectedDelta, label) {
       console.warn(`✅ [verify-saldo] ${label} ${username}: CONFIRMADO por saldo (${before} → ${after}, esperado ${expectedDelta >= 0 ? '+' : ''}${expectedDelta})`);
       return 'confirmed';
     }
-    if (Math.abs(delta) <= 0.5) { stableReads++; if (stableReads >= 2) { console.warn(`ℹ️ [verify-saldo] ${label} ${username}: saldo sin cambios (${before}) → NO se aplicó`); return 'not_applied'; } continue; }
+    if (Math.abs(delta) <= 0.5) { stableReads++; if (stableReads >= minStable) { console.warn(`ℹ️ [verify-saldo] ${label} ${username}: saldo sin cambios (${before}) → NO se aplicó`); return 'not_applied'; } continue; }
     console.warn(`⚠️ [verify-saldo] ${label} ${username}: saldo cambió distinto a lo esperado (${before} → ${after}, esperado ${expectedDelta}) → AMBIGUO`);
     return 'unknown';
   }
@@ -1154,7 +1156,13 @@ async function depositToUser(username, amount, description = '', jugayganaUserId
 // RETIRO (WithdrawMoney)
 // ============================================
 
-async function withdrawFromUser(username, amount, description = '', jugayganaUserId = null) {
+// #226 — `opts.strictUnclear` (lo pasa SOLO el motor de mudanza, src/services/platform.js; sin la opción el comportamiento es
+// EXACTAMENTE el de siempre para todos los retiros): (a) una respuesta 200 que no es un OK ni un OBJETO con rechazo explícito
+// (`success:false` / `error`) —cuerpo vacío, texto de un proxy, null— no prueba que el retiro NO se hizo: se verifica por saldo
+// en vez de darla por rechazo limpio; (b) tras un timeout / corte se exigen 4 lecturas de saldo sin cambios (no 2) para dar el
+// retiro por no hecho (el origen pudo quedar procesando y aplicarlo tarde).
+async function withdrawFromUser(username, amount, description = '', jugayganaUserId = null, opts = {}) {
+  const _strict = !!(opts && opts.strictUnclear);
   console.log(`💸 Retirando $${amount} de ${username}${jugayganaUserId ? ` (jgId ${jugayganaUserId})` : ''}`);
 
   const ok = await ensureSession();
@@ -1275,7 +1283,7 @@ async function withdrawFromUser(username, amount, description = '', jugayganaUse
     try {
       resp = await client.post('', body, { headers });
     } catch (netErr) {
-      const v = await _verifyMoneyByBalance(username, _before, -Number(amount), `retiro $${amount}`);
+      const v = await _verifyMoneyByBalance(username, _before, -Number(amount), `retiro $${amount}`, _strict ? 4 : 2);
       if (v === 'confirmed') return { success: true, data: { verifiedByBalance: true }, verifiedByBalance: true };
       if (v === 'not_applied') return { success: false, error: `Sin respuesta de JUGAYGANA (${netErr.message}); el retiro NO se descontó — se puede reintentar.` };
       return { success: false, ambiguous: true, error: _AMBIGUOUS_MSG(`el retiro de $${amount}`, netErr.message) };
@@ -1288,6 +1296,19 @@ async function withdrawFromUser(username, amount, description = '', jugayganaUse
       if (v === 'not_applied') return { success: false, error: 'JUGAYGANA temporalmente no disponible (HTML/Cloudflare); el retiro NO se descontó. Reintentá en 1-2 min.' };
       return { success: false, ambiguous: true, error: _AMBIGUOUS_MSG(`el retiro de $${amount}`, 'HTML/Cloudflare') };
     }
+    // #226 (solo `opts.strictUnclear`): respuesta sin formato reconocible = DUDOSA -> se verifica por saldo.
+    const _okLike = (d) => !!(d && (d.success || d.transfer_id || d.transferId));
+    const _isRejection = (d) => !!d && typeof d === 'object' && !d.success && (d.success === false || d.error != null);
+    const _unclear = (d) => _strict && !_okLike(d) && !_isRejection(d);
+    const _unclearOutcome = async (d, extra) => {
+      let shown = ''; try { shown = (typeof d === 'string' ? JSON.stringify(d.slice(0, 80)) : String(JSON.stringify(d)).slice(0, 80)); } catch (_) { shown = '?'; }
+      const v = await _verifyMoneyByBalance(username, _before, -Number(amount), `retiro $${amount}`);
+      if (v === 'confirmed') return { success: true, data: { verifiedByBalance: true }, verifiedByBalance: true };
+      if (v === 'not_applied') return { success: false, error: 'JUGAYGANA respondió sin un formato reconocible; se verificó por saldo y el retiro NO se descontó — se puede reintentar.' };
+      return { success: false, ambiguous: true, error: _AMBIGUOUS_MSG(`el retiro de $${amount}`, `respuesta sin formato reconocible de JUGAYGANA (${shown})${extra || ''}`) };
+    };
+    // Se evalúa ANTES que la sesión (renovar + reenviar ante una respuesta dudosa sería un reenvío a ciegas).
+    if (_unclear(data)) return await _unclearOutcome(data, '');
 
     // Detectar sesión inválida y reintentar una vez (la API rechazó: reenviar es seguro)
     if (isSessionError(data, resp.status)) {
@@ -1313,7 +1334,7 @@ async function withdrawFromUser(username, amount, description = '', jugayganaUse
       try {
         retryResp = await client.post('', retryBody, { headers: retryHeaders });
       } catch (netErr2) {
-        const v = await _verifyMoneyByBalance(username, _before, -Number(amount), `retiro $${amount}`);
+        const v = await _verifyMoneyByBalance(username, _before, -Number(amount), `retiro $${amount}`, _strict ? 4 : 2);
         if (v === 'confirmed') return { success: true, data: { verifiedByBalance: true }, verifiedByBalance: true };
         if (v === 'not_applied') return { success: false, error: `Sin respuesta de JUGAYGANA (${netErr2.message}); el retiro NO se descontó — se puede reintentar.` };
         return { success: false, ambiguous: true, error: _AMBIGUOUS_MSG(`el retiro de $${amount}`, netErr2.message + ' tras renovar sesión') };
@@ -1325,6 +1346,7 @@ async function withdrawFromUser(username, amount, description = '', jugayganaUse
         if (v === 'not_applied') return { success: false, error: 'JUGAYGANA temporalmente no disponible (HTML/Cloudflare); el retiro NO se descontó. Reintentá en 1-2 min.' };
         return { success: false, ambiguous: true, error: _AMBIGUOUS_MSG(`el retiro de $${amount}`, 'HTML/Cloudflare tras renovar sesión') };
       }
+      if (_unclear(data)) return await _unclearOutcome(data, ' tras renovar sesión'); // #226
     }
 
     console.log("📩 Resultado WithdrawMoney:", JSON.stringify(data));

@@ -207,6 +207,81 @@ function reset(cfg) { state.cfg = cfg; state.platCfg = null; state.balance = nul
   t('panel: el toast muestra el bono efectivo, no el tipeado', adm.includes("const effBonus = (typeof data.bonusAmount === 'number') ? data.bonusAmount : bonus;") && !adm.includes('BONUS $${bonus} NO se aplicó') && !adm.includes('formatMoney(amount + bonus)'));
   t('panel: la tarjeta llama a funciones expuestas en window', html.includes('onclick="saveGeneralDepositBonusCfg()"') && adm.includes('window.saveGeneralDepositBonusCfg = saveGeneralDepositBonusCfg') && adm.includes('window._gbPreview = _gbPreview'));
 
+  // ---------- #226 (M2 / B6): el bono se decidió con el usuario en la VIEJA y la propia carga lo MUDÓ ----------
+  {
+    const S = { platform: 'jugaygana', pcfg: null, pcfgCalls: 0, credit: { success: true, platform: 'partner', data: { transfer_id: 't1' } }, creditArgs: null, creditCalls: 0, notes: [], alerts: [], traces: [], txs: [] };
+    const c2 = {
+      bonusRollover: require('../src/utils/bonusRollover'), logger: { info() {}, warn() {}, error() {} }, uuidv4: () => 'tx-' + (S.txs.length + 1),
+      jugaygana: { errToString: (e) => String((e && e.message) || e || '') },
+      girox: { getPlatformConfig: async () => { S.pcfgCalls++; return S.pcfg ? { success: true, config: S.pcfg } : { success: false }; } },
+      User: { findOne: () => ({ select: () => ({ lean: async () => ({ platform: S.platform }) }) }) },
+      Transaction: { create: async (d) => { S.txs.push(d); return d; }, updateOne: async (q, u) => { S.traces.push({ q, gb: u.$set['metadata.generalBonus'] }); return { matchedCount: 1 }; } },
+      plat: { creditUserBalance: async (...a) => { S.creditCalls++; S.creditArgs = a; if (S.credit === 'throw') throw new Error('boom'); return S.credit; } },
+      _emitAdminOnlyChatNote: async (id, un, txt) => { S.notes.push(txt); }, _alertMoneyAmbiguous: async (ctxTxt, id, un, amt, err, pf) => { S.alerts.push({ c: ctxTxt, amt, pf }); },
+      _giftMetaFields: () => ({}), setTimeout: (fn) => setTimeout(fn, 0), Promise, Date, Math, Number, String, Object, JSON
+    };
+    vm.createContext(c2);
+    vm.runInContext([cut('_generalBonusTrace'), cut('_generalBonusPartnerAdjust'), cut('_creditGeneralBonus'), 'this.__g = { _creditGeneralBonus, _generalBonusPartnerAdjust };'].join('\n'), c2);
+    const credit = c2.__g._creditGeneralBonus; const usr = { id: 'u1', username: 'pepe', jugayganaUserId: 5 };
+    const reset = (o) => Object.assign(S, { platform: 'jugaygana', pcfg: null, pcfgCalls: 0, credit: { success: true, platform: 'partner', data: {} }, creditArgs: null, creditCalls: 0, notes: [], alerts: [], traces: [], txs: [] }, o || {});
+    const decOld = (o) => Object.assign({ apply: true, amount: 2000, pct: 20, rule: '20%', others: 0, partner: false }, o || {});
+    const lim = { bonus: { fixed_min: 3000, fixed_max: 0, multipliers: [0, 1, 2, 3, 5, 10] } };
+    // sigue en la vieja: nada cambia y no se consulta la config de jugaygana.io
+    reset(); let d = decOld(); let rr = await credit(usr, 10000, d, { reference: 'vip-genbono-D1', depositTxId: 'D1' });
+    t('#226 M2 sigue en la VIEJA ⇒ se acredita igual que antes, sin consultar jugaygana.io', rr.applied && rr.amount === 2000 && S.pcfgCalls === 0 && S.creditArgs[1] === 2000 && S.notes.length === 0 && d.partner === false);
+    // mudado POR la carga + bono menor al mínimo
+    reset({ platform: 'partner', pcfg: lim }); d = decOld(); rr = await credit(usr, 10000, d, { reference: 'vip-genbono-D2', depositTxId: 'D2' });
+    t('#226 M2 mudado POR la carga + bono menor al mínimo de jugaygana.io ⇒ no se acredita, nota interna, sin alerta', !rr.applied && rr.belowMin === true && S.creditCalls === 0 && S.alerts.length === 0 && S.notes.some((n) => /se mudó a jugaygana\.io con esta carga/.test(n) && /mínimo/.test(n)));
+    t('#226 B6 …y queda el rastro `below_min` en la carga', S.traces.length === 1 && S.traces[0].q.id === 'D2' && S.traces[0].gb.status === 'below_min' && S.traces[0].gb.amount === 2000);
+    // mayor al máximo ⇒ se recorta; rollover ajustado al permitido
+    reset({ platform: 'partner', pcfg: { bonus: { fixed_min: 0, fixed_max: 1500, multipliers: [0, 1, 2, 3, 10] } } }); d = decOld({ rolloverX: 5 }); rr = await credit(usr, 10000, d, { reference: 'vip-genbono-D3', depositTxId: 'D3' });
+    t('#226 M2 mudado POR la carga + bono mayor al máximo ⇒ se recorta (el monto contable es lo acreditado) y avisa', rr.applied && rr.amount === 1500 && S.creditArgs[1] === 1500 && S.txs.length === 1 && S.txs[0].amount === 1500 && d.amount === 1500 && S.notes.some((n) => /máximo de bono/.test(n)));
+    t('#226 M2 el rollover propio se ajusta al permitido por jugaygana.io', (S.creditArgs[3] || {}).rolloverX === c2.bonusRollover.resolveGlobalRollover({ enabled: true, x: 5 }, [0, 1, 2, 3, 10]).effective && d.partner === true);
+    // config ilegible ⇒ se manda como está
+    reset({ platform: 'partner', pcfg: null }); d = decOld({ rolloverX: 5 }); rr = await credit(usr, 10000, d, { reference: 'r', depositTxId: 'D4' });
+    t('#226 M2 config de jugaygana.io ilegible ⇒ se manda como está', rr.applied && rr.amount === 2000 && (S.creditArgs[3] || {}).rolloverX === 5);
+    // decidido ya como mudado ⇒ no se ajusta dos veces
+    reset({ platform: 'partner', pcfg: lim }); d = decOld({ partner: true }); rr = await credit(usr, 10000, d, { reference: 'r', depositTxId: 'D5' });
+    t('#226 M2 decidido ya como mudado ⇒ no se vuelve a ajustar', rr.applied && rr.amount === 2000 && S.pcfgCalls === 0);
+    // B6: ambiguo / fallado dejan rastro; la alerta lleva reference y plataforma
+    reset({ credit: { success: false, ambiguous: true, error: 'timeout', platform: 'partner' } }); d = decOld({ partner: true }); rr = await credit(usr, 10000, d, { reference: 'vip-genbono-D6', depositTxId: 'D6' });
+    t('#226 B6 AMBIGUO ⇒ metadata.generalBonus { status, amount, reference } en la carga', rr.ambiguous === true && S.traces.length === 1 && S.traces[0].q.id === 'D6' && S.traces[0].gb.status === 'ambiguous' && S.traces[0].gb.amount === 2000 && S.traces[0].gb.reference === 'vip-genbono-D6');
+    t('#226 B6 la alerta lleva la reference y la plataforma', S.alerts.length === 1 && /ref vip-genbono-D6/.test(S.alerts[0].c) && S.alerts[0].pf === 'partner');
+    reset({ credit: { success: false, error: 'rechazado' } }); d = decOld(); rr = await credit(usr, 10000, d, { reference: 'vip-genbono-D7', depositTxId: 'D7' });
+    t('#226 B6 fallo LIMPIO ⇒ rastro `failed`, sin alerta', !rr.applied && !rr.ambiguous && S.traces.length === 1 && S.traces[0].gb.status === 'failed' && S.alerts.length === 0);
+    reset({ credit: 'throw' }); d = decOld(); rr = await credit(usr, 10000, d, { reference: 'vip-genbono-D8', depositTxId: 'D8' });
+    t('#226 excepción al acreditar ⇒ AMBIGUO (alerta + rastro), nunca "falló, reintentá"', rr.ambiguous === true && S.alerts.length === 1 && S.traces[0].gb.status === 'ambiguous');
+    // candados en el código de los llamadores
+    t('#226 auto: bono app AMBIGUO ⇒ no se reserva el lote encima', /const _lcH = appBonus\.blockOthers \? \{ claimed: false \} : await claimAutoPromoPercent\(user, 'auto-hgcash'\);/.test(auto));
+    t('#226 manual: si iba el general (aunque no se dio por el mínimo) no cae al lote', /const _lc = _genGo \? \{ claimed: false \} : await claimAutoPromoPercent\(/.test(man));
+    t('#226 M1: sync-jugaygana responde 400 a un mudado o mudándose', /app\.post\('\/api\/users\/:id\/sync-jugaygana'[\s\S]{0,1500}platform === 'partner'[\s\S]{0,300}status\(400\)/.test(src));
+    t('#226 M3: POST /api/admin/users valida el nombre', /app\.post\('\/api\/admin\/users', authMiddleware, adminMiddleware[\s\S]{0,700}if \(!validateUsername\(username\)\)/.test(src));
+    t('#226 reembolsos: los tres reclamos liberan la reserva SOLO con platformNotSent', (src.match(/if \(creditErr && creditErr\.platformNotSent === true\) \{\s*await RefundClaim\.deleteOne/g) || []).length === 3 && !/catch \(creditErr\) \{\s*await RefundClaim\.deleteOne/.test(src));
+    t('#226 reembolsos: los tres reclamos resuelven el id con _refundJgId y dejan pasar a un nacido en jugaygana.io', (src.match(/const jugayganaUserId = await _refundJgId\(userId, username\);/g) || []).length === 3 && (src.match(/if \(!jugayganaUserId && !\(await _isPartnerUser\(userId\)\)\)/g) || []).length === 3);
+    { // #226: regalo de fichas de un lote — una excepción al acreditar es AMBIGUA salvo `platformNotSent`
+      const S2 = { thrown: null, alerts: 0 };
+      const c3 = { logger: { info() {}, warn() {}, error() {} }, jugaygana: { errToString: (e) => String(e || '') }, uuidv4: () => 'x', Math, Number, String, Date, Object, JSON, Promise,
+        plat: { creditUserBalance: async () => { throw S2.thrown; } }, _alertMoneyAmbiguous: async () => { S2.alerts++; },
+        _notifBatchCreditCapCheck: async () => null, _emitNotifBatchSecurityAlert() {}, Transaction: { create: async () => ({}), aggregate: async () => [], find: () => ({ lean: async () => [] }), countDocuments: async () => 0 }, getConfig: async () => null, girox: {}, User: {} };
+      vm.createContext(c3); let gift = null;
+      try { vm.runInContext(cut('_creditNotifBatchGift') + '; this.__n = _creditNotifBatchGift;', c3); gift = c3.__n; } catch (_) {}
+      let r1 = null, r2 = null;
+      if (gift) {
+        try { S2.thrown = Object.assign(new Error('ruta'), { platformNotSent: true }); r1 = await gift({ id: 'u1', username: 'pepe' }, { id: 'b1', amount: 800, rolloverX: 0 }); } catch (e) { r1 = { err: e.message }; }
+        const a1 = S2.alerts;
+        try { S2.thrown = new Error('socket hang up'); r2 = await gift({ id: 'u1', username: 'pepe' }, { id: 'b1', amount: 800, rolloverX: 0 }); } catch (e) { r2 = { err: e.message }; }
+        t('#226 lote de fichas: excepción `platformNotSent` ⇒ fallo limpio (se puede reintentar), sin alerta', r1 && r1.ok === false && !r1.ambiguous && a1 === 0);
+        t('#226 lote de fichas: cualquier otra excepción ⇒ AMBIGUA + alerta (la reserva no se libera)', r2 && r2.ok === false && r2.ambiguous === true && S2.alerts === 1);
+      } else t('#226 lote de fichas: se pudo recortar _creditNotifBatchGift', false);
+      t('#226 lote de fichas: el canje ambiguo deja `creditError` VERIFICAR en el destinatario', /if \(!res2\.ok && res2\.ambiguous\) \{[\s\S]{0,400}'recipients\.\$\.creditError': \('VERIFICAR: '/.test(src));
+    }
+    { // #226: `verifyPending` es un CAMPO de RefundClaim (estaba escrito dentro de la definición de `transactionId` y no se guardaba)
+      const rcSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'models', 'RefundClaim.js'), 'utf8');
+      const iT = rcSrc.indexOf('transactionId: {'), iEnd = rcSrc.indexOf('},', iT), iV = rcSrc.indexOf('verifyPending: { type: Boolean');
+      t('#226 RefundClaim.verifyPending es un campo propio (fuera de la definición de transactionId)', iT > 0 && iEnd > iT && iV > iEnd && !/verifyPending/.test(rcSrc.slice(iT, iEnd)));
+    }
+  }
+
   console.log(`\n${bad ? '❌' : '✅'} bono general: ${ok} OK, ${bad} con error`);
   process.exit(bad ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

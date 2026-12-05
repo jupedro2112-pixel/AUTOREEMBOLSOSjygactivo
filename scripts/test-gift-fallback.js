@@ -135,8 +135,8 @@ const reset = (o) => { calls.length = 0; anomalies.length = 0; Object.assign(sta
   const platSrc = fs.readFileSync(path.join(root, 'src/services/platform.js'), 'utf8');
   const srv = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
   const ref = fs.readFileSync(path.join(root, 'src/services/referralPayoutService.js'), 'utf8');
-  assert.ok(platSrc.includes('return jugaygana.creditUserBalance(username, amount, jugayganaUserId);'), 'la vieja recibe solo usuario, monto e id');
-  assert.ok(platSrc.includes('return jugayganaMovements.makeBonus(username, amount, description);'), 'makeBonus en la vieja: descripción posicional de siempre');
+  assert.ok(platSrc.includes('await jugaygana.creditUserBalance(username, amount, jugayganaUserId);'), 'la vieja recibe solo usuario, monto e id');
+  assert.ok(platSrc.includes('await jugayganaMovements.makeBonus(username, amount, description);'), 'makeBonus en la vieja: descripción posicional de siempre');
   assert.ok(/plat\.makeBonus\(username, rewardAmount, rewardDesc \+ ' - Sala de Juegos', \{ rolloverFlow: 'fire', description: /.test(srv), 'fueguito: el texto nuevo va en opts (solo jugaygana.io)');
   assert.ok(/: await jugayganaService\.bonus\(\s*jugayganaUsername,\s*totalAmount,\s*description\s*\)/.test(ref), 'referidos en la vieja: descripción de siempre');
   ok('usuario de la JUGAYGANA vieja: mismas llamadas y mismos textos que antes');

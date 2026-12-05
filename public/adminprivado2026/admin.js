@@ -649,6 +649,7 @@ function setupRoleBasedUI() {
     const banksCfgNav = document.querySelector('.nav-item-banks-config');
     if (banksCfgNav) banksCfgNav.style.display = role === 'admin' ? '' : 'none';
     const mudNav = document.querySelector('.nav-item-mudanza'); // #197
+    if (role === 'admin') _mudAttentionStart(); // #226: contador de mudanzas que necesitan acción
     if (mudNav) mudNav.style.display = role === 'admin' ? '' : 'none';
 
     // #155 Banco: admin general, cargas y pagos
@@ -16116,6 +16117,46 @@ window.updateNotifScheduleUI = updateNotifScheduleUI;
 // #197 MUDANZA a jugaygana.io (solo admin general)
 // ============================================================
 let _mudState = null;
+// #226 — CONTADOR de mudanzas que necesitan acción (además de los avisos por Telegram, que siguen igual: esto es lo que
+// queda a la vista en el panel). Lo ve solo el admin general, en el ítem 🚚 Mudanza. Sale de `attention` de
+// GET /api/admin/platform/status (consulta liviana `?only=attention`) al cargar el panel y cada 3 minutos. Si el servidor
+// dice `idle` (mudanza apagada, sin plataforma nueva y sin ninguna mudanza) deja de preguntar.
+var _mudAttTimer = null, _mudAttStarted = false; // `var` a propósito: setupRoleBasedUI puede llamar a _mudAttentionStart antes de que se evalúe esta línea
+function _mudAttentionPaint(a) {
+    const b = document.getElementById('mudAttentionBadge');
+    if (!b) return;
+    const n = Number(a && a.total) || 0;
+    if (!n) { b.classList.add('hidden'); b.textContent = '0'; b.removeAttribute('title'); return; }
+    const parts = [];
+    if (a.review) parts.push(a.review + ' en revisión');
+    if (a.depositPending) parts.push(a.depositPending + ' con la carga pendiente');
+    if (a.held) parts.push(a.held + ' frenada' + (a.held === 1 ? '' : 's') + (a.heldCap ? ' (' + a.heldCap + ' por el tope)' : ''));
+    if (a.residual) parts.push(a.residual + ' con un residuo a medias');
+    if (a.fireHolds) parts.push(a.fireHolds + ' con premio de fueguito frenado'); // #226
+    if (a.wdGap) parts.push(a.wdGap + ' mudada' + (a.wdGap === 1 ? '' : 's') + ' con saldo menor al esperado (para mirar)'); // #226
+    if (a.pausedTeams) parts.push(a.pausedTeams + ' equipo' + (a.pausedTeams === 1 ? '' : 's') + ' en pausa');
+    if (a.paused) parts.push('mudanza en pausa');
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.title = 'Necesitan acción: ' + parts.join(' · ');
+    b.classList.remove('hidden');
+}
+async function _mudAttentionRefresh() {
+    if (!currentAdmin || currentAdmin.role !== 'admin') return;
+    try {
+        const r = await authFetch('/api/admin/platform/status?only=attention');
+        if (!r.ok) return;
+        const j = await r.json();
+        const a = (j && j.attention) || null;
+        _mudAttentionPaint(a);
+        if (a && a.idle && _mudAttTimer) { clearInterval(_mudAttTimer); _mudAttTimer = null; }
+        else if (a && !a.idle && !_mudAttTimer) _mudAttTimer = setInterval(() => { if (!document.hidden) _mudAttentionRefresh(); }, 3 * 60 * 1000);
+    } catch (_) { /* sin red: se reintenta en la próxima vuelta */ }
+}
+function _mudAttentionStart() {
+    if (_mudAttStarted) return;
+    _mudAttStarted = true;
+    _mudAttentionRefresh();
+}
 const _MUD_STATUS = { running: 'En curso', done: '✅ Mudado', failed: 'Falló (se reintenta)', held: 'Frenada', review: '🛑 Revisión', deposit_pending: '⏳ Carga pendiente' };
 const _MUD_REASON = { cap: 'supera el tope', not_in_new: 'no existe en jugaygana.io', new_has_balance: 'ya tiene saldo en jugaygana.io', invalid_username: 'nombre no válido en jugaygana.io', foreign: 'el nombre ya existe en otro equipo', team_no_key: 'su equipo no tiene key' };
 function _mudTeamName(id) { if (!id || id === 'default') return 'General'; const t = ((_mudState && _mudState.teams) || []).find(x => x.id === id); return t ? t.name : id; }
@@ -16123,15 +16164,87 @@ function _mudMoney(n) { return '$' + Number(n || 0).toLocaleString('es-AR'); }
 async function _mudPost(url, body) {
     const r = await authFetch(url, { method: 'POST', body: JSON.stringify(body || {}) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || 'Error');
+    if (!r.ok) { const e = new Error(j.error || 'Error'); e.code = j.code || null; e.data = j; throw e; } // #226: el código viaja con el error
     return j;
 }
+// #226 — PREMIOS DE FUEGUITO FRENADOS (solo admin general): lista + "ya entró" / "no entró". Los datos del premio viajan en
+// data-* (nunca dentro del onclick), igual que la tabla de mudanzas.
+async function loadFireHolds() {
+    const box = document.getElementById('fireHoldsList'); if (!box) return;
+    try {
+        const r = await authFetch('/api/admin/fire/holds');
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Error');
+        const rows = j.holds || [];
+        if (!rows.length) { box.innerHTML = '<p style="color:#888;font-size:13px;">Ninguno.</p>'; return; }
+        const pf = { partner: 'jugaygana.io (nueva)', jugaygana: 'JUGAYGANA (vieja)', unknown: 'no se sabe (mirar las dos)' };
+        box.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:#888;"><th style="padding:6px;">Usuario</th><th>Premio</th><th>Dónde mirar</th><th>Desde</th><th>Detalle</th><th></th></tr></thead><tbody>'
+            + rows.map(h => {
+                const d = `data-uid="${escapeHtml(h.userId)}" data-un="${escapeHtml(h.username)}" data-hid="${escapeHtml(h.id)}" data-amt="${Number(h.amount) || 0}" data-pf="${escapeHtml(h.platform || '')}" onclick="fireHoldAct(this)"`;
+                const det = (h.desc ? h.desc + '. ' : '') + (h.ref ? 'Ref ' + h.ref + '. ' : '') + (h.error || '') + (h.hasPending ? ' (tiene otro premio pendiente de reclamo)' : '');
+                return `<tr style="border-top:1px solid #333;"><td style="padding:6px;"><b>${escapeHtml(h.username)}</b></td><td>${_mudMoney(h.amount)}</td><td>${escapeHtml(pf[h.platform] || h.platform || '')}</td><td>${h.at ? fmtFechaHoraAR(h.at) + ' hs (AR)' : ''}</td><td style="max-width:360px;">${escapeHtml(det.trim())}</td><td style="white-space:nowrap;"><button class="btn" data-w="1" ${d}>✅ Ya entró</button> <button class="btn" data-w="0" ${d}>↩️ No entró</button></td></tr>`;
+            }).join('') + '</tbody></table>';
+    } catch (e) { box.innerHTML = '<p style="color:#ff6666;font-size:13px;">No se pudo cargar la lista de premios frenados.</p>'; }
+}
+async function fireHoldAct(btn) {
+    const d = (btn && btn.dataset) || {}; const entered = d.w === '1'; const un = String(d.un || ''); const amt = _mudMoney(d.amt);
+    const where = d.pf === 'partner' ? 'jugaygana.io' : (d.pf === 'jugaygana' ? 'la JUGAYGANA vieja' : 'las DOS plataformas');
+    if (!confirm(entered
+        ? 'Confirmás que miraste ' + where + ' y el premio de ' + amt + ' de ' + un + ' YA entró. Se da por pagado y NO se manda plata.'
+        : 'Confirmás que miraste ' + where + ' y el premio de ' + amt + ' de ' + un + ' NO entró. Vuelve a quedar pendiente: el cliente lo puede reclamar hoy' + (d.pf === 'partner' ? '.' : ' (en la plataforma vieja se paga de nuevo: asegurate de que no haya entrado).'))) return;
+    try {
+        await _mudPost('/api/admin/fire/holds/resolve', { userId: String(d.uid || ''), holdId: String(d.hid || ''), entered });
+        showToast(entered ? '✅ Premio dado por pagado' : '↩️ Premio devuelto a pendiente', 'success');
+    } catch (e) { showToast(e.message, 'error'); }
+    loadFireHolds(); _mudAttentionRefresh();
+}
+window.fireHoldAct = fireHoldAct; window.loadFireHolds = loadFireHolds;
+// #226 — MUDANZAS PARA MIRAR: se mudaron con un retiro anterior "no hecho" y menos saldo del esperado (solo admin general).
+async function loadMudGaps() {
+    const box = document.getElementById('mudGapsList'); if (!box) return;
+    try {
+        const r = await authFetch('/api/admin/platform/migration/gaps');
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Error');
+        const rows = j.memoryGaps || [];
+        if (!rows.length) { box.innerHTML = '<p style="color:#888;font-size:13px;">Ninguna.</p>'; return; }
+        box.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:#888;"><th style="padding:6px;">Usuario</th><th>Retiro que figuraba no hecho</th><th>Saldo esperado</th><th>Saldo encontrado</th><th>Cuándo</th><th>Qué mirar</th><th></th></tr></thead><tbody>'
+            + rows.map(g => `<tr style="border-top:1px solid #333;"><td style="padding:6px;"><b>${escapeHtml(g.username)}</b></td><td>${_mudMoney(g.wdGapAmount)}</td><td>${_mudMoney(g.wdGapExpected)}</td><td>${_mudMoney(g.wdGapBalance)}</td><td>${g.wdGapAt ? fmtFechaHoraAR(g.wdGapAt) + ' hs (AR)' : ''}</td><td style="max-width:380px;">${escapeHtml(g.what || '')}</td><td style="white-space:nowrap;"><button class="btn" data-uid="${escapeHtml(g.userId)}" data-un="${escapeHtml(g.username)}" onclick="mudGapAck(this)">👁️ Ya lo miré</button></td></tr>`).join('') + '</tbody></table>';
+    } catch (e) { box.innerHTML = '<p style="color:#ff6666;font-size:13px;">No se pudo cargar la lista de mudanzas para mirar.</p>'; }
+}
+async function mudGapAck(btn) {
+    const d = (btn && btn.dataset) || {};
+    if (!confirm('¿Ya miraste el historial de JUGAYGANA de ' + String(d.un || '') + '? Se saca de esta lista (no mueve plata).')) return;
+    try { await _mudPost('/api/admin/platform/migrations/' + encodeURIComponent(String(d.uid || '')) + '/gap-ack', {}); showToast('Listo', 'success'); }
+    catch (e) { showToast(e.message, 'error'); }
+    loadMudGaps(); _mudAttentionRefresh();
+}
+window.mudGapAck = mudGapAck; window.loadMudGaps = loadMudGaps;
+// #226 — MUDANZAS SOSPECHOSAS (solo lectura): terminadas con monto 0 que pudieron sufrir la carrera del motor anterior
+// (retiro hecho en la vieja y nada cargado en la nueva). No mueve plata: es la lista para ir a mirar a mano.
+async function loadMudSuspects() {
+    const box = document.getElementById('mudSuspectsList'); if (!box) return;
+    box.innerHTML = '<p style="color:#888;font-size:13px;">Buscando…</p>';
+    try {
+        const r = await authFetch('/api/admin/platform/migration/suspects?limit=500');
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'Error');
+        const rows = j.suspects || [];
+        const head = `<p style="font-size:13px;color:#ccc;margin:6px 0;">Fuertes: <b>${Number(j.strong) || 0}</b> · Débiles: <b>${Number(j.weak) || 0}</b> · Todavía sin re-mudar (se reparan solas o van a revisión): <b>${Number(j.healPending) || 0}</b> · Mudadas con saldo menor al esperado sin mirar: <b>${Number(j.gapOpen) || 0}</b></p>`;
+        if (!rows.length) { box.innerHTML = head + '<p style="color:#888;font-size:13px;">Ninguna mudanza terminada con esa huella.</p>'; return; }
+        box.innerHTML = head + '<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:#888;"><th style="padding:6px;">Usuario</th><th>Huella</th><th>Terminó</th><th>Id del retiro en JUGAYGANA</th><th>Reference en jugaygana.io</th><th>Demora</th></tr></thead><tbody>'
+            + rows.map(m => `<tr style="border-top:1px solid #333;"><td style="padding:6px;"><b>${escapeHtml(m.username || '')}</b></td><td>${m.why === 'fuerte' ? '🔴 FUERTE (quedó el id de un retiro anterior)' : '🟡 débil (hubo un intento anterior)'}</td><td>${m.finishedAt ? fmtFechaHoraAR(m.finishedAt) + ' hs (AR)' : ''}</td><td>${escapeHtml(String(m.oldTransferId || ''))}</td><td>${escapeHtml(String(m.reference || ''))}</td><td>${Number(m.gapSec) || 0} s</td></tr>`).join('') + '</tbody></table>';
+    } catch (e) { box.innerHTML = '<p style="color:#ff6666;font-size:13px;">No se pudo cargar la lista de sospechosas.</p>'; }
+}
+window.loadMudSuspects = loadMudSuspects;
 async function loadMudanzaSection() {
     try {
         const r = await authFetch('/api/admin/platform/status');
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'Error');
         _mudState = j;
+        _mudAttentionPaint(j.attention || null); // #226
+        if (j.attention && !j.attention.idle && !_mudAttTimer) _mudAttTimer = setInterval(() => { if (!document.hidden) _mudAttentionRefresh(); }, 3 * 60 * 1000);
         const p = j.partner || {}, c = j.config || {}, st = j.stats || {}, ro = j.rollover || {};
         const ps = document.getElementById('mudPartnerState');
         if (ps) ps.innerHTML = p.enabled
@@ -16158,6 +16271,8 @@ async function loadMudanzaSection() {
             + (bs.held ? ' (' + Object.keys(hr).map(k => `${escapeHtml(_MUD_REASON[k] || k)}: ${hr[k]}`).join(' · ') + ')' : '');
         mudRenderTeams(); mudEditTeam('');
         mudLoadList();
+        loadFireHolds(); // #226
+        loadMudGaps(); // #226
     } catch (e) { showToast('No se pudo cargar la mudanza: ' + e.message, 'error'); }
 }
 async function mudLoadList() {
@@ -16172,19 +16287,22 @@ async function mudLoadList() {
         box.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:#888;"><th style="padding:6px;">Usuario</th><th>Equipo</th><th>Estado</th><th>Saldo</th><th>Detalle</th><th>Se mudó</th><th></th></tr></thead><tbody>'
             + rows.map(m => {
                 const uid = escapeHtml(m.userId), un = escapeHtml(m.username);
+                // #226 (M3): el usuario y su id viajan como DATOS (data-*), nunca dentro del código del onclick: un nombre con
+                // comillas rompía el string y se ejecutaba como código (escapeHtml no alcanza adentro de un onclick). Ver mudAct.
+                const mb = (a, w) => `data-mud-act="${a}" data-uid="${uid}" data-un="${un}"${w === undefined ? '' : ` data-w="${w ? 1 : 0}"`} onclick="mudAct(this)"`;
                 let act = '';
-                if (m.status === 'review') act = `<button class="btn" onclick="mudResolve('${uid}','${un}',true)">El retiro SÍ se hizo</button> <button class="btn" onclick="mudResolve('${uid}','${un}',false)">NO se hizo</button>`;
-                else if (m.status === 'held' || m.status === 'failed') act = `<button class="btn" onclick="mudForce('${un}')">${m.reason === 'cap' ? 'Aprobar y mudar' : 'Mudar ahora'}</button>`;
-                else if (m.status === 'done' && m.residualPhase === 'withdrawing') act = `<button class="btn" onclick="mudResidualResolve('${uid}','${un}',true)">Residuo: el retiro SÍ se hizo</button> <button class="btn" onclick="mudResidualResolve('${uid}','${un}',false)">NO se hizo</button>`; // #201
-                else if (m.status === 'done' && m.residualPhase === 'withdrawn') act = `<button class="btn" onclick="mudResidual('${uid}','${un}')">Reintentar carga de ${_mudMoney(m.residualAmount)}</button>`;
-                else if (m.status === 'done' && m.oldResidual > 0) act = `<button class="btn" onclick="mudResidual('${uid}','${un}')">Pasar ${_mudMoney(m.oldResidual)} que le quedaron</button>`;
+                if (m.status === 'review') act = `<button class="btn" ${mb('resolve', 1)}>El retiro SÍ se hizo</button> <button class="btn" ${mb('resolve', 0)}>NO se hizo</button>`;
+                else if (m.status === 'held' || m.status === 'failed') act = `<button class="btn" ${mb('force')}>${m.reason === 'cap' ? 'Aprobar y mudar' : 'Mudar ahora'}</button>`;
+                else if (m.status === 'done' && m.residualPhase === 'withdrawing') act = `<button class="btn" ${mb('residualResolve', 1)}>Residuo: el retiro SÍ se hizo</button> <button class="btn" ${mb('residualResolve', 0)}>NO se hizo</button>`; // #201
+                else if (m.status === 'done' && m.residualPhase === 'withdrawn') act = `<button class="btn" ${mb('residual')}>Reintentar carga de ${_mudMoney(m.residualAmount)}</button>`;
+                else if (m.status === 'done' && m.oldResidual > 0) act = `<button class="btn" ${mb('residual')}>Pasar ${_mudMoney(m.oldResidual)} que le quedaron</button>`;
                 // #198: estado de la cuenta vieja (clave al azar en JUGAYGANA)
                 let oldTxt = '';
                 if (m.status === 'done') {
                     if (m.oldLocked) oldTxt = '🔒 Cuenta vieja cerrada' + (m.oldLockedAt ? ' (' + fmtFechaHoraAR(m.oldLockedAt) + ' hs)' : '');
                     else {
                         oldTxt = '🔓 Cuenta vieja abierta' + (m.oldLockError ? ` (${m.oldLockAttempts || 0} intentos: ${m.oldLockError})` : '');
-                        act += ` <button class="btn" onclick="mudLockOld('${uid}','${un}')">Cerrar cuenta vieja</button>`;
+                        act += ` <button class="btn" ${mb('lockOld')}>Cerrar cuenta vieja</button>`;
                     }
                 }
                 if (m.status === 'review' && m.reviewAutoUntil) oldTxt += ' 🔎 Verificando solo si el retiro se hizo (unos minutos); si no se puede saber, te avisa.';
@@ -16249,6 +16367,18 @@ function _mudResultText(r) {
     if (s === 'busy') return 'Ya hay una mudanza en curso para ese usuario';
     return 'No se pudo mudar' + (r && r.error ? ': ' + r.error : '');
 }
+// #226 (M3): despacho de los botones de la tabla. Lee usuario / id de los data-* del botón (texto, no código).
+function mudAct(btn) {
+    const d = (btn && btn.dataset) || {}; const uid = String(d.uid || ''), un = String(d.un || ''); const w = d.w === '1';
+    switch (d.mudAct) {
+        case 'force': return mudForce(un);
+        case 'resolve': return mudResolve(uid, un, w);
+        case 'residual': return mudResidual(uid, un);
+        case 'residualResolve': return mudResidualResolve(uid, un, w);
+        case 'lockOld': return mudLockOld(uid, un);
+    }
+}
+window.mudAct = mudAct;
 async function mudForce(username) {
     if (!confirm('¿Mudar a ' + username + ' ahora? Se le retira todo el saldo de la plataforma vieja y se le carga en jugaygana.io.')) return;
     try {
@@ -16267,7 +16397,14 @@ async function mudResolve(userId, username, withdrawn) {
         : 'Confirmás que en la plataforma VIEJA el retiro de ' + username + ' NO se hizo (el saldo sigue igual). La mudanza se va a reintentar.';
     if (!confirm(msg)) return;
     try {
-        const j = await _mudPost('/api/admin/platform/migrations/' + encodeURIComponent(userId) + '/resolve', { withdrawn });
+        let j;
+        try { j = await _mudPost('/api/admin/platform/migrations/' + encodeURIComponent(userId) + '/resolve', { withdrawn }); }
+        catch (e1) {
+            // #226: "NO se hizo" pero el saldo de la vieja YA bajó ese monto ⇒ el servidor pide confirmarlo con los números a la vista.
+            if (withdrawn || e1.code !== 'BALANCE_DROPPED') throw e1;
+            if (!confirm('⚠️ ' + e1.message + '\n\n¿Confirmás que el retiro NO figura en el historial de JUGAYGANA?')) return;
+            j = await _mudPost('/api/admin/platform/migrations/' + encodeURIComponent(userId) + '/resolve', { withdrawn: false, confirmDropped: true });
+        }
         showToast(withdrawn ? _mudResultText(j.result) : 'Listo, se reintenta sola', 'success'); loadMudanzaSection();
     } catch (e) { showToast(e.message, 'error'); }
 }

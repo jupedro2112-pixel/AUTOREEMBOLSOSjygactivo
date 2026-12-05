@@ -544,6 +544,10 @@ userSchema.index({ role: 1, lastLogin: 1 });
 // Canje del link de autologin: se busca por el hash del token. Sparse porque
 // sólo una minoría de usuarios tiene un link vivo en un momento dado.
 userSchema.index({ autologinTokenHash: 1 }, { sparse: true });
+// #226 (mudanza, paso e del tick): candados de mudanza SIN DUEÑO. Índice PARCIAL: solo entran los usuarios con el candado
+// puesto (normalmente ninguno o un puñado), así que no pesa nada y la consulta del tick
+// (`{ platformMigrating: true, platformMigratingAt: { $lt } }` ordenada por fecha) no recorre la colección.
+userSchema.index({ platformMigratingAt: 1 }, { partialFilterExpression: { platformMigrating: true } });
 
 // Virtual para verificar si es admin
 userSchema.virtual('isAdmin').get(function() {

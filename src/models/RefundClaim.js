@@ -72,12 +72,15 @@ const refundClaimSchema = new mongoose.Schema({
     trim: true
   },
   transactionId: { 
-  // #151: la acreditación quedó AMBIGUA (JUGAYGANA no confirmó y no se pudo verificar por saldo) → un agente verifica a mano. La reserva NO se libera.
-  verifyPending: { type: Boolean, default: false },
     type: String, 
     default: null,
     index: true
   },
+  // #151: la acreditación quedó AMBIGUA (la plataforma no confirmó y no se pudo verificar por saldo) → un agente verifica a mano. La reserva NO se libera.
+  // #226: el campo estaba escrito DENTRO de la definición de `transactionId` (Mongoose lo tomaba como una opción de ese campo, no
+  // como un campo): `verifyPending:true` nunca se guardaba y el cierre diario no listaba los reembolsos en verificación. La reserva
+  // igual no se liberaba (el documento quedaba con transactionId 'VERIFICAR'): no hubo doble cobro por esto.
+  verifyPending: { type: Boolean, default: false },
   claimedAt: { 
     type: Date, 
     default: Date.now, 

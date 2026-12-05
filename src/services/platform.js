@@ -90,6 +90,65 @@ function _breakerOpen() { return Date.now() < _breakerUntil; }
 // #201: un retiro DUDOSO en la vieja se re-verifica solo durante esta ventana (con el usuario con candado, para que
 // el saldo no lo mueva la app). Saldo intacto = el retiro no se hizo → se cancela sola. Si no se puede saber → persona.
 const REVIEW_AUTO_MS = 15 * 60 * 1000;
+// #226 (A2): la cancelación automática por "saldo intacto" exige DOS lecturas intactas separadas por al menos esto (un retiro
+// que la vieja todavía está procesando puede aterrizar después de la primera).
+const REVIEW_INTACT_GAP_MS = 5 * 60 * 1000;
+// #226 (A5): advertencia para la persona que resuelve una revisión nacida de "el saldo bajó el monto de un retiro que figuraba no hecho".
+const WDFAIL_WARN = '⚠️ El saldo también pudo bajar porque el cliente jugó o retiró: verificá el retiro en el historial de JUGAYGANA antes de responder "sí se hizo".';
+// #226 (A3): candados SIN DUEÑO que el tick revisa por pasada (consulta por el índice parcial de `User.platformMigratingAt`).
+const ZOMBIE_SCAN = 20;
+// #226 (N1): con MEMORIA pendiente (`wdFailAmount`) la mudanza NO espera el backoff largo de `failed` (minutos → 1 h): la próxima
+// entrada / carga la intenta ya (un retiro confirmado de todo el saldo hace rebotar al retiro tardío). Solo queda esta espera
+// corta, para que una ráfaga de pedidos del mismo usuario no dispare un intento por pedido contra una plataforma que está fallando:
+// 10 s por cada falla seguida, con tope de 1 min (un usuario al que la vieja le rechaza SIEMPRE el retiro y que tiene la app
+// abierta genera a lo sumo un intento por minuto; el cortacorriente global sigue cortando si es la plataforma la que está caída).
+const WDFAIL_RETRY_MS = 10 * 1000;
+const WDFAIL_RETRY_MAX_MS = 60 * 1000;
+function _wdFailWaitMs(attempts) { return Math.min(WDFAIL_RETRY_MAX_MS, WDFAIL_RETRY_MS * Math.max(1, Number(attempts) || 1), _failedWaitMs(attempts)); }
+// #226 (N1-ii) ¿HAY ALGUNA MEMORIA PENDIENTE? Bandera en memoria, por instancia. Mientras diga "no" la fachada no hace NINGUNA
+// consulta extra por operación de plata. La mantienen: (a) el tick, una vez por vuelta, con una consulta por índice parcial
+// (`_memProbe`); (b) cada punto de ESTA instancia que escribe o lee una memoria (`_memNote`). "No se sabe" (recién arrancada,
+// sondeo fallido o viejo) cuenta como "sí": ante la duda se hace la escritura (condicional: si no hay memoria no cambia nada).
+// Caso límite entre instancias: la instancia A escribe una memoria y la B se entera en su próximo tick (hasta ~1 min) o antes si
+// ese usuario pasa por `migrateUser` en B (toda carga pasa: lee el libro y anota). En esa ventana, un crédito a la vieja hecho por
+// B que NO pasa por `migrateUser` (reembolso, fueguito, bono) no ajusta la memoria: lo cubre, en parte, la marca (iii).
+// Sin jugaygana.io conectada el tick no corre y la bandera queda en "no": costo cero.
+const MEM_PROBE_STALE_MS = 3 * 60 * 1000;
+let _memAny = null;      // true / false / null = no se sabe
+let _memProbedAt = 0;
+let _memNotedAt = 0;
+function _memNote() { _memAny = true; _memNotedAt = Date.now(); }
+function _memMaybe() {
+  if (!partnerEnabled()) return false;
+  if (_memAny === false && (Date.now() - _memProbedAt) < MEM_PROBE_STALE_MS) return false;
+  return true;
+}
+async function _memProbe() {
+  const t0 = Date.now();
+  try {
+    const any = await PlatformMigration.findOne({ wdFailAmount: { $gte: 1 } }).select('userId').lean();
+    if (any) { _memAny = true; }
+    else if (_memNotedAt < t0) { _memAny = false; } // (si esta instancia anotó una memoria DURANTE el sondeo, vale la anotación)
+    _memProbedAt = Date.now();
+  } catch (_) { _memAny = null; }
+}
+/**
+ * #226 (N1-ii): una operación de plata hacia la VIEJA salió bien para un usuario ⇒ si su libro tiene memoria pendiente, el
+ * "saldo esperado" (`wdFailBalance`) se corre ese monto (+ carga / regalo / bono, − retiro). Así el chequeo del intento siguiente
+ * (`saldo ≤ wdFailBalance − wdFailAmount + 1`) sigue detectando un retiro que aterriza tarde aunque en el medio haya entrado o
+ * salido plata por la app. Escritura condicional a que la memoria siga ahí; `timestamps:false` para no mover `updatedAt` (las
+ * esperas de reintento se miden con él). Nunca rompe la operación (la plata ya se movió): un error solo se loguea.
+ */
+async function _memAdjust(route, delta, result) {
+  try {
+    if (!result || result.success !== true || !route || !route.user || !route.user.id) return;
+    const d = Math.round(Number(delta) * 100) / 100;
+    if (!Number.isFinite(d) || d === 0 || !_memMaybe()) return;
+    await PlatformMigration.updateOne({ userId: route.user.id, wdFailAmount: { $gte: 1 } }, { $inc: { wdFailBalance: d } }, { timestamps: false });
+  } catch (e) { logger.warn(`[platform] no se pudo ajustar la memoria de retiro de ${route && route.user && route.user.username}: ${e.message}`); }
+  return;
+}
+let _zombieAfter = null; // cursor en memoria: los candados legítimos y largos (carga pendiente sin fichas) no tapan a los de atrás
 const HELD_RETRY_MS = 30 * 60 * 1000;   // not_in_new / cap se re-evalúan solos cada 30 min
 const APP_OPEN_THROTTLE_MS = 60 * 1000;
 // #201: revisiones del saldo de la vieja después de mudar (cada espera cuenta desde la revisión anterior).
@@ -243,7 +302,12 @@ async function routeFor(username) {
   }
 }
 async function _routeStrict(username) {
-  const user = await _findUser(username);
+  let user;
+  // #226 (F1): si el ruteo falla (base caída) el error sale MARCADO `platformNotSent`: todas las funciones de plata rutean ANTES
+  // de enviar, así que quien atrapa esa excepción sabe con certeza que esta operación no llegó a ninguna plataforma (puede
+  // restaurar una reserva). Una excepción SIN la marca pudo ocurrir con el envío hecho: se trata como ambigua.
+  try { user = await _findUser(username); }
+  catch (e) { try { e.platformNotSent = true; } catch (_) {} throw e; }
   if (!user) return { provider: 'jugaygana', user: null, migrating: false };
   return {
     provider: user.platform === 'partner' ? 'partner' : 'jugaygana',
@@ -315,7 +379,9 @@ async function depositToUser(username, amount, description = '', jugayganaUserId
     const r = await girox.depositToUser(username, amount, description, _ref('dep', opts), { noBonus: true });
     return _mapPartnerMoney(r, `la carga de $${amount}`);
   }
-  return jugaygana.depositToUser(username, amount, description, jugayganaUserId);
+  const rOld = await jugaygana.depositToUser(username, amount, description, jugayganaUserId);
+  await _memAdjust(route, +amount, rOld); // #226 (N1-ii)
+  return rOld;
 }
 
 /** Retiro. Misma firma que jugaygana.withdrawFromUser + `opts.reference`. */
@@ -326,7 +392,9 @@ async function withdrawFromUser(username, amount, description = '', jugayganaUse
     const r = await girox.withdrawFromUser(username, amount, description, _ref('wd', opts));
     return _mapPartnerMoney(r, `el retiro de $${amount}`);
   }
-  return jugaygana.withdrawFromUser(username, amount, description, jugayganaUserId);
+  const rOld = await jugaygana.withdrawFromUser(username, amount, description, jugayganaUserId);
+  await _memAdjust(route, -amount, rOld); // #226 (N1-ii)
+  return rOld;
 }
 
 /**
@@ -370,8 +438,11 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
     });
     return _mapPartnerMoney(r, `el crédito de $${amount}`);
   }
-  if (opts && opts.noRetryAfterAmbiguous) return jugaygana.creditUserBalance(username, amount, jugayganaUserId, { noRetryAfterAmbiguous: true }); // #225e (premios de sorteos)
-  return jugaygana.creditUserBalance(username, amount, jugayganaUserId);
+  const rOld = (opts && opts.noRetryAfterAmbiguous)
+    ? await jugaygana.creditUserBalance(username, amount, jugayganaUserId, { noRetryAfterAmbiguous: true }) // #225e (premios de sorteos)
+    : await jugaygana.creditUserBalance(username, amount, jugayganaUserId);
+  await _memAdjust(route, +amount, rOld); // #226 (N1-ii)
+  return rOld;
 }
 
 /** Igual que jugayganaMovements.makeBonus + `opts`. */
@@ -381,7 +452,9 @@ async function makeBonus(username, amount, description = '', opts = {}) {
   if (route.provider === 'partner') {
     return creditUserBalance(username, amount, null, Object.assign({ description }, opts || {}));
   }
-  return jugayganaMovements.makeBonus(username, amount, description);
+  const rOld = await jugayganaMovements.makeBonus(username, amount, description);
+  await _memAdjust(route, +amount, rOld); // #226 (N1-ii)
+  return rOld;
 }
 
 // ------------------------------------------------------------
@@ -399,11 +472,19 @@ async function _partnerBalance(username, { fresh = true, retry = false, maxAttem
     available: r.available, locked: r.locked, bonusLocked: r.bonusLocked, claimableTotal: r.claimableTotal
   };
 }
-/** Mientras la carga en la nueva está pendiente, el saldo "debido" se muestra como saldo. */
-async function _pendingBalance(user) {
+/**
+ * Mientras la carga en la nueva está pendiente, el saldo "debido" se muestra como saldo.
+ * #226: también durante `withdrawing` (el retiro en la vieja está saliendo: leer la vieja daría el saldo entero o $0 según el
+ * instante). Se muestra SOLO lo del libro (`amount` = lo que se está trasladando), nunca sumado a una lectura de plataforma, y
+ * siempre con `migrating:true` + `available:0`: quien valida un retiro lo trata como "reintentá en un minuto".
+ */
+async function _pendingBalance(user, opts) {
   try {
     const m = await PlatformMigration.findOne({ userId: user.id, status: { $in: ['deposit_pending', 'running'] } }).lean();
-    if (m && (m.status === 'deposit_pending' || m.phase === 'withdrawn' || m.phase === 'depositing')) {
+    // `opts.rawDuringWithdraw` (lo pide quien CONFIRMA un descuento por saldo): durante `withdrawing` quiere la lectura real de la
+    // vieja (marcada `migrating`), como antes del #226, no el monto del libro.
+    const wdShown = m && m.phase === 'withdrawing' && !(opts && opts.rawDuringWithdraw);
+    if (m && (m.status === 'deposit_pending' || wdShown || m.phase === 'withdrawn' || m.phase === 'depositing')) {
       return { success: true, balance: Number(m.amount) || 0, available: 0, username: user.username, platform: 'migrating', migrating: true };
     }
   } catch (_) {}
@@ -416,13 +497,13 @@ async function _pendingBalance(user) {
  */
 async function getUserBalance(username, opts = {}) {
   const route = await routeFor(username);
-  if (route.migrating && route.user) { const p = await _pendingBalance(route.user); if (p) return p; }
+  if (route.migrating && route.user) { const p = await _pendingBalance(route.user, opts); if (p) return p; }
   if (route.provider === 'partner') return _partnerBalance(username, { fresh: !(opts && opts.display) });
   return _flagMigrating(await jugayganaMovements.getUserBalance(username), route);
 }
 async function getUserBalanceWithRetry(username, opts = {}) {
   const route = await routeFor(username);
-  if (route.migrating && route.user) { const p = await _pendingBalance(route.user); if (p) return p; }
+  if (route.migrating && route.user) { const p = await _pendingBalance(route.user, opts); if (p) return p; }
   if (route.provider === 'partner') {
     return _partnerBalance(username, { fresh: !(opts && opts.display), retry: true, maxAttempts: (opts && opts.maxAttempts) || 3, baseDelayMs: (opts && opts.baseDelayMs) || 500 });
   }
@@ -658,30 +739,144 @@ function _eligible(cfg, user, force) {
   return null;
 }
 
+// ============================================================
+// INVARIANTE DEL MOTOR (#226 carrera de `migrateUser` · #226 auditoría 4; plata real) — LEER ANTES DE TOCAR NADA DE ACÁ ABAJO.
+//
+//   (1) SOLTAR. El candado del usuario (`User.platformMigrating`) SOLO se suelta, y el libro (`PlatformMigration`) SOLO pasa a
+//       `failed` / `held`, desde un estado donde NO hay plata en tránsito — y esa decisión se toma con una ESCRITURA CONDICIONAL
+//       sobre el estado que se leyó (nunca "leo, decido y después escribo sin condición"). El candado se suelta con la FICHA
+//       (`platformMigratingAt`) del candado que se leyó / se puso: si ya es de otro intento, no se toca. No hay ningún
+//       `_unlockUser` sin ficha.
+//   (2) PONER. El candado SOLO se pone o se renueva cuando el libro —recién escrito con una condición que MATCHEÓ, o releído—
+//       dice que hay una mudanza viva o plata en tránsito. NUNCA después de una escritura condicional que no matcheó sin releer
+//       (así quedó un usuario YA MUDADO con candado para siempre: #226 A1). Además `_lockUser` no le pone candado a un usuario
+//       que ya es `partner` (su plata ya está en la nueva: no hay nada que proteger).
+//   (3) DUEÑO. Todo candado tiene un dueño que el TICK puede identificar y levantar en tiempo acotado; no existen candados que
+//       dependan de que el usuario vuelva a entrar:
+//         libro `running`                     → paso b (latido vencido ⇒ `_recoverStale`)
+//         libro `deposit_pending`             → paso a (termina la carga y suelta)
+//         libro `review` con ventana          → paso b0 (verifica por saldo; al vencer ⇒ persona, suelta)
+//         libro `failed`/`held` + tránsito    → paso b2 (sanación)
+//         cualquier otro (sin libro, `failed`/`held` en `check`, `review` ya pasada a una persona, `done` de un `partner`)
+//                                             → paso e (candado SIN DUEÑO de más de 10 min ⇒ se suelta con su ficha).
+//   (4) MEMORIA. Ningún camino cancela una mudanza con un retiro DUDOSO o RECHAZADO sin dejar en el libro la memoria
+//       (`wdFailBalance` = saldo de la vieja en ese momento, `wdFailAmount` = monto del retiro) que permite detectar un retiro
+//       que aterriza tarde: el intento siguiente compara el saldo y, si bajó ese monto, va a revisión en vez de mudar "lo que
+//       queda". La memoria solo se borra al pasar a `withdrawing` (un retiro nuevo: su resultado la reemplaza). La cancelación
+//       automática por "saldo intacto" exige DOS lecturas intactas separadas por `REVIEW_INTACT_GAP_MS`.
+//
+// "Plata en tránsito" = fase `withdrawing` (se está retirando o no se sabe), `withdrawn` / `depositing` (retirada de la
+// vieja y todavía no cargada en la nueva), o estado `deposit_pending` / `review`. Reglas que lo garantizan:
+//   1. Entrar a `withdrawing` es condicional a `{ status:'running', phase:'check' }` (`_migIf`). El que no matchea NO retira.
+//   2. Pasar a `failed` / `held` es condicional a `phase:'check'` (o a `running`+`withdrawing` para el DUEÑO del retiro
+//      cuando la vieja lo rechazó: es el único que sabe que no salió). Si no matchea: no se escribe y NO se suelta el candado.
+//   3. Después de un retiro CONFIRMADO el dueño deja `running` + `withdrawn` y re-pone el candado. Si no pudo anotarlo (otro
+//      proceso tomó el libro) relee: candado solo si el libro releído tiene plata en tránsito (`_lockIfTransit`).
+//   4. Un `running` siempre tiene latido (`lockedAt` desde el alta). Quien encuentra uno vencido lo RECLAMA (condicional
+//      al latido que leyó) y recién ahí lo recupera, releyendo la fase.
+//   5. Un `failed` / `held` con fase de tránsito (daño de la versión anterior) nunca se arranca de cero: se SANA
+//      (`_healInTransit`: a `deposit_pending` o a `review`).
+// Única excepción deliberada a (1) (#201, no es "en tránsito" dentro de la app): `_reviewToHuman` suelta el candado con el libro
+// todavía en `review` — el retiro dudoso no se pudo verificar solo, lo define una persona y mientras `review` bloquea
+// cualquier mudanza nueva de ese usuario.
+// El motor de residuos (`residualPhase`) sigue la misma regla con su propia ficha (`residualAt` del reclamo) y NO usa el candado
+// del usuario.
+// ============================================================
+const TRANSIT_PHASES = ['withdrawing', 'withdrawn', 'depositing'];
 async function _mig(userId, set, extra) {
   const upd = { $set: Object.assign({ lockedAt: new Date() }, set || {}) };
   if (extra) Object.assign(upd, extra);
   return PlatformMigration.findOneAndUpdate({ userId }, upd, { new: true });
 }
-async function _unlockUser(userId) {
-  await User.updateOne({ id: userId }, { $set: { platformMigrating: false, platformMigratingAt: null } }).catch(() => {});
+/** Igual que `_mig` pero CONDICIONAL: solo escribe si el libro sigue como dice `cond`. Devuelve el libro o null (no matcheó). */
+async function _migIf(userId, cond, set, extra) {
+  const upd = { $set: Object.assign({ lockedAt: new Date() }, set || {}) };
+  if (extra) Object.assign(upd, extra);
+  return PlatformMigration.findOneAndUpdate(Object.assign({ userId }, cond || {}), upd, { new: true });
 }
-async function _hold(user, reason, detail, alertText) {
+/**
+ * Pone / renueva el candado. ⚠️ Regla (2): llamar SOLO después de una escritura condicional del libro que haya MATCHEADO o de
+ * releer el libro y ver plata en tránsito (`_lockIfTransit`). #226: nunca a un usuario que ya es `partner` (ya mudado: su
+ * plata está en la nueva; un candado ahí no protege nada y no lo soltaba nadie).
+ */
+async function _lockUser(userId) {
+  await User.updateOne({ id: userId, platform: { $ne: 'partner' } }, { $set: { platformMigrating: true, platformMigratingAt: new Date() } }).catch(() => {});
+}
+/** ¿El libro dice que hay plata en tránsito (o una mudanza viva moviéndola)? La revisión que ya pasó a una persona NO lleva candado (#201). */
+function _bookInTransit(m) {
+  if (!m) return false;
+  if (m.status === 'deposit_pending') return true;
+  if (m.status === 'review') return m.reviewAutoUntil != null;
+  if (m.status === 'running' || m.status === 'failed' || m.status === 'held') return TRANSIT_PHASES.includes(m.phase);
+  return false;
+}
+/**
+ * #226 (regla 2): una escritura condicional del libro NO matcheó (otro proceso lo movió). Se RELEE y el candado se pone solo si el
+ * libro releído tiene plata en tránsito (su dueño es el tick). Si ya terminó (`done`) o quedó quieto, NO se pone ningún candado.
+ * Devuelve el resultado para el caller (`busy` salvo que el libro ya esté en un estado final / de espera).
+ */
+async function _lockIfTransit(userId) {
+  const cur = await PlatformMigration.findOne({ userId }).select('status phase reviewAutoUntil').lean().catch(() => null);
+  if (_bookInTransit(cur)) await _lockUser(userId);
+  if (!cur || cur.status === 'running') return { touched: false, status: 'busy' };
+  return { touched: cur.status === 'done', status: cur.status };
+}
+/**
+ * Suelta el candado. ⚠️ Llamar SOLO después de una escritura condicional del libro que haya matcheado (regla 2).
+ * `lockAt` (obligatorio) = la marca del candado que puso ESTE proceso: si otro lo re-tomó mientras tanto, no se le suelta el suyo.
+ */
+async function _unlockUser(userId, lockAt) {
+  // #226 (A4): SIEMPRE con ficha. Sin ficha no se suelta nada (antes, sin ficha, soltaba cualquier candado: también el de otro intento).
+  if (!lockAt) { logger.warn(`[platform] _unlockUser(${userId}) sin ficha: no se suelta nada (si quedó un candado sin dueño lo levanta el tick)`); return; }
+  await User.updateOne({ id: userId, platformMigrating: true, platformMigratingAt: lockAt }, { $set: { platformMigrating: false, platformMigratingAt: null } }).catch(() => {});
+}
+/**
+ * #226 (A4): para quien NO tomó el candado (tick, panel, frenos previos al candado). `_readLock` lee la ficha ANTES de la escritura
+ * condicional del libro y `_unlockUserAs` suelta solo si el candado sigue siendo ESE: si entre medio otro intento lo re-tomó
+ * (ficha nueva), no se le suelta el suyo. Sin lectura (base caída) o sin candado al leer ⇒ no se toca nada (si quedó un candado
+ * sin dueño lo levanta el paso e del tick).
+ */
+async function _readLock(userId) {
+  try { return await User.findOne({ id: userId }).select('id platformMigrating platformMigratingAt').lean(); } catch (_) { return null; }
+}
+async function _unlockUserAs(userId, read) {
+  if (!read || read.platformMigrating !== true) return;
+  await User.updateOne({ id: userId, platformMigrating: true, platformMigratingAt: read.platformMigratingAt || null },
+    { $set: { platformMigrating: false, platformMigratingAt: null } }).catch(() => {});
+}
+// Estados desde los que se puede frenar/fallar: nada en tránsito. `own` = el proceso tiene el candado del usuario y puso el
+// libro en `running` (camino normal); sin `own` (frenos previos al candado) vale cualquier estado quieto en fase `check`.
+function _safeCond(own, fromPhase) {
+  if (fromPhase === 'withdrawing') return { status: 'running', phase: 'withdrawing' };
+  return own ? { status: 'running', phase: 'check' } : { status: { $in: ['running', 'failed', 'held'] }, phase: 'check' };
+}
+const _BUSY = Object.freeze({ touched: false, status: 'busy' });
+/**
+ * Frena la mudanza (`held`). ctx: { own, lockAt, fromPhase }. Si el libro ya no está donde este proceso lo dejó
+ * (otro lo tocó) NO escribe, NO suelta el candado y devuelve `busy`.
+ */
+async function _hold(user, reason, detail, alertText, ctx = {}) {
   const prev = await PlatformMigration.findOne({ userId: user.id }).lean();
   const firstTime = !prev || prev.status !== 'held' || prev.reason !== reason;
-  await _mig(user.id, { status: 'held', phase: 'check', reason, lastError: detail || null });
-  await _unlockUser(user.id);
+  const m = await _migIf(user.id, _safeCond(ctx.own, ctx.fromPhase), { status: 'held', phase: 'check', reason, lastError: detail || null });
+  if (!m) { logger.warn(`[platform] ${user.username}: no se frena (${reason}) — otro proceso cambió el estado de la mudanza`); return Object.assign({}, _BUSY); }
+  // #226 (A4): con candado propio se suelta con SU ficha; un freno previo al candado (sin `own`) solo suelta el candado que
+  // `user` tenía cuando se leyó (si otro proceso tomó uno nuevo mientras tanto, no se le saca).
+  if (ctx.own) await _unlockUser(user.id, ctx.lockAt); else await _unlockUserAs(user.id, user);
   if (firstTime && alertText) {
     await PlatformMigration.updateOne({ userId: user.id }, { $set: { alertedAt: new Date() } }).catch(() => {});
     await _alert(alertText);
   }
   return { touched: false, status: 'held', reason };
 }
-async function _failSoft(user, detail, extraSet) {
-  const m = await _mig(user.id, Object.assign({ status: 'failed', phase: 'check', lastError: String(detail || '').slice(0, 300) }, extraSet || {}), { $inc: { attempts: 1 } });
-  await _unlockUser(user.id);
+/** Falla sin plata movida (`failed`). Mismas condiciones que `_hold`. */
+async function _failSoft(user, detail, extraSet, ctx = {}) {
+  const m = await _migIf(user.id, _safeCond(true, ctx.fromPhase),
+    Object.assign({ status: 'failed', phase: 'check', lastError: String(detail || '').slice(0, 300) }, extraSet || {}), { $inc: { attempts: 1 } });
+  if (!m) { logger.warn(`[platform] ${user.username}: no se marca fallida (${String(detail || '').slice(0, 120)}) — otro proceso cambió el estado de la mudanza`); return Object.assign({}, _BUSY, { error: detail }); }
+  await _unlockUser(user.id, ctx.lockAt);
   // #201: una mudanza que falla una y otra vez no puede pasar desapercibida.
-  if (m && m.attempts === FAILED_ALERT_AFTER) {
+  if (m.attempts === FAILED_ALERT_AFTER) {
     await _alert(`⚠️ La mudanza de @${user.username} ya falló ${m.attempts} veces seguidas (${String(detail || '').slice(0, 200)}). No se movió plata y sigue operando en la plataforma vieja. Se sigue reintentando cada vez más espaciado; mirala en el panel → Mudanza.`);
   }
   return { touched: false, status: 'failed', error: detail };
@@ -689,18 +884,70 @@ async function _failSoft(user, detail, extraSet) {
 /**
  * #201 Retiro DUDOSO en la vieja: queda en revisión CON candado y el tick lo re-verifica por saldo durante
  * REVIEW_AUTO_MS. Recién si no se puede saber se libera el candado y se avisa a una persona.
+ * #226: condicional a `cond` (default: `running` + `withdrawing`). Si no matchea devuelve el estado real, sin tocar nada.
  */
-async function _toReview(userId, detail) {
-  await _mig(userId, { status: 'review', lastError: String(detail || '').slice(0, 300), reviewAutoUntil: new Date(Date.now() + REVIEW_AUTO_MS) });
-  await User.updateOne({ id: userId }, { $set: { platformMigrating: true, platformMigratingAt: new Date() } }).catch(() => {});
+async function _toReview(userId, detail, cond) {
+  const m = await _migIf(userId, cond || { status: 'running', phase: 'withdrawing' },
+    { status: 'review', lastError: String(detail || '').slice(0, 300), reviewAutoUntil: new Date(Date.now() + REVIEW_AUTO_MS), reviewIntactAt: null });
+  if (!m) {
+    const cur = await PlatformMigration.findOne({ userId }).select('status').lean().catch(() => null);
+    return { touched: !!(cur && cur.status === 'done'), status: (cur && cur.status && cur.status !== 'running') ? cur.status : 'busy' };
+  }
+  await _lockUser(userId);
   return { touched: false, status: 'review' };
 }
 async function _reviewToHuman(m) {
-  await PlatformMigration.updateOne({ userId: m.userId, status: 'review' }, { $set: { reviewAutoUntil: null } });
-  await _unlockUser(m.userId);
-  const txt = `🛑 MUDANZA de @${m.username} en REVISIÓN: JUGAYGANA no confirmó el retiro de ${_money(m.amount)} para trasladar el saldo y no se pudo verificar solo. NO se cargó nada en jugaygana.io. Mirá en JUGAYGANA si el retiro se hizo y resolvelo en el panel → Mudanza.`;
+  // #226: solo si SIGUE en revisión automática (otro —el panel, otra instancia— pudo resolverla recién: no se le suelta el candado).
+  const lk = await _readLock(m.userId); // #226 (A4): ficha leída ANTES de la escritura (si el panel la resuelve "sí se hizo" y re-pone candado, no se le suelta)
+  const upd = await PlatformMigration.updateOne({ userId: m.userId, status: 'review', reviewAutoUntil: { $ne: null } }, { $set: { reviewAutoUntil: null, reviewIntactAt: null } });
+  if (!upd || !upd.matchedCount) return;
+  await _unlockUserAs(m.userId, lk);
+  // #226 (A5): si la revisión nació de "el saldo bajó el monto de un retiro que figuraba no hecho", se repite la advertencia.
+  const warn = String(m.lastError || '').includes(WDFAIL_WARN) ? ` ${WDFAIL_WARN}` : '';
+  const txt = `🛑 MUDANZA de @${m.username} en REVISIÓN: JUGAYGANA no confirmó el retiro de ${_money(m.amount)} para trasladar el saldo y no se pudo verificar solo. NO se cargó nada en jugaygana.io. Mirá en JUGAYGANA si el retiro se hizo y resolvelo en el panel → Mudanza.${warn}`;
   await _alert(txt);
   await _note(m.userId, m.username, txt);
+}
+/**
+ * #226 SANACIÓN: un libro `failed` / `held` con fase de tránsito es daño de la carrera de la versión anterior (el retiro
+ * en la vieja se hizo —o pudo hacerse— y nadie cargó en la nueva). Nunca se arranca de cero:
+ *   · `withdrawn` / `depositing` → `deposit_pending` con candado y se termina la carga (misma reference, idempotente);
+ *   · `withdrawing`              → `review` con candado (se verifica por saldo / lo define una persona).
+ * Condicional al estado leído; avisa UNA vez (al convertirlo). Devuelve el resultado, o null si no había nada que sanar.
+ */
+async function _healInTransit(m) {
+  if (!m || (m.status !== 'failed' && m.status !== 'held') || !TRANSIT_PHASES.includes(m.phase)) return null;
+  if (m.phase === 'withdrawing') {
+    const r = await _toReview(m.userId, 'Sanación: la mudanza figuraba fallida con un retiro en JUGAYGANA a medias', { status: m.status, phase: 'withdrawing' });
+    if (r.status === 'review') {
+      logger.warn(`[platform] SANACIÓN ${m.username}: libro ${m.status}+withdrawing → review`);
+      await _alert(`🩹 Mudanza de @${m.username} SANADA: figuraba "${m.status}" con un retiro de ${_money(m.amount)} en la plataforma vieja a medias. Pasó a REVISIÓN (se verifica sola por saldo; si no se puede, resolvela en el panel → Mudanza). No se cargó nada todavía.`);
+    }
+    return r;
+  }
+  // #226 (libros escritos por el motor ANTERIOR, producción): en todas las versiones viejas la fase `withdrawn` solo se escribía tras
+  // un retiro CONFIRMADO (o con monto 0), así que `failed`/`held` + `withdrawn` = "retirado de la vieja, sin cargar". Lo único que el
+  // libro viejo NO garantiza es el MONTO cuando, además de la carrera, un tercer intento llegó a pedir su propio retiro y la vieja se
+  // lo rechazó (ese intento reescribió `amount` y dejó la memoria `wdFail*`). Esa huella —memoria presente, o sin `withdrawnAt`—
+  // no se carga sola: va a una PERSONA (revisión sin ventana automática, sin candado). El motor nuevo nunca deja esa combinación.
+  const amt = Number(m.amount) || 0;
+  if (amt >= MIN_MOVE_ARS && (Number(m.wdFailAmount) >= MIN_MOVE_ARS || !m.withdrawnAt)) {
+    const rv = await _migIf(m.userId, { status: m.status, phase: m.phase },
+      { status: 'review', reason: null, reviewAutoUntil: null, reviewIntactAt: null, lastError: 'Sanación: retiro de la vieja hecho y sin cargar, pero el libro no asegura el monto — lo define una persona' });
+    if (!rv) return Object.assign({}, _BUSY);
+    logger.warn(`[platform] SANACIÓN ${m.username}: libro ${m.status}+${m.phase} con monto dudoso → revisión a mano`);
+    const txt = `🩹 Mudanza de @${m.username} para RESOLVER A MANO: figuraba "${m.status}" con un retiro ya hecho en la plataforma vieja y sin cargar en jugaygana.io, pero el libro no asegura el monto (anota ${_money(amt)}). NO se cargó nada. Mirá en el historial de JUGAYGANA el retiro "Traslado de saldo a jugaygana.io" de ese usuario: si es de ${_money(amt)}, respondé "sí se hizo" en el panel → Mudanza (se carga solo); si es por otro monto, cargale ESE monto a mano en jugaygana.io y respondé "no se hizo".`;
+    await _alert(txt);
+    await _note(m.userId, m.username, txt);
+    return { touched: false, status: 'review' };
+  }
+  const c = await _migIf(m.userId, { status: m.status, phase: m.phase },
+    { status: 'deposit_pending', phase: 'withdrawn', reason: null, depositClaimAt: null, lastError: 'Sanación: figuraba fallida con el retiro de la vieja ya hecho' });
+  if (!c) return Object.assign({}, _BUSY);
+  await _lockUser(m.userId);
+  logger.warn(`[platform] SANACIÓN ${m.username}: libro ${m.status}+${m.phase} → deposit_pending (${_money(m.amount)})`);
+  await _alert(`🩹 Mudanza de @${m.username} SANADA: figuraba "${m.status}" pero ya se le habían retirado ${_money(m.amount)} de la plataforma vieja sin cargarlos en jugaygana.io. Se está cargando ahora con la referencia ${m.reference || `vip-mig-${m.userId}-r${m.round || 1}`} (si jugaygana.io no responde, se reintenta sola).`);
+  return _finishDeposit(m.userId);
 }
 
 /**
@@ -734,7 +981,8 @@ async function _finishDeposit(userId) {
         { $set: { status: 'deposit_pending', phase: 'withdrawn', depositClaimAt: null, lockedAt: new Date(), lastError: `${r.code || ''} ${err}`.trim().slice(0, 300) }, $inc: { attempts: 1 } });
       if (!still) return { touched: false, status: 'busy', error: err };
       // El usuario queda con el candado puesto (no opera en ninguna de las dos hasta que entre).
-      await User.updateOne({ id: userId }, { $set: { platformMigrating: true, platformMigratingAt: new Date() } }).catch(() => {});
+      // #226: por `_lockUser` (regla 2: la escritura de arriba matcheó; y nunca a uno que una vuelta anterior ya dejó `partner`).
+      await _lockUser(userId);
       if (r.code === 'insufficient_funds') {
         // El agente de la plataforma nueva se quedó sin fichas: se frenan las mudanzas nuevas.
         const cfg = await getMigrationConfig({ fresh: true });
@@ -839,55 +1087,83 @@ async function migrateUser(userId, opts = {}) {
     if (prev.status === 'done') return { touched: true, status: 'done' };
     if (prev.status === 'review') return { touched: false, status: 'review' };
     if (prev.status === 'deposit_pending') return _finishDeposit(userId);
+    // #226 (regla 5): `failed` / `held` con fase de tránsito = plata retirada (o a medias) sin cargar. NUNCA se arranca de cero.
+    if ((prev.status === 'failed' || prev.status === 'held') && TRANSIT_PHASES.includes(prev.phase)) return _healInTransit(prev);
     if (prev.status === 'held' && !force) {
       const autoRetry = prev.reason === 'not_in_new' || prev.reason === 'cap' || prev.reason === 'team_no_key';
       if (!autoRetry || age < HELD_RETRY_MS) return { touched: false, status: 'held', reason: prev.reason };
     }
-    if (prev.status === 'failed' && !force && age < _failedWaitMs(prev.attempts)) return { touched: false, status: 'failed' };
-    if (prev.status === 'running' && prev.lockedAt && (Date.now() - new Date(prev.lockedAt).getTime()) < LOCK_STALE_MS) {
-      return { touched: false, status: 'busy' };
+    // #226 (N1-i): con MEMORIA pendiente no se espera el backoff largo — cada minuto que el usuario sigue operando en la vieja es
+    // plata que puede quedar tapando un retiro que aterriza tarde. Solo la espera corta `_wdFailWaitMs` (el cortacorriente de
+    // arriba y `_failSoft` siguen valiendo: con la plataforma caída no se arranca nada).
+    const hasMem = Number(prev.wdFailAmount) >= MIN_MOVE_ARS;
+    if (hasMem) _memNote();
+    if (prev.status === 'failed' && !force && age < (hasMem ? _wdFailWaitMs(prev.attempts) : _failedWaitMs(prev.attempts))) return { touched: false, status: 'failed' };
+    if (prev.status === 'running') {
+      // #226 (regla 4): el latido es `lockedAt`; un libro viejo sin `lockedAt` usa su última escritura. Con latido fresco hay un
+      // proceso VIVO llevándola → `busy`. Vencido: se RECLAMA (condicional al latido leído: uno solo gana) y recién ahí se recupera.
+      const beat = new Date(prev.lockedAt || prev.updatedAt || prev.startedAt || 0).getTime();
+      if ((Date.now() - beat) < LOCK_STALE_MS) return { touched: false, status: 'busy' };
+      const mine = await PlatformMigration.findOneAndUpdate({ userId, status: 'running', lockedAt: prev.lockedAt || null }, { $set: { lockedAt: new Date() } });
+      if (!mine) return { touched: false, status: 'busy' };
+      return _recoverStale(prev);
     }
-    if (prev.status === 'running') return _recoverStale(prev);
   }
 
+  // #226 (regla 4): el libro NACE con latido y con su estado explícito (nunca hay un `running` sin `lockedAt`).
+  const bookNew = () => ({ id: uuidv4(), userId, username: user.username, startedAt: new Date(), status: 'running', phase: 'check', lockedAt: new Date() });
+
   if (!isValidPartnerUsername(user.username)) {
-    await PlatformMigration.updateOne({ userId }, { $setOnInsert: { id: uuidv4(), userId, username: user.username, startedAt: new Date() } }, { upsert: true });
+    await PlatformMigration.updateOne({ userId }, { $setOnInsert: bookNew() }, { upsert: true });
     return _hold(user, 'invalid_username', 'El username no cumple la regla de jugaygana.io (3 a 18 caracteres, solo letras, números y guion bajo)', null);
   }
 
   // Equipo (API key) con el que se crea / opera este usuario en la nueva.
   const team = teamOfUserDoc(user);
   if (team !== DEFAULT_TEAM && !(getTeam(team) && getTeam(team).key)) {
-    await PlatformMigration.updateOne({ userId }, { $setOnInsert: { id: uuidv4(), userId, username: user.username, startedAt: new Date() } }, { upsert: true });
-    await _mig(userId, { team });
+    await PlatformMigration.updateOne({ userId }, { $setOnInsert: bookNew() }, { upsert: true });
+    await PlatformMigration.updateOne({ userId, phase: 'check' }, { $set: { team } }).catch(() => {});
     return _hold(user, 'team_no_key', `El equipo ${teamName(team)} no tiene API key cargada`,
       `🔑 Mudanza de @${user.username} FRENADA: es del equipo ${teamName(team)} y ese equipo no tiene API key cargada. Cargala en el panel → Mudanza.`);
   }
 
   // 1) Candado atómico: una sola instancia muda a este usuario.
   const staleBefore = new Date(Date.now() - LOCK_STALE_MS);
+  const lockAt = new Date(); // ficha de ESTE candado: solo se suelta si sigue siendo el mismo (ver _unlockUser)
   const claimed = await User.findOneAndUpdate(
     { id: userId, platform: { $ne: 'partner' }, $or: [{ platformMigrating: { $ne: true } }, { platformMigratingAt: { $lt: staleBefore } }] },
-    { $set: { platformMigrating: true, platformMigratingAt: new Date() } },
+    { $set: { platformMigrating: true, platformMigratingAt: lockAt } },
     { new: true }
   ).select(ROUTE_FIELDS).lean();
   if (!claimed) return { touched: false, status: 'busy' };
   user = claimed;
+  const ctx = { own: true, lockAt };
+  // Hasta dónde llegó ESTE proceso (no lo que diga el libro: otro pudo tocarlo). Decide qué hace el `catch`.
+  //   'check' = no movió plata · 'withdrawing' = mandó el retiro y no sabe el resultado · 'withdrawn' = retiro confirmado
+  let stage = 'check';
 
   try {
-    await PlatformMigration.updateOne({ userId }, {
-      $setOnInsert: { id: uuidv4(), userId, username: user.username, startedAt: new Date() }
-    }, { upsert: true });
-    await _mig(userId, { status: 'running', phase: 'check', reason: null, trigger: opts.trigger || null, by: opts.by || null, username: user.username, team });
+    await PlatformMigration.updateOne({ userId }, { $setOnInsert: bookNew() }, { upsert: true });
+    // #226: el arranque es CONDICIONAL a un libro quieto (fase `check`). Si entre la lectura de `prev` y el candado otro
+    // proceso lo dejó con plata en tránsito, acá no se pisa nada: `busy`, y el candado queda puesto (es lo correcto con plata en tránsito).
+    const started = await _migIf(userId, { status: { $in: ['running', 'failed', 'held'] }, phase: 'check' },
+      { status: 'running', phase: 'check', reason: null, trigger: opts.trigger || null, by: opts.by || null, username: user.username, team });
+    if (!started) {
+      logger.warn(`[platform] ${user.username}: la mudanza ya está en curso con plata en tránsito — no se arranca de nuevo`);
+      return { touched: false, status: 'busy' };
+    }
+    // Datos del libro tal como quedó al arrancar (lectura fresca, no la de `prev`).
+    const round = Number(started.round) || 1;
+    const wfAmount = Number(started.wdFailAmount) || 0, wfBalance = Number(started.wdFailBalance) || 0;
 
     // 2) ¿Existe en la plataforma nueva?
     const lk = await girox.lookupPlayer(user.username);
-    if (lk.state === 'error') { _apiFail('jugaygana.io'); return await _failSoft(user, `jugaygana.io no respondió al buscar al jugador: ${girox.errToString(lk.error)}`); }
+    if (lk.state === 'error') { _apiFail('jugaygana.io'); return await _failSoft(user, `jugaygana.io no respondió al buscar al jugador: ${girox.errToString(lk.error)}`, null, ctx); }
     _apiOk();
     let newBalance = 0;
     if (lk.state === 'not_found') {
       if (!cfg.createMissing && !force) {
-        return await _hold(user, 'not_in_new', 'Todavía no existe en jugaygana.io (¿falta copiarlo?)', null);
+        return await _hold(user, 'not_in_new', 'Todavía no existe en jugaygana.io (¿falta copiarlo?)', null, ctx);
       }
       // Se crea en SU equipo (la key la elige keyResolver por el inicio del username), con una
       // clave provisoria: la real se replica en su próximo inicio de sesión y entra por el botón.
@@ -896,88 +1172,196 @@ async function migrateUser(userId, opts = {}) {
       if (!cr.success) {
         if (cr.alreadyExists) {
           return await _hold(user, 'foreign', `El nombre ya existe en jugaygana.io fuera del equipo ${teamName(team)}: esa key no lo ve`,
-            `🧭 Mudanza de @${user.username} FRENADA: ese nombre ya existe en jugaygana.io pero fuera del equipo ${teamName(team)} (esa key no lo ve). Revisá a qué equipo pertenece o movelo desde el panel de la plataforma.`);
+            `🧭 Mudanza de @${user.username} FRENADA: ese nombre ya existe en jugaygana.io pero fuera del equipo ${teamName(team)} (esa key no lo ve). Revisá a qué equipo pertenece o movelo desde el panel de la plataforma.`, ctx);
         }
-        return await _failSoft(user, `No se pudo crear en jugaygana.io: ${girox.errToString(cr.error)}`);
+        return await _failSoft(user, `No se pudo crear en jugaygana.io: ${girox.errToString(cr.error)}`, null, ctx);
       }
     } else {
       newBalance = Number(lk.player.balance) || 0;
       if (newBalance >= MIN_MOVE_ARS && !force) {
-        await _mig(userId, { newBalanceBefore: newBalance });
+        await _migIf(userId, { status: 'running', phase: 'check' }, { newBalanceBefore: newBalance });
         return await _hold(user, 'new_has_balance', `Ya tiene ${_money(newBalance)} en jugaygana.io`,
-          `⚠️ Mudanza de @${user.username} FRENADA: ya tiene ${_money(newBalance)} en jugaygana.io antes de mudarse (¿la copia vino con saldo?). No se movió nada. Revisalo en el panel → Mudanza.`);
+          `⚠️ Mudanza de @${user.username} FRENADA: ya tiene ${_money(newBalance)} en jugaygana.io antes de mudarse (¿la copia vino con saldo?). No se movió nada. Revisalo en el panel → Mudanza.`, ctx);
       }
     }
-    await _mig(userId, { newBalanceBefore: newBalance });
+    await _migIf(userId, { status: 'running', phase: 'check' }, { newBalanceBefore: newBalance });
     // El jugador existe en la nueva bajo ESTE equipo: queda fijo (aunque después cambie la tabla de inicios).
     if (user.partnerTeam !== team) { await User.updateOne({ id: userId }, { $set: { partnerTeam: team } }); _forgetTeam(user.username); }
 
     // 3) Saldo en la vieja.
     const bal = await jugayganaMovements.getUserBalanceWithRetry(user.username);
-    if (!bal || !bal.success) { _apiFail('JUGAYGANA'); return await _failSoft(user, `JUGAYGANA no respondió al leer el saldo: ${jugaygana.errToString(bal && bal.error)}`); }
+    if (!bal || !bal.success) { _apiFail('JUGAYGANA'); return await _failSoft(user, `JUGAYGANA no respondió al leer el saldo: ${jugaygana.errToString(bal && bal.error)}`, null, ctx); }
     const oldBalance = Number(bal.balance) || 0;
     const amount = _floor2(oldBalance);
+    const reference = `vip-mig-${userId}-r${round}`;
     // #201: el intento anterior terminó con la vieja "rechazando" el retiro. Si ahora el saldo bajó justo ese
     // monto, ese retiro en realidad SE HIZO: no se muda "lo que queda" (se perdería lo retirado) → revisión.
-    if (prev && Number(prev.wdFailAmount) >= MIN_MOVE_ARS) {
-      if (oldBalance <= Number(prev.wdFailBalance) - Number(prev.wdFailAmount) + 1) {
-        await _mig(userId, { phase: 'withdrawing', oldBalance: Number(prev.wdFailBalance), amount: Number(prev.wdFailAmount), reference: `vip-mig-${userId}-r${prev.round || 1}`, wdFailBalance: 0, wdFailAmount: 0 });
-        return await _toReview(userId, `El retiro anterior de ${_money(prev.wdFailAmount)} figuraba rechazado pero el saldo de la vieja bajó de ${_money(prev.wdFailBalance)} a ${_money(oldBalance)}`);
+    if (wfAmount >= MIN_MOVE_ARS) {
+      if (oldBalance <= wfBalance - wfAmount + 1) {
+        const t = await _migIf(userId, { status: 'running', phase: 'check' },
+          { phase: 'withdrawing', oldBalance: wfBalance, amount: wfAmount, reference, wdFailBalance: 0, wdFailAmount: 0 });
+        if (!t) return await _lostTurn(user, lockAt);
+        stage = 'withdrawing';
+        return await _toReview(userId, `El retiro anterior de ${_money(wfAmount)} figuraba NO hecho pero el saldo de la vieja bajó de ${_money(wfBalance)} a ${_money(oldBalance)}. ${WDFAIL_WARN}`);
       }
-      await _mig(userId, { wdFailBalance: 0, wdFailAmount: 0 });
+      // #226 (regla 4): la memoria NO se borra acá (antes sí: un freno por tope o un turno perdido después de este punto la
+      // perdía y un retiro que aterrizaba tarde ya no se detectaba). Se borra recién al pasar a `withdrawing` (retiro nuevo).
     }
+    // #226 (N1-iii): hay memoria y el saldo es MENOR al esperado sin llegar a "bajó justo ese monto" (p. ej. el retiro aterrizó
+    // y además ganó en el casino, o simplemente jugó y perdió): no se puede saber solo. La mudanza sigue, pero la memoria no se
+    // borra en silencio: queda la MARCA en el libro (`wdGap*`), sale en `migrationSuspects` / el contador de atención y se avisa.
+    const gapSet = (wfAmount >= MIN_MOVE_ARS && oldBalance < wfBalance - 1)
+      ? { wdGapOpen: true, wdGapAt: new Date(), wdGapBalance: oldBalance, wdGapExpected: wfBalance, wdGapAmount: wfAmount, wdGapAckBy: null, wdGapAckAt: null } : null;
+    const gapAlert = async () => {
+      if (!gapSet) return;
+      await _alert(`🔎 Mudanza de @${user.username} PARA MIRAR: un retiro anterior de ${_money(wfAmount)} en JUGAYGANA figuraba NO hecho; se esperaba un saldo de ${_money(wfBalance)} y se encontraron ${_money(oldBalance)} (${_money(wfBalance - oldBalance)} menos). La mudanza sigue con lo que hay. Si jugó y perdió es normal; si en el historial de JUGAYGANA ese retiro de ${_money(wfAmount)} figura HECHO, esa plata no se trasladó: cargásela a mano en jugaygana.io. Panel → Mudanza.`);
+    };
     if (amount > cfg.capARS && !force) {
-      await _mig(userId, { oldBalance });
+      await _migIf(userId, { status: 'running', phase: 'check' }, { oldBalance });
       return await _hold(user, 'cap', `Saldo ${_money(amount)} mayor al tope ${_money(cfg.capARS)}`,
-        `🔐 Mudanza de @${user.username} espera tu aprobación: tiene ${_money(amount)} (tope ${_money(cfg.capARS)}). Aprobala en el panel → Mudanza.`);
+        `🔐 Mudanza de @${user.username} espera tu aprobación: tiene ${_money(amount)} (tope ${_money(cfg.capARS)}). Aprobala en el panel → Mudanza.`, ctx);
     }
 
     // 4) Retirar TODO de la vieja (si hay algo que mover).
-    const round = (prev && prev.round) || 1;
-    const reference = `vip-mig-${userId}-r${round}`;
     if (amount >= MIN_MOVE_ARS) {
       // El estado 'withdrawing' se persiste ANTES de llamar: si el proceso muere acá, la
       // mudanza queda para revisión humana (nunca se reintenta sola un retiro dudoso).
-      await _mig(userId, { phase: 'withdrawing', oldBalance, amount, reference });
-      const w = await jugaygana.withdrawFromUser(user.username, amount, 'Traslado de saldo a jugaygana.io', user.jugayganaUserId || null);
-      if (!w || !w.success) {
-        if (w && w.ambiguous) return await _toReview(userId, jugaygana.errToString(w.error));
-        return await _failSoft(user, `JUGAYGANA rechazó el retiro: ${jugaygana.errToString(w && w.error)}`, { wdFailBalance: oldBalance, wdFailAmount: amount });
+      // #226 (regla 1): la transición es CONDICIONAL a `running` + `check`. Si no matchea, otro proceso cambió el estado
+      // (p. ej. la dio por colgada y soltó el candado): NO se retira. El candado no se toca: lo maneja quien cambió el estado.
+      const t = await _migIf(userId, { status: 'running', phase: 'check' }, Object.assign({ phase: 'withdrawing', oldBalance, amount, reference, wdFailBalance: 0, wdFailAmount: 0 }, gapSet || {}));
+      if (!t) {
+        logger.warn(`[platform] ${user.username}: otro proceso cambió el estado de la mudanza antes del retiro — no se retira nada`);
+        return await _lostTurn(user, lockAt);
       }
-      await _mig(userId, { phase: 'withdrawn', withdrawnAt: new Date(), oldTransferId: String((w.data && (w.data.transfer_id || w.data.transferId)) || '') || null });
+      stage = 'withdrawing';
+      await gapAlert();
+      // #226: `strictUnclear` (solo el motor): una respuesta sin formato reconocible se verifica por saldo en vez de tomarse como
+      // rechazo limpio, y tras un timeout se exigen más lecturas estables. El resto de los retiros de la app no cambia.
+      const w = await jugaygana.withdrawFromUser(user.username, amount, 'Traslado de saldo a jugaygana.io', user.jugayganaUserId || null, { strictUnclear: true });
+      if (!w || !w.success) {
+        if (w && w.ambiguous) return await _ownerWithdrawDoubt(user, { oldBalance, amount, reference }, jugaygana.errToString(w.error));
+        // Solo el dueño del retiro sabe que la vieja lo RECHAZÓ: condicional a `running` + `withdrawing`.
+        _memNote(); // #226: se va a escribir una memoria
+        return await _failSoft(user, `JUGAYGANA rechazó el retiro: ${jugaygana.errToString(w && w.error)}`, { wdFailBalance: oldBalance, wdFailAmount: amount }, { lockAt, fromPhase: 'withdrawing' });
+      }
+      stage = 'withdrawn';
+      // #226 (regla 3): retiro CONFIRMADO ⇒ la plata está en tránsito y eso manda: `running` + `withdrawn` y candado re-puesto.
+      const okW = await _ownerWithdrawn(user, { oldBalance, amount, reference }, String((w.data && (w.data.transfer_id || w.data.transferId)) || '') || null);
+      if (!okW) return { touched: false, status: 'busy' };
     } else {
-      await _mig(userId, { phase: 'withdrawn', oldBalance, amount: 0, reference, withdrawnAt: new Date() });
+      const t = await _migIf(userId, { status: 'running', phase: 'check' }, Object.assign({ phase: 'withdrawn', oldBalance, amount: 0, reference, withdrawnAt: new Date(), wdFailBalance: 0, wdFailAmount: 0 }, gapSet || {}));
+      if (!t) return await _lostTurn(user, lockAt);
+      stage = 'withdrawn';
+      await gapAlert();
     }
 
     // 5) y 6) Cargar en la nueva y marcar al usuario.
     return await _finishDeposit(userId);
   } catch (e) {
     logger.error(`[platform] migrateUser(${user && user.username}) excepción: ${e.message}`);
-    // Qué hacer con el candado depende de hasta dónde llegó.
-    const cur = await PlatformMigration.findOne({ userId }).lean().catch(() => null);
-    if (cur && cur.status === 'running') {
-      try { return await _recoverStale(cur, e.message); }
-      catch (e2) { logger.error(`[platform] no se pudo recuperar la mudanza de ${user && user.username}: ${e2.message} — queda con candado, la retoma el tick`); return { touched: false, status: 'busy', error: e.message }; }
+    // #201 / #226: qué hacer depende de hasta dónde llegó ESTE proceso (`stage`), y siempre con escritura condicional.
+    try {
+      if (stage === 'check') {
+        // No movió plata. Solo si el libro sigue en `running` + `check` pasa a fallida y se suelta SU candado.
+        const f = await _migIf(userId, { status: 'running', phase: 'check' }, { status: 'failed', phase: 'check', lastError: String(e.message || '').slice(0, 300) });
+        if (f) { await _unlockUser(userId, lockAt); return { touched: false, status: 'failed', error: e.message }; }
+        return Object.assign(await _lostTurn(user, lockAt), { error: e.message });
+      }
+      if (stage === 'withdrawing') {
+        // La excepción saltó con el retiro en vuelo: no se sabe si salió → revisión con candado.
+        const r = await _toReview(userId, e.message);
+        return Object.assign(r, { error: e.message });
+      }
+      // Retiro confirmado: carga pendiente CON candado; la termina el tick con la misma reference.
+      const dp = await _migIf(userId, { status: 'running', phase: { $in: TRANSIT_PHASES } }, { status: 'deposit_pending', phase: 'withdrawn', lastError: String(e.message || '').slice(0, 300) });
+      if (dp) { await _lockUser(userId); return { touched: false, status: 'deposit_pending', error: e.message }; }
+      // #226 (A1, regla 2): no matcheó ⇒ el libro ya no está `running` en tránsito. El caso real: la carga entró, el usuario quedó
+      // `partner` y la escritura final `done` SÍ se aplicó pero su respuesta se perdió (la excepción es esa). Poner el candado acá
+      // dejaba a un usuario ya mudado trabado para siempre. Se relee: candado solo si el libro releído tiene plata en tránsito.
+      return Object.assign(await _lockIfTransit(userId), { error: e.message });
+    } catch (e2) {
+      logger.error(`[platform] no se pudo recuperar la mudanza de ${user && user.username}: ${e2.message} — queda con candado, la retoma el tick`);
+      return { touched: false, status: 'busy', error: e.message };
     }
-    // #201: el candado SOLO se suelta si es seguro (no se movió plata). Con la plata en tránsito
-    // (deposit_pending / review) o sin poder leer el estado, el candado queda: lo resuelve el tick.
-    if (cur && (cur.status === 'failed' || cur.status === 'held')) await _unlockUser(userId);
-    else if (cur && cur.status !== 'deposit_pending' && cur.status !== 'review' && cur.phase === 'check') await _unlockUser(userId);
-    return { touched: false, status: cur ? cur.status : 'busy', error: e.message };
   }
 }
 
-/** Una mudanza "running" sin dueño (proceso muerto / excepción): decidir según la fase. */
-async function _recoverStale(m, detail) {
-  if (m.phase === 'withdrawn' || m.phase === 'depositing') {
-    await _mig(m.userId, { status: 'deposit_pending', phase: 'withdrawn', lastError: detail || 'se retomó una mudanza interrumpida' });
-    await User.updateOne({ id: m.userId }, { $set: { platformMigrating: true, platformMigratingAt: new Date() } }).catch(() => {});
-    return _finishDeposit(m.userId);
+/**
+ * #226: a ESTE proceso le cambiaron el libro mientras estaba en fase `check` (no movió plata). No escribe el libro. El candado
+ * del usuario lo maneja quien cambió el estado; solo si el libro quedó QUIETO (`failed` / `held` en `check`) y el candado sigue
+ * siendo el de este proceso (ficha `lockAt`) se suelta, para no dejar al usuario trabado sin plata en tránsito.
+ */
+async function _lostTurn(user, lockAt) {
+  try {
+    const cur = await PlatformMigration.findOne({ userId: user.id }).select('status phase').lean();
+    // #226 (A3): también si NO hay libro (el alta falló): sin libro no hubo retiro posible (el retiro exige una transición
+    // condicional sobre el libro), así que el candado propio no protege nada.
+    if (!cur || ((cur.status === 'failed' || cur.status === 'held') && cur.phase === 'check')) await _unlockUser(user.id, lockAt);
+  } catch (_) {}
+  return { touched: false, status: 'busy' };
+}
+
+// #226: estados del libro sobre los que el DUEÑO de un retiro puede anotar su resultado: el suyo (`running` + `withdrawing`),
+// o —si lo dieron por colgado mientras retiraba (más de 10 min sin latido)— una revisión o un libro quieto. Sobre un libro
+// con OTRA plata en tránsito o ya terminado no se pisa nada: se avisa a una persona con el monto exacto.
+function _ownerCond() {
+  return { $or: [{ status: 'running', phase: 'withdrawing' }, { status: 'review' }, { status: { $in: ['running', 'failed', 'held'] }, phase: 'check' }] };
+}
+/** Retiro CONFIRMADO en la vieja. true = anotado (`running` + `withdrawn`, candado re-puesto): seguir con la carga. */
+async function _ownerWithdrawn(user, wd, oldTransferId) {
+  const set = { status: 'running', phase: 'withdrawn', oldBalance: wd.oldBalance, amount: wd.amount, reference: wd.reference, withdrawnAt: new Date(), oldTransferId, reason: null, reviewAutoUntil: null };
+  let m = null, err = null;
+  for (let i = 0; i < 3 && !m; i++) { // la plata ya salió: una falla de la base al anotarlo se reintenta
+    try { m = await _migIf(user.id, _ownerCond(), set); err = null; if (!m) break; } catch (e) { err = e; await _sleep(300 * (i + 1)); }
   }
-  if (m.phase === 'withdrawing') return _toReview(m.userId, detail || 'el proceso se interrumpió mientras retiraba en JUGAYGANA');
-  await _mig(m.userId, { status: 'failed', phase: 'check', lastError: detail || 'mudanza interrumpida antes de mover plata' });
-  await _unlockUser(m.userId);
-  return { touched: false, status: 'failed' };
+  if (err) throw err; // sigue en `running` + `withdrawing` → el `catch` de migrateUser (stage 'withdrawn') la deja pendiente / el tick la manda a revisión
+  if (m) { await _lockUser(user.id); return true; }
+  await _lockIfTransit(user.id); // #226 (regla 2): la escritura NO matcheó ⇒ candado solo si el libro releído tiene plata en tránsito (no si ya está `done`)
+  logger.error(`[platform] ${user.username}: retiro de ${wd.amount} CONFIRMADO en la vieja pero el libro ya tiene otro movimiento en curso (ref ${wd.reference})`);
+  await _alert(`🛑 MUDANZA de @${user.username}: se CONFIRMÓ un retiro de ${_money(wd.amount)} en la plataforma vieja, pero su mudanza ya había sido tomada por otro proceso y no se pudo anotar. Esa plata NO se cargó sola en jugaygana.io: revisá su mudanza en el panel → Mudanza y, si no figura cargada, cargale ${_money(wd.amount)} a mano.`);
+  await _note(user.id, user.username, `🛑 Mudanza: retiro de ${_money(wd.amount)} confirmado en la plataforma vieja sin anotar en el libro (otro proceso había tomado la mudanza). Verificar y cargar a mano en jugaygana.io si falta.`);
+  return false;
+}
+/** Retiro DUDOSO en la vieja (no se sabe si salió): revisión con candado, con los datos del retiro para verificar por saldo. */
+async function _ownerWithdrawDoubt(user, wd, detail) {
+  const r = await _toReview(user.id, detail, _ownerCond());
+  if (r.status === 'review') {
+    await PlatformMigration.updateOne({ userId: user.id, status: 'review' }, { $set: { oldBalance: wd.oldBalance, amount: wd.amount, reference: wd.reference } }).catch(() => {});
+    return r;
+  }
+  await _lockIfTransit(user.id); // #226 (regla 2): ídem `_ownerWithdrawn`
+  logger.error(`[platform] ${user.username}: retiro DUDOSO de ${wd.amount} en la vieja y el libro ya tiene otro movimiento en curso (ref ${wd.reference})`);
+  await _alert(`🛑 MUDANZA de @${user.username}: JUGAYGANA no confirmó un retiro de ${_money(wd.amount)} y su mudanza ya había sido tomada por otro proceso. Mirá en JUGAYGANA si ese retiro se hizo y compará con lo cargado en jugaygana.io (panel → Mudanza).`);
+  return { touched: false, status: 'busy' };
+}
+
+/**
+ * Una mudanza "running" sin dueño (proceso muerto): decidir según la fase.
+ * #226: quien llama ya la RECLAMÓ (latido vencido + escritura condicional). Acá se RELEE el libro (la copia `m` puede ser
+ * vieja) y cada salida es una escritura condicional a la fase recién leída; si no matchea se relee una vez más y, si no, `busy`.
+ * Nunca escribe `failed` sobre `withdrawing` / `withdrawn` / `depositing`.
+ */
+async function _recoverStale(m, detail) {
+  for (let i = 0; i < 2; i++) {
+    const cur = await PlatformMigration.findOne({ userId: m.userId }).lean();
+    if (!cur) return { touched: false, status: 'none' };
+    if (cur.status !== 'running') return { touched: cur.status === 'done', status: cur.status };
+    if (cur.phase === 'withdrawn' || cur.phase === 'depositing') {
+      const c = await _migIf(m.userId, { status: 'running', phase: cur.phase }, { status: 'deposit_pending', phase: 'withdrawn', lastError: detail || 'se retomó una mudanza interrumpida' });
+      if (!c) continue;
+      await _lockUser(m.userId);
+      return _finishDeposit(m.userId);
+    }
+    if (cur.phase === 'withdrawing') {
+      const r = await _toReview(m.userId, detail || 'el proceso se interrumpió mientras retiraba en JUGAYGANA');
+      if (r.status === 'busy') continue;
+      return r;
+    }
+    const lk = await _readLock(m.userId); // #226 (A4): la ficha del candado del proceso colgado, leída ANTES de escribir
+    const f = await _migIf(m.userId, { status: 'running', phase: 'check' }, { status: 'failed', phase: 'check', lastError: detail || 'mudanza interrumpida antes de mover plata' });
+    if (f) { await _unlockUserAs(m.userId, lk); return { touched: false, status: 'failed' }; }
+  }
+  return { touched: false, status: 'busy' };
 }
 
 /** Disparo "abrió la app": en segundo plano, con throttle por usuario. Nunca tira. */
@@ -1045,19 +1429,45 @@ function migrateThenSyncPassword(userId, plainPassword) {
  *   withdrawn:true  → el retiro SÍ se hizo: se carga ese monto en la nueva y se muda.
  *   withdrawn:false → NO se hizo: vuelve a "failed" (se reintenta sola más tarde).
  */
-async function resolveReview(userId, { withdrawn, by } = {}) {
+async function resolveReview(userId, { withdrawn, by, confirmDropped } = {}) {
   const m = await PlatformMigration.findOne({ userId }).lean();
   if (!m || m.status !== 'review') return { ok: false, error: 'Esa mudanza no está en revisión.' };
   if (withdrawn === true) {
     const claimed = await PlatformMigration.findOneAndUpdate({ userId, status: 'review' },
       { $set: { status: 'deposit_pending', phase: 'withdrawn', by: by || null, withdrawnAt: new Date(), lockedAt: new Date(), reviewAutoUntil: null } }, { new: true });
     if (!claimed) return { ok: false, error: 'Otro proceso ya la tomó.' };
-    await User.updateOne({ id: userId }, { $set: { platformMigrating: true, platformMigratingAt: new Date() } });
+    await User.updateOne({ id: userId, platform: { $ne: 'partner' } }, { $set: { platformMigrating: true, platformMigratingAt: new Date() } }); // #226: nunca a un `partner` (igual que `_lockUser`)
     const r = await _finishDeposit(userId);
     return { ok: true, result: r };
   }
-  await PlatformMigration.updateOne({ userId, status: 'review' }, { $set: { status: 'failed', phase: 'check', by: by || null, reviewAutoUntil: null, lastError: 'Revisión: el retiro en JUGAYGANA NO se había hecho' } });
-  await _unlockUser(userId);
+  // #226: el candado solo se suelta si ESTA escritura sacó al libro de `review` (otro —el tick, otro admin— pudo resolverla
+  // recién como "sí se hizo": ahí hay plata en tránsito y el candado tiene que quedar).
+  // #226 (A2, regla 4): queda la MEMORIA del retiro dudoso. Una persona acaba de mirar y dice que hasta AHORA no se hizo; si
+  // aterriza después, el saldo de la vieja baja ese monto desde el valor de ahora ⇒ el próximo intento lo ve y va a revisión en
+  // vez de mudar "lo que queda". Por eso el saldo de referencia es el ACTUAL (si se guardara el de antes del retiro y el cliente
+  // jugó o retiró mientras tanto, cada intento volvería a revisión para siempre). Si no se puede leer, queda el del libro (lado
+  // seguro: a lo sumo vuelve a revisión una vez más).
+  // Y si el saldo actual YA bajó ese monto (compatible con que el retiro SÍ se hizo —o aterrizó entre que la persona miró y
+  // apretó—), el "no se hizo" NO se acepta a la primera: se devuelve `code:'BALANCE_DROPPED'` con los números y hay que
+  // confirmarlo (`confirmDropped:true`) después de mirar el historial. Sin esto, ese retiro se perdía sin aviso.
+  const wfAmount = Number(m.amount) || 0;
+  let wfBalance = Number(m.oldBalance) || 0;
+  if (wfAmount >= MIN_MOVE_ARS) {
+    const b = await jugayganaMovements.getUserBalance(m.username).catch(() => null);
+    if (b && b.success && Number.isFinite(Number(b.balance))) {
+      if (Number(b.balance) <= wfBalance - wfAmount + 1 && confirmDropped !== true) {
+        return { ok: false, code: 'BALANCE_DROPPED', oldBalance: wfBalance, balance: Number(b.balance), amount: wfAmount,
+          error: `El saldo en JUGAYGANA bajó de ${_money(wfBalance)} a ${_money(b.balance)}: es compatible con que el retiro de ${_money(wfAmount)} SÍ se hizo. Mirá el historial de JUGAYGANA: si el retiro figura, respondé "sí se hizo". Solo si estás seguro de que NO figura (el saldo bajó porque el cliente jugó o retiró) confirmá "no se hizo" de nuevo.` };
+      }
+      wfBalance = Number(b.balance);
+    }
+  }
+  const lk = await _readLock(userId); // #226 (A4): ficha leída antes de escribir
+  if (wfAmount >= MIN_MOVE_ARS) _memNote(); // #226: se va a escribir una memoria
+  const upd = await PlatformMigration.updateOne({ userId, status: 'review' }, { $set: { status: 'failed', phase: 'check', by: by || null, reviewAutoUntil: null, reviewIntactAt: null, lockedAt: new Date(),
+    wdFailBalance: wfAmount >= MIN_MOVE_ARS ? wfBalance : 0, wdFailAmount: wfAmount >= MIN_MOVE_ARS ? wfAmount : 0, lastError: 'Revisión: el retiro en JUGAYGANA NO se había hecho' } });
+  if (!upd || !upd.matchedCount) return { ok: false, error: 'Otro proceso ya la resolvió.' };
+  await _unlockUserAs(userId, lk);
   return { ok: true, result: { status: 'failed' } };
 }
 
@@ -1071,6 +1481,7 @@ async function migrationTick() {
     // #201: presupuesto de tiempo por vuelta. Con jugaygana.io caída cada carga pendiente puede tardar más de un
     // minuto en fallar: sin tope, una vuelta duraba media hora y frenaba todo lo demás (colgadas, residuos, cierres).
     const over = () => (Date.now() - now) > 45000;
+    await _memProbe(); // #226 (N1-ii): ¿queda alguna memoria de retiro pendiente? (una consulta por índice parcial)
 
     // b0) Retiros DUDOSOS en ventana de verificación automática (usuario con candado): se mira el saldo de la vieja.
     //     Saldo intacto = el retiro no se hizo → la mudanza se cancela sola y se reintenta en su próxima entrada.
@@ -1080,13 +1491,29 @@ async function migrationTick() {
       if (over()) break;
       const c = await PlatformMigration.findOneAndUpdate({ userId: m.userId, status: 'review', lockedAt: m.lockedAt || null }, { $set: { lockedAt: new Date() } });
       if (!c) continue;
+      const lk = await _readLock(m.userId); // #226 (A4): ficha del candado, leída antes de cualquier escritura
       const b = await jugayganaMovements.getUserBalance(m.username).catch(() => null);
       if (b && b.success && Math.abs(Number(b.balance) - Number(m.oldBalance)) <= 0.01) {
-        const done = await PlatformMigration.findOneAndUpdate({ userId: m.userId, status: 'review' },
-          { $set: { status: 'failed', phase: 'check', reviewAutoUntil: null, lastError: 'Verificado solo: el retiro en JUGAYGANA no se había hecho (saldo intacto). Se reintenta en su próxima entrada.' } });
-        if (done) { await _unlockUser(m.userId); logger.info(`[platform] retiro dudoso de ${m.username} verificado: NO se hizo → mudanza cancelada, se reintenta`); }
-      } else if (new Date(m.reviewAutoUntil).getTime() <= Date.now()) {
-        await _reviewToHuman(m);
+        // #226 (A2): UNA lectura intacta no alcanza (el retiro puede estar por aterrizar). La primera se anota en el libro
+        // (`reviewIntactAt`); recién otra lectura intacta al menos REVIEW_INTACT_GAP_MS después cancela — y deja la MEMORIA
+        // (regla 4) para que, si igual aterriza más tarde, el intento siguiente lo detecte.
+        const first = m.reviewIntactAt ? new Date(m.reviewIntactAt).getTime() : 0;
+        if (!first) {
+          await PlatformMigration.updateOne({ userId: m.userId, status: 'review', reviewAutoUntil: { $ne: null }, reviewIntactAt: null }, { $set: { reviewIntactAt: new Date() } });
+        } else if (Date.now() - first >= REVIEW_INTACT_GAP_MS) {
+          const wfA = Number(m.amount) || 0;
+          if (wfA >= MIN_MOVE_ARS) _memNote(); // #226: se va a escribir una memoria
+          const done = await PlatformMigration.findOneAndUpdate({ userId: m.userId, status: 'review', reviewIntactAt: m.reviewIntactAt },
+            { $set: { status: 'failed', phase: 'check', reviewAutoUntil: null, reviewIntactAt: null,
+              wdFailBalance: wfA >= MIN_MOVE_ARS ? (Number(m.oldBalance) || 0) : 0, wdFailAmount: wfA >= MIN_MOVE_ARS ? wfA : 0,
+              lastError: 'Verificado solo: el retiro en JUGAYGANA no se había hecho (saldo intacto en dos lecturas). Se reintenta en su próxima entrada.' } });
+          if (done) { await _unlockUserAs(m.userId, lk); logger.info(`[platform] retiro dudoso de ${m.username} verificado (dos lecturas): NO se hizo → mudanza cancelada, se reintenta`); }
+        }
+        // (con una sola lectura intacta se sigue esperando CON candado, aunque la ventana haya vencido: como mucho REVIEW_INTACT_GAP_MS más)
+      } else {
+        // El saldo cambió: la lectura intacta anterior ya no vale (si después vuelve a verse intacto, se cuentan dos de nuevo).
+        if (b && b.success && m.reviewIntactAt) await PlatformMigration.updateOne({ userId: m.userId, status: 'review', reviewIntactAt: m.reviewIntactAt }, { $set: { reviewIntactAt: null } }).catch(() => {});
+        if (new Date(m.reviewAutoUntil).getTime() <= Date.now()) await _reviewToHuman(m);
       }
     }
     // a) Cargas pendientes en la nueva: reintento idempotente (claim por lockedAt para no pisarse).
@@ -1098,12 +1525,20 @@ async function migrationTick() {
         { $set: { lockedAt: new Date() } });
       if (c) await _finishDeposit(m.userId).catch((e) => logger.warn(`[platform] reintento de carga de ${m.username}: ${e.message}`));
     }
-    // b) Mudanzas colgadas.
-    const stale = await PlatformMigration.find({ status: 'running', lockedAt: { $lt: new Date(now - LOCK_STALE_MS) } }).sort({ lockedAt: 1 }).limit(20).lean();
+    // b) Mudanzas colgadas. (#226: también un libro viejo `running` SIN `lockedAt`: su latido es la última escritura.)
+    const staleAt = new Date(now - LOCK_STALE_MS);
+    const stale = await PlatformMigration.find({ status: 'running', $or: [{ lockedAt: { $lt: staleAt } }, { lockedAt: null, updatedAt: { $lt: staleAt } }] }).sort({ lockedAt: 1 }).limit(20).lean();
     for (const m of stale) {
       if (over()) break;
-      const c = await PlatformMigration.findOneAndUpdate({ userId: m.userId, status: 'running', lockedAt: m.lockedAt }, { $set: { lockedAt: new Date() } });
+      const c = await PlatformMigration.findOneAndUpdate({ userId: m.userId, status: 'running', lockedAt: m.lockedAt || null }, { $set: { lockedAt: new Date() } });
       if (c) await _recoverStale(m).catch(() => {});
+    }
+    // b2) #226 SANACIÓN: libros `failed` / `held` con fase de tránsito (daño de la carrera de la versión anterior: retiro hecho
+    //     o a medias y nada cargado). Pasan a carga pendiente / revisión con candado y avisan una vez. Ver _healInTransit.
+    const hurt = await PlatformMigration.find({ status: { $in: ['failed', 'held'] }, phase: { $in: TRANSIT_PHASES } }).limit(20).lean();
+    for (const m of hurt) {
+      if (over()) break;
+      await _healInTransit(m).catch((e) => logger.warn(`[platform] sanación de ${m.username}: ${e.message}`));
     }
     // c) Plata que aparece en la vieja después de mudarse (apuesta que pagó tarde, carga que entró en el medio).
     //    #201: 5 revisiones (10 min, 1 h, 1 día, 1 semana, 1 mes) y el traslado es AUTOMÁTICO (mismo cuidado que la mudanza);
@@ -1145,6 +1580,43 @@ async function migrationTick() {
       const c = await PlatformMigration.findOneAndUpdate({ userId: m.userId, residualPhase: 'withdrawing', residualAlertedAt: null }, { $set: { residualAlertedAt: new Date() } });
       if (c) await _alert(`🛑 Residuo de @${m.username}: el traslado de ${_money(m.residualAmount)} desde la plataforma vieja quedó a medias (no se sabe si el retiro se hizo). NO se cargó nada en jugaygana.io. Verificá en JUGAYGANA; si el retiro SÍ se hizo, cargale ${_money(m.residualAmount)} en jugaygana.io con la referencia ${m.residualRef}.`);
     }
+    // c4) #226 (A5): reclamo de residuo vencido (`claiming`: todavía no se movió nada y el proceso que lo tomó murió). Se libera
+    //     con su ficha (`residualAt`): el dueño, si seguía vivo, ya no puede retirar (su paso a `withdrawing` es condicional a ella).
+    const rcl = await PlatformMigration.find({ residualPhase: 'claiming', residualAt: { $lt: staleAt } }).limit(10).lean();
+    for (const m of rcl) {
+      await PlatformMigration.updateOne({ userId: m.userId, residualPhase: 'claiming', residualAt: m.residualAt }, { $set: { residualPhase: null, residualAt: null } }).catch(() => {});
+    }
+    // e) #226 (A3 + red de A1, regla 3) CANDADOS SIN DUEÑO: usuario con candado de más de 10 min cuyo libro no tiene ningún paso de
+    //    este tick que lo vaya a soltar — sin libro, `failed` / `held` en `check`, `review` que ya pasó a una persona, o `done` de un
+    //    usuario ya `partner`. Aparecen si la base falla justo después de tomar el candado, si un `_unlockUser` no llegó, o si el
+    //    proceso murió en esa ventana. Se sueltan con su FICHA (si otro intento re-tomó el candado, no matchea). Los que SÍ tienen
+    //    dueño (running / deposit_pending / review con ventana / tránsito a sanar) no se tocan. Consulta por índice parcial; con
+    //    nadie con candado no devuelve nada.
+    if (!over()) {
+      const zq = { platformMigrating: true, platformMigratingAt: _zombieAfter ? { $lt: staleAt, $gt: _zombieAfter } : { $lt: staleAt } };
+      const locked = await User.find(zq).select('id username platform platformMigrating platformMigratingAt').sort({ platformMigratingAt: 1 }).limit(ZOMBIE_SCAN).lean();
+      let seen = 0;
+      for (const u of locked) {
+        if (over()) break;
+        seen++;
+        const bk = await PlatformMigration.findOne({ userId: u.id }).select('status phase reviewAutoUntil').lean();
+        let why = null;
+        if (!bk) why = 'sin libro de mudanza';
+        else if ((bk.status === 'failed' || bk.status === 'held') && bk.phase === 'check') why = `libro ${bk.status} sin plata en tránsito`;
+        else if (bk.status === 'review' && bk.reviewAutoUntil == null) why = 'revisión que ya pasó a una persona';
+        else if (bk.status === 'done' && u.platform === 'partner') why = 'usuario ya mudado';
+        if (!why) continue;
+        const rel = await User.updateOne({ id: u.id, platformMigrating: true, platformMigratingAt: u.platformMigratingAt }, { $set: { platformMigrating: false, platformMigratingAt: null } });
+        if (rel && (rel.modifiedCount || rel.nModified)) logger.warn(`[platform] candado SIN DUEÑO de ${u.username} soltado por el tick (${why}; puesto ${new Date(u.platformMigratingAt).toISOString()})`);
+      }
+      // Página llena y recorrida entera ⇒ la próxima pasada sigue desde ahí; si no, se vuelve a empezar desde el más viejo.
+      // #226 (N3): el cursor retrocede 1 ms para no saltear candados con la MISMA marca que el último de la página (la consulta
+      // usa `$gt`); los de ese milisegundo se vuelven a mirar. Si la página entera es de un solo milisegundo se avanza igual.
+      if (locked.length >= ZOMBIE_SCAN && seen >= locked.length) {
+        const firstAt = new Date(locked[0].platformMigratingAt).getTime(), lastAt = new Date(locked[locked.length - 1].platformMigratingAt).getTime();
+        _zombieAfter = new Date(lastAt > firstAt ? lastAt - 1 : lastAt);
+      } else _zombieAfter = null;
+    }
     // d) #198: cuentas viejas de usuarios ya mudados que todavía no se cerraron (incluye los mudados
     //    antes de existir esto, o con el interruptor apagado en su momento). El claim va en lockOldAccount.
     const cfgNow = await getMigrationConfig();
@@ -1173,7 +1645,7 @@ async function moveOldResidual(userId, by) {
   if (m.residualPhase === 'withdrawn') return _finishResidual(userId);
   if (m.residualPhase === 'claiming') { // todavía no se movió nada
     if (Date.now() - new Date(m.residualAt || 0).getTime() < 3 * 60 * 1000) return { ok: false, error: 'Ya hay un traslado en curso para este usuario.' };
-    await PlatformMigration.updateOne({ userId, residualPhase: 'claiming', residualAt: m.residualAt }, { $set: { residualPhase: null, residualAt: null } });
+    await PlatformMigration.updateOne({ userId, residualPhase: 'claiming', residualAt: m.residualAt || null }, { $set: { residualPhase: null, residualAt: null } });
   }
   if (m.residualPhase === 'withdrawing') {
     if (Date.now() - new Date(m.residualAt || 0).getTime() < LOCK_STALE_MS) return { ok: false, error: 'Ya hay un traslado en curso para este usuario.' };
@@ -1181,33 +1653,53 @@ async function moveOldResidual(userId, by) {
   }
   // Claim atómico ANTES de leer el saldo y de armar la reference (dos procesos a la vez —tick + botón del panel—
   // no pueden calcular la misma reference con datos viejos: el segundo retiro se perdería como "duplicado").
+  // #226: `claimAt` es la FICHA de este reclamo. Todo lo que este proceso escriba mientras está en 'claiming' es condicional a
+  // ella: si el reclamo venció (3 min) y otro lo tomó, este proceso no pisa ni libera el del otro, y NO retira.
+  const claimAt = new Date();
   const claim = await PlatformMigration.findOneAndUpdate(
     { userId, status: 'done', residualPhase: null },
-    { $set: { residualPhase: 'claiming', residualAmount: 0, residualRef: null, residualAt: new Date(), residualAlertedAt: null, by: by || null } }, { new: true });
+    { $set: { residualPhase: 'claiming', residualAmount: 0, residualRef: null, residualAt: claimAt, residualAlertedAt: null, by: by || null } }, { new: true });
   if (!claim) return { ok: false, error: 'Otro proceso ya está trasladando ese saldo.' };
-  const release = () => PlatformMigration.updateOne({ userId, residualPhase: 'claiming' }, { $set: { residualPhase: null, residualAt: null } }).catch(() => {});
+  const mineF = { userId, residualPhase: 'claiming', residualAt: claimAt };
+  const release = () => PlatformMigration.updateOne(mineF, { $set: { residualPhase: null, residualAt: null } }).catch(() => {});
   let bal;
   try { bal = await jugayganaMovements.getUserBalanceWithRetry(user.username); } catch (e) { bal = null; }
   if (!bal || !bal.success) { await release(); return { ok: false, error: 'JUGAYGANA no respondió al leer el saldo.' }; }
   const amount = _floor2(bal.balance);
-  if (amount < MIN_MOVE_ARS) { await PlatformMigration.updateOne({ userId, residualPhase: 'claiming' }, { $set: { residualPhase: null, residualAt: null, oldResidual: 0 } }); return { ok: true, amount: 0 }; }
+  if (amount < MIN_MOVE_ARS) { await PlatformMigration.updateOne(mineF, { $set: { residualPhase: null, residualAt: null, oldResidual: 0 } }); return { ok: true, amount: 0 }; }
   const round = (claim.round || 1) + 1; // del documento ya reclamado, no de una lectura anterior
   const reference = `vip-mig-${userId}-r${round}`;
   // Estado persistido ANTES de retirar (proceso que muere en el medio → revisión, nunca reintento a ciegas).
-  await PlatformMigration.updateOne({ userId, residualPhase: 'claiming' }, { $set: { residualPhase: 'withdrawing', residualAmount: amount, residualRef: reference, residualAt: new Date() } });
+  // #226: la transición a 'withdrawing' es CONDICIONAL al reclamo propio y se MIRA el resultado: sin estado persistido no se retira.
+  const wdSt = await PlatformMigration.findOneAndUpdate(mineF, { $set: { residualPhase: 'withdrawing', residualAmount: amount, residualRef: reference, residualAt: new Date() } }, { new: true });
+  if (!wdSt) return { ok: false, error: 'Otro proceso tomó el traslado de ese saldo. No se movió nada.' };
+  const wdF = { userId, residualPhase: 'withdrawing', residualRef: reference }; // el retiro en curso de ESTE proceso
   let w;
-  try { w = await jugaygana.withdrawFromUser(user.username, amount, 'Traslado de saldo residual a jugaygana.io', user.jugayganaUserId || null); }
+  try { w = await jugaygana.withdrawFromUser(user.username, amount, 'Traslado de saldo residual a jugaygana.io', user.jugayganaUserId || null, { strictUnclear: true }); } // #226: ver migrateUser
   catch (e) { w = { success: false, ambiguous: true, error: e.message }; } // excepción a mitad del retiro = no se sabe
   if (!w || !w.success) {
     if (w && w.ambiguous) {
-      await PlatformMigration.updateOne({ userId }, { $set: { residualAlertedAt: new Date() } });
+      await PlatformMigration.updateOne(wdF, { $set: { residualAlertedAt: new Date() } });
       await _alert(`🛑 Residuo de @${user.username}: JUGAYGANA no confirmó el retiro de ${_money(amount)}. NO se cargó nada en jugaygana.io. Verificá a mano; si el retiro SÍ se hizo, cargale ese monto en jugaygana.io con la referencia ${reference}.`);
       return { ok: false, ambiguous: true, error: 'JUGAYGANA no confirmó el retiro. Verificá a mano antes de repetir.' };
     }
-    await PlatformMigration.updateOne({ userId }, { $set: { residualPhase: null, residualAmount: 0, residualRef: null } });
+    // Rechazado: no salió plata. Se libera SOLO si sigue siendo este retiro (condicional).
+    await PlatformMigration.updateOne(wdF, { $set: { residualPhase: null, residualAmount: 0, residualRef: null } });
     return { ok: false, error: `JUGAYGANA rechazó el retiro: ${jugaygana.errToString(w && w.error)}` };
   }
-  await PlatformMigration.updateOne({ userId }, { $set: { residualPhase: 'withdrawn', residualAt: new Date(), round, oldResidual: 0 } });
+  // Retiro CONFIRMADO: la plata está en tránsito. Se anota 'withdrawn' sobre el retiro propio; si una persona lo "liberó" a mano
+  // mientras salía (estado limpio), se repone igual — nunca se pierde el rastro de plata retirada. Si ya hay OTRO traslado en
+  // curso con otra reference, no se pisa: se avisa con el monto y la reference para cargarlo desde el panel.
+  const wdSet = { residualPhase: 'withdrawn', residualAmount: amount, residualRef: reference, residualAt: new Date(), round, oldResidual: 0 };
+  let noted = await PlatformMigration.findOneAndUpdate(wdF, { $set: wdSet }, { new: true });
+  if (!noted) {
+    const wdSet2 = Object.assign({}, wdSet); delete wdSet2.round; // `round` va por $max (nunca baja; no puede ir a la vez en $set)
+    noted = await PlatformMigration.findOneAndUpdate({ userId, status: 'done', $or: [{ residualPhase: null }, { residualRef: reference }] }, { $set: wdSet2, $max: { round } }, { new: true });
+  }
+  if (!noted) {
+    await _alert(`🛑 Residuo de @${user.username}: se CONFIRMÓ un retiro de ${_money(amount)} en la plataforma vieja pero ya había otro traslado en curso y no se pudo anotar. Cargale ${_money(amount)} en jugaygana.io desde el panel → Mudanza con la referencia ${reference}.`);
+    return { ok: false, pendingDeposit: true, reference, amount, error: `Se retiró de la vieja y no se pudo anotar: cargalo con la referencia ${reference}.` };
+  }
   return _finishResidual(userId);
 }
 /** Carga en la nueva un residuo ya retirado de la vieja. Idempotente por `residualRef`. */
@@ -1235,8 +1727,30 @@ async function retryResidualDeposit(userId, amount, reference) {
   const user = await User.findOne({ id: userId }).select(ROUTE_FIELDS).lean();
   if (!user || user.platform !== 'partner') return { ok: false, error: 'El usuario no está mudado.' };
   if (!/^vip-mig-/.test(String(reference || '')) || !String(reference).includes(userId)) return { ok: false, error: 'Referencia inválida.' };
+  // #226 (A5): el monto y la referencia vienen del panel ⇒ se validan contra el LIBRO antes de mandar plata.
+  //   · la referencia tiene que ser EXACTAMENTE la de un residuo de este usuario: `vip-mig-<userId>-r<N>` con N entre 2 (la r1 es la
+  //     mudanza) y `round + 1` (la más alta que el motor pudo haber armado: un retiro confirmado que no se llegó a anotar);
+  //   · si el libro tiene ESE residuo anotado (`residualRef`), el monto tiene que ser el anotado (`residualAmount`).
+  const bk = await PlatformMigration.findOne({ userId }).lean();
+  if (!bk || bk.status !== 'done') return { ok: false, error: 'La mudanza de ese usuario no está terminada.' };
+  amount = Math.round(Number(amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount < MIN_MOVE_ARS) return { ok: false, error: 'Monto inválido.' };
+  reference = String(reference);
+  const pre = `vip-mig-${userId}-r`;
+  const rN = reference.startsWith(pre) && /^\d{1,6}$/.test(reference.slice(pre.length)) ? Number(reference.slice(pre.length)) : NaN;
+  if (!Number.isFinite(rN) || rN < 2 || rN > (Number(bk.round) || 1) + 1) return { ok: false, error: `Referencia inválida: no corresponde a un residuo de este usuario (se esperaba ${pre}2 … ${pre}${(Number(bk.round) || 1) + 1}).` };
+  if (bk.residualRef === reference && Number(bk.residualAmount) > 0 && Math.abs(Number(bk.residualAmount) - amount) > 0.01) {
+    return { ok: false, error: `El monto no coincide con el residuo anotado para esa referencia (${_money(bk.residualAmount)}).` };
+  }
   const r = await girox.depositToUser(user.username, amount, 'Saldo residual trasladado desde la plataforma anterior', reference, { noBonus: true });
-  if (r.success) await PlatformMigration.updateOne({ userId, residualRef: reference }, { $set: { residualPhase: null, residualAmount: 0, residualAt: null, residualAlertedAt: null } }).catch(() => {});
+  if (r.success) {
+    await PlatformMigration.updateOne({ userId, residualRef: reference }, { $set: { residualPhase: null, residualAmount: 0, residualAt: null, residualAlertedAt: null } }).catch(() => {});
+    // #226: esa reference YA se usó en jugaygana.io. El próximo residuo arma la suya con `round + 1`: si `round` no sube hasta
+    // el número de esta, el próximo traslado saldría con la MISMA reference, la plataforma lo tomaría por repetido y esa plata
+    // (ya retirada de la vieja) no se cargaría. `$max`: nunca baja.
+    const rn = Number((/-r(\d+)$/.exec(String(reference)) || [])[1]);
+    if (Number.isFinite(rn) && rn > 0) await PlatformMigration.updateOne({ userId }, { $max: { round: rn } }).catch(() => {});
+  }
   return r.success ? { ok: true, duplicate: !!r.duplicate } : { ok: false, error: girox.errToString(r.error) };
 }
 /**
@@ -1247,13 +1761,18 @@ async function retryResidualDeposit(userId, amount, reference) {
 async function resolveResidual(userId, { withdrawn, by } = {}) {
   const m = await PlatformMigration.findOne({ userId }).lean();
   if (!m || m.status !== 'done' || m.residualPhase !== 'withdrawing') return { ok: false, error: 'Ese usuario no tiene un traslado de residuo a medias.' };
+  // #226: "a medias" = el proceso que retiraba ya avisó que no pudo confirmar (`residualAlertedAt`) o lleva más de 10 min sin
+  // novedades. Antes de eso el retiro todavía está EN VUELO: resolverlo a mano ahora cargaría (o liberaría) plata de un retiro
+  // cuyo resultado está por llegar.
+  if (!m.residualAlertedAt && (Date.now() - new Date(m.residualAt || 0).getTime()) < LOCK_STALE_MS) return { ok: false, error: 'Ese traslado todavía está en curso. Esperá unos minutos: si no termina solo, vas a poder resolverlo acá.' };
   if (withdrawn === true) {
-    const c = await PlatformMigration.findOneAndUpdate({ userId, residualPhase: 'withdrawing' },
+    const c = await PlatformMigration.findOneAndUpdate({ userId, residualPhase: 'withdrawing', residualRef: m.residualRef || null },
       { $set: { residualPhase: 'withdrawn', residualAt: new Date(), residualAlertedAt: null, oldResidual: 0, by: by || null }, $inc: { round: 1 } });
     if (!c) return { ok: false, error: 'Otro proceso ya lo resolvió.' };
     return _finishResidual(userId);
   }
-  await PlatformMigration.updateOne({ userId, residualPhase: 'withdrawing' }, { $set: { residualPhase: null, residualAmount: 0, residualRef: null, residualAt: null, residualAlertedAt: null, by: by || null } });
+  const rel = await PlatformMigration.updateOne({ userId, residualPhase: 'withdrawing', residualRef: m.residualRef || null }, { $set: { residualPhase: null, residualAmount: 0, residualRef: null, residualAt: null, residualAlertedAt: null, by: by || null } });
+  if (!rel || !rel.matchedCount) return { ok: false, error: 'Otro proceso ya lo resolvió.' };
   return { ok: true, amount: 0, released: true };
 }
 
@@ -1273,6 +1792,77 @@ async function migrationStats() {
   const st = {}; for (const r of byStatus) st[r._id] = r.n;
   const held = {}; for (const r of heldByReason) held[r._id || 'otro'] = r.n;
   return { totalUsers, migratedUsers, pendingUsers: Math.max(0, totalUsers - migratedUsers), byStatus: st, heldByReason: held, byTeam, movedARS: (moved[0] && moved[0].total) || 0 };
+}
+// #226 (además de los avisos por Telegram) — cuántas mudanzas NECESITAN que alguien mire. Lo usa el contador
+// del ítem 🚚 Mudanza del panel. Consultas baratas: conteos por `status` (índice) y por `residualPhase` (índice).
+// Con la mudanza apagada, sin plataforma nueva cargada y sin ninguna mudanza registrada no consulta nada más
+// (`idle:true`: el panel deja de preguntar).
+async function migrationAttention() {
+  const cfg = await getMigrationConfig();
+  const out = { total: 0, review: 0, depositPending: 0, held: 0, heldCap: 0, residual: 0, pausedTeams: 0, paused: false, idle: false };
+  if (cfg.mode === 'off' && !partnerEnabled()) {
+    const any = await PlatformMigration.estimatedDocumentCount();
+    if (!any) { out.idle = true; return out; }
+  }
+  const stale = new Date(Date.now() - 2 * 60 * 1000); // un residuo recién empezado no es "a medias": se le da 2 minutos
+  const [review, depositPending, held, heldCap, residual, wdGap] = await Promise.all([
+    PlatformMigration.countDocuments({ status: 'review' }),
+    PlatformMigration.countDocuments({ status: 'deposit_pending' }),
+    PlatformMigration.countDocuments({ status: 'held' }),
+    PlatformMigration.countDocuments({ status: 'held', reason: 'cap' }),
+    PlatformMigration.countDocuments({ residualPhase: { $in: ['withdrawing', 'withdrawn'] }, residualAt: { $lt: stale } }),
+    PlatformMigration.countDocuments({ wdGapOpen: true }) // #226 (N1-iii): mudadas con saldo menor al esperado, sin mirar (índice parcial)
+  ]);
+  out.wdGap = wdGap;
+  out.review = review; out.depositPending = depositPending; out.held = held; out.heldCap = heldCap; out.residual = residual;
+  out.pausedTeams = Object.keys(cfg.pausedTeams || {}).length;
+  out.paused = cfg.paused === true && cfg.mode !== 'off'; // una pausa con la mudanza apagada no pide nada
+  out.total = review + depositPending + held + residual + wdGap + out.pausedTeams + (out.paused ? 1 : 0);
+  return out;
+}
+/**
+ * #226 (N1-iii, solo REPORTE): mudanzas hechas con una memoria de retiro pendiente y el saldo MENOR al esperado (`wdGap*`), todavía
+ * sin mirar (`wdGapOpen`). Consulta por índice parcial: sin marcas no examina nada.
+ */
+async function listWdGaps() {
+  const gaps = await PlatformMigration.find({ wdGapOpen: true })
+    .select('userId username status amount wdGapOpen wdGapAt wdGapBalance wdGapExpected wdGapAmount finishedAt').sort({ wdGapAt: -1 }).limit(500).lean();
+  for (const g of gaps) {
+    g.missing = Math.round(((Number(g.wdGapExpected) || 0) - (Number(g.wdGapBalance) || 0)) * 100) / 100;
+    g.what = `Un retiro anterior de ${_money(g.wdGapAmount)} en JUGAYGANA figuraba NO hecho; al mudar se esperaban ${_money(g.wdGapExpected)} y había ${_money(g.wdGapBalance)}. Mirar el historial de JUGAYGANA de ese usuario: si ese retiro figura HECHO, esos ${_money(g.wdGapAmount)} no se trasladaron (cargarlos a mano en jugaygana.io); si no figura, jugó / retiró y no hay nada que hacer.`;
+  }
+  return gaps;
+}
+/**
+ * #226 (solo REPORTE, no mueve plata): mudanzas TERMINADAS que pudieron sufrir la carrera de la versión anterior — retiro hecho
+ * en la vieja, libro pisado a "fallida" y, al volver a entrar, mudanza "de cero" con saldo 0 (la plata quedó en el cajero).
+ *   · `fuerte`: terminó con monto 0 pero el libro conserva el id de un retiro anterior en la vieja (`oldTransferId`): el camino
+ *     de monto 0 no retira, así que ese id solo puede venir de un retiro previo que nunca se cargó.
+ *   · `débil`: terminó con monto 0 y pasaron más de 60 s entre el alta del libro y el final (hubo un intento anterior). La
+ *     mayoría son usuarios sin saldo cuya primera vuelta falló por otra cosa: es una lista para MIRAR, no una prueba.
+ * Confirmación a mano: en la JUGAYGANA vieja, un retiro "Traslado de saldo a jugaygana.io" de ese usuario sin una carga
+ * "Saldo trasladado desde la plataforma anterior" con la reference `vip-mig-<userId>-r<round>` en jugaygana.io.
+ * (Los que todavía NO volvieron a entrar quedaron `failed` + fase `withdrawn`: esos los repara solo `_healInTransit`.)
+ */
+async function migrationSuspects({ limit = 300 } = {}) {
+  const rows = await PlatformMigration.find({ status: 'done', amount: { $lt: MIN_MOVE_ARS } })
+    .select('userId username amount oldBalance oldTransferId reference round startedAt withdrawnAt finishedAt trigger').sort({ finishedAt: -1 }).limit(20000).lean();
+  const out = [];
+  for (const m of rows) {
+    const gap = (m.finishedAt && m.startedAt) ? (new Date(m.finishedAt).getTime() - new Date(m.startedAt).getTime()) : 0;
+    const why = m.oldTransferId ? 'fuerte' : (gap > 60000 ? 'débil' : null);
+    if (why) out.push(Object.assign({ why, gapSec: Math.round(gap / 1000) }, m));
+  }
+  out.sort((a, b) => (a.why === b.why ? 0 : (a.why === 'fuerte' ? -1 : 1)));
+  const pending = await PlatformMigration.countDocuments({ status: { $in: ['failed', 'held'] }, phase: { $in: TRANSIT_PHASES } });
+  const gaps = await listWdGaps(); // #226 (N1-iii)
+  return { memoryGaps: gaps, gapOpen: gaps.length, strong: out.filter((x) => x.why === 'fuerte').length, weak: out.filter((x) => x.why === 'débil').length, healPending: pending, suspects: out.slice(0, Math.min(2000, Math.max(1, Number(limit) || 300))) };
+}
+/** #226 (N1-iii): una persona ya miró la marca de "saldo menor al esperado" de esa mudanza ⇒ sale del contador (los datos quedan). */
+async function ackWdGap(userId, by) {
+  const r = await PlatformMigration.updateOne({ userId: String(userId), wdGapOpen: true }, { $set: { wdGapOpen: false, wdGapAckBy: by || null, wdGapAckAt: new Date() } }, { timestamps: false });
+  if (!r || !r.matchedCount) return { ok: false, error: 'Esa mudanza no tiene una marca pendiente (ya se miró).' };
+  return { ok: true };
 }
 async function listMigrations({ status, q, limit = 100 } = {}) {
   const f = {};
@@ -1303,6 +1893,7 @@ module.exports = {
   changeUserPasswordAsAdmin, syncPartnerPasswordOnLogin, createCasinoSession,
   // mudanza
   migrateUser, migrateInBackground, resolveReview, migrationTick, moveOldResidual, retryResidualDeposit, resolveResidual, lockOldAccount,
-  migrationStats, listMigrations,
+  migrationStats, migrationAttention, migrationSuspects, ackWdGap, listWdGaps, listMigrations,
+  _internals: { _recoverStale, _healInTransit, TRANSIT_PHASES, _lockIfTransit, _bookInTransit, REVIEW_INTACT_GAP_MS, WDFAIL_WARN, ZOMBIE_SCAN, WDFAIL_RETRY_MS, WDFAIL_RETRY_MAX_MS, _wdFailWaitMs, _memMaybe, _memProbe, _memState: () => ({ any: _memAny, probedAt: _memProbedAt, notedAt: _memNotedAt }), _memReset: () => { _memAny = null; _memProbedAt = 0; _memNotedAt = 0; }, _memNote, _breakerSet: (untilMs) => { _breakerUntil = Number(untilMs) || 0; }, _zombieReset: () => { _zombieAfter = null; } }, // solo para los tests en frío (scripts/test-platform-migration.js)
   MIGRATING_MSG
 };

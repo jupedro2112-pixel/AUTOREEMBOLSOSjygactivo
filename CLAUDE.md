@@ -99,6 +99,28 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `plat.withdrawable(saldo)`, no `saldo.balance`; si el saldo viene con `migrating:true` es "reintentá en un minuto", nunca "saldo
   insuficiente" (#201). El candado `User.platformMigrating` solo se suelta donde no hay plata en tránsito (ver ARCHITECTURE §10.3b).
   Test: `node scripts/test-platform-migration.js`.
+- **Motor de mudanza — escrituras CONDICIONALES (#226, plata real: la carrera del motor anterior dejó saldo retirado de JUGAYGANA y
+  nunca cargado en jugaygana.io):** en `src/services/platform.js` nada "lee, decide y después escribe sin condición". Todo cambio de
+  estado del libro va por `_migIf` (condicional a lo que se leyó); el candado del usuario se suelta SOLO con su ficha
+  (`_readLock` / `_unlockUserAs`) y desde un estado sin plata en tránsito; se pone SOLO si el libro releído lo justifica
+  (`_lockIfTransit`); un libro `failed`/`held` con fase `withdrawing`/`withdrawn`/`depositing` nunca se arranca de cero (`_healInTransit`).
+  Leer el comentario "INVARIANTE DEL MOTOR" antes de tocar el motor y correr el explorador de intercalados si se cambia algo
+  (ARCHITECTURE §10.3g). No acortar `LOCK_STALE_MS`, `REVIEW_AUTO_MS` ni `REVIEW_INTACT_GAP_MS`.
+- **Toda operación de plata NUEVA hacia la plataforma VIEJA dentro de la fachada llama a `_memAdjust(route, delta, result)` (#226):**
+  mantiene al día la memoria `wdFailBalance` de un retiro de mudanza dudoso/rechazado. Sin eso, una carga a la vieja tapa la baja de
+  un retiro que aterriza tarde y esa plata no se traslada. Hoy lo hacen `depositToUser`, `withdrawFromUser`, `creditUserBalance` y `makeBonus`.
+- **Excepción en un flujo de plata (#226):** un `catch` solo puede liberar la reserva / devolver el premio si la excepción trae
+  `platformNotSent === true` (la fachada la marca cuando falló ANTES de enviar). Cualquier otra excepción es AMBIGUA: reserva
+  conservada + `_alertMoneyAmbiguous(ctx, userId, username, monto, err, plataforma)` (el 6º parámetro nombra la plataforma en el aviso).
+- **Fueguito con reference ESTABLE (#226):** el premio en plata viaja como `vip-fire-<pendingCashRewardId>` (id guardado ANTES de
+  llamar a la plataforma). Un resultado ambiguo NO devuelve el premio a pendiente: queda FRENADO en `FireStreak.cashRewardHolds` hasta
+  que una persona lo resuelva (`/api/admin/fire/holds/resolve`, "ya entró" / "no entró") o, solo en jugaygana.io, el reintento con la
+  misma reference conteste `duplicate`. **Nunca volver a generar la reference por llamada ni reintentar solo un frenado de la JUGAYGANA
+  vieja** (ahí nada deduplica). No renombrar los comentarios `// #226 FUEGUITO — premio FRENADO` y `// ===== fin #226 FUEGUITO frenados =====`
+  de `server.js` (el test recorta el bloque por esos textos).
+- **Retiro estricto solo para el motor (#226):** `jugaygana.withdrawFromUser(..., { strictUnclear:true })` verifica por saldo una
+  respuesta que no es ni éxito ni rechazo explícito. Lo usa SOLO la mudanza (y sus residuos); no prenderlo en los retiros de clientes
+  sin que el owner lo pida (cambia cuándo un retiro queda "ambiguo").
 - **Rollover por tipo de regalo (#205):** todo regalo/bono nuevo pasa `opts.rolloverFlow` (`refund`/`fire`/`roulette`/`bonoAuto`/`bonoManual`,
   o uno nuevo sumado a `GIFT_ROLLOVER_FLOWS` en server.js) a `plat.creditUserBalance/makeBonus`; el owner lo prende/apaga en COMANDOS.
   Sin flujo cae al rollover global. Plata del cliente (devolución, comisión) sigue con `ignoreGlobalRollover:true`.

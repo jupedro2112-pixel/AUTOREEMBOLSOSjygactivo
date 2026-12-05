@@ -477,6 +477,20 @@ const recalc = async () => { const r = await call('POST /api/admin/sorteos/recal
       at('2027-01-20T12:00:00Z'); ms1 = await go(null); plat.oldHook = () => ({ success: true, wagered: 30000 }); later(60); ms1 = await go(ms1); assert.ok(ms1.oldFinal === true && ms1.oldWag === 30000 && ms1.oldEmptyC === 0 && ms1.oldEmptyAt === null);
       plat.readsOldPlay = kr; plat.oldHook = null;
     }
+    { // #226 (B7): la lectura UNICA de un mudado no se pide hasta 3 h despues de la mudanza (lo ultimo jugado tarda en figurar)
+      const kr = plat.readsOldPlay; plat.readsOldPlay = () => true; let asks = 0; plat.oldHook = () => { asks++; return { success: true, wagered: 60000 }; };
+      const mv = { id: 'mud7', username: 'mud7', role: 'user', platform: 'partner', jugayganaUserId: 78, platformMigratedAt: new RealDate('2027-01-20T12:00:00Z') }; users.push(mv);
+      const mc = [{ _id: 'mud7', username: 'mud7' }]; const prev0 = { plat: 'old', oldWag: 40000, oldAt: '2027-01-20T10:00:00.000Z' };
+      const go = async (st, untilD) => (await ctx._sorteoStats(mc, P, untilD || new RealDate(Math.min(fixed.getTime(), P.end.getTime())), new Map([['mud7', { stat: st }]]), 'nadie', new Set()));
+      at('2027-01-20T13:00:00Z'); let z = await go(prev0); assert.ok(asks === 0 && z.rows.get('mud7').st.oldFinal === false && z.rows.get('mud7').st.oldWag === 40000 && z.info.oldBackoff === 1, 'B7: 1 h despues de mudarse NO se pide la lectura unica: ' + JSON.stringify(z.info));
+      at('2027-01-20T14:59:00Z'); z = await go(z.rows.get('mud7').st); assert.ok(asks === 0 && z.rows.get('mud7').st.oldFinal === false, 'B7: a las 2 h 59 tampoco');
+      at('2027-01-20T15:01:00Z'); z = await go(z.rows.get('mud7').st); assert.ok(asks >= 1 && z.rows.get('mud7').st.oldFinal === true && z.rows.get('mud7').st.oldWag === 60000, 'B7: pasadas las 3 h se lee y queda final');
+      // mudado DESPUES del cierre: la espera tiene tope total (6 h desde el cierre), no 3 h desde cada mudanza tardia
+      const endMs = P.end.getTime(); mv.platformMigratedAt = new RealDate(endMs + 5 * 3600000); asks = 0;
+      at(new RealDate(endMs + 5.5 * 3600000).toISOString()); z = await go(prev0, new RealDate(P.end)); assert.ok(asks === 0 && z.rows.get('mud7').st.oldFinal === false, 'B7: mudado 5 h despues del cierre, a las 5 h 30 todavia espera');
+      at(new RealDate(endMs + 6 * 3600000 + 60000).toISOString()); z = await go(prev0, new RealDate(P.end)); assert.ok(asks >= 1 && z.rows.get('mud7').st.oldFinal === true, 'B7: a las 6 h del cierre se lee (tope total), sin esperar 3 h desde la mudanza');
+      plat.readsOldPlay = kr; plat.oldHook = null;
+    }
     // M1: un ANOTADO que pasó días sin leerse ⇒ se pide el acumulado al fin de cada día faltante y va día por día (`cumFill`)
     at('2027-01-15T15:00:00Z'); const byDay = { '2027-01-11': 120000, '2027-01-12': 200000, '2027-01-13': 200000, '2027-01-14': 310000 }; const asked = [];
     // #225c (C1): el doble responde por INSTANTE (apuestas con hora argentina). La de las 22:30 del día 11 es del día 11: con el

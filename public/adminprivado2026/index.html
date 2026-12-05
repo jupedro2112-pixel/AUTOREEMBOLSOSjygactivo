@@ -106,6 +106,7 @@
                 <a href="#" class="nav-item nav-item-mudanza" data-section="mudanza" style="display:none" title="Pasar a los usuarios de la plataforma vieja a jugaygana.io">
                     <span>🚚</span>
                     <span>Mudanza</span>
+                    <span id="mudAttentionBadge" class="badge hidden">0</span>
                 </a>
                 <a href="#" class="nav-item" data-section="datos">
                     <span class="icon icon-chart"></span>
@@ -1349,6 +1350,22 @@
                         <button class="btn" onclick="loadMudanzaSection()">Actualizar</button>
                     </div>
                     <div id="mudList" style="overflow-x:auto;"></div>
+
+                    <!-- #226: premios en plata del fueguito cuya acreditación no se pudo confirmar (solo admin general) -->
+                    <div class="panel-subheader" style="margin-top:18px;"><h3>🔥 Premios de fueguito frenados</h3></div>
+                    <p style="color:#aaa;font-size:12px;line-height:1.6;margin:6px 0 10px;">Premios en plata del fueguito que la plataforma <b>no confirmó</b> (pudieron haber entrado o no). Mirá el saldo y el historial del cliente en la plataforma indicada y resolvé: <b>Ya entró</b> lo da por pagado sin mandar plata; <b>No entró</b> lo deja otra vez pendiente para que el cliente lo reclame hoy.</p>
+                    <div id="fireHoldsList" style="overflow-x:auto;"></div>
+
+                    <!-- #226: mudanzas hechas con un retiro anterior "no hecho" y el saldo MENOR al esperado (solo admin general) -->
+                    <div class="panel-subheader" style="margin-top:18px;"><h3>🔎 Mudanzas para mirar (saldo menor al esperado)</h3></div>
+                    <p style="color:#aaa;font-size:12px;line-height:1.6;margin:6px 0 10px;">Usuarios que se mudaron teniendo un retiro anterior en JUGAYGANA que figuraba <b>no hecho</b>, con menos saldo del esperado. Puede ser que jugó y perdió (no hay nada que hacer) o que ese retiro <b>sí</b> se hizo tarde y esa plata no se trasladó. Mirá el historial de JUGAYGANA del usuario: si el retiro figura hecho, cargale ese monto a mano en jugaygana.io. Después tocá "Ya lo miré".</p>
+                    <div id="mudGapsList" style="overflow-x:auto;"></div>
+
+                    <!-- #226: mudanzas TERMINADAS con monto 0 que pudieron sufrir la carrera del motor anterior (solo lectura, solo admin general) -->
+                    <div class="panel-subheader" style="margin-top:18px;"><h3>🕵️ Mudanzas sospechosas (motor anterior)</h3></div>
+                    <p style="color:#aaa;font-size:12px;line-height:1.6;margin:6px 0 10px;">Usuarios que figuran <b>mudados con $0</b> y cuya mudanza tuvo un intento anterior. Con el motor anterior, dos entradas a la vez podían dejar el saldo <b>retirado de JUGAYGANA y nunca cargado en jugaygana.io</b>. Esta lista no mueve plata: para cada uno mirá en JUGAYGANA si hay un retiro "Traslado de saldo a jugaygana.io" y en jugaygana.io si existe la carga con esa reference; si falta, cargásela a mano. <b>FUERTE</b> = el libro conserva el id de ese retiro.</p>
+                    <button class="btn" onclick="loadMudSuspects()">Buscar sospechosas</button>
+                    <div id="mudSuspectsList" style="overflow-x:auto;margin-top:8px;"></div>
                 </div>
             </section>
 

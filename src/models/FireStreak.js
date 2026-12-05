@@ -64,10 +64,31 @@ const fireStreakSchema = new mongoose.Schema({
   pendingCashRewardDate: {
     type: String,
     default: ''
+  },
+  // #226: id ESTABLE del premio pendiente. Nace con el premio (o en su primer reclamo si es anterior a esto) y arma la
+  // reference `vip-fire-<id>` que viaja a jugaygana.io: un reintento del MISMO premio manda la misma y no acredita dos veces.
+  // Se limpia cuando el premio queda pagado; un premio nuevo siempre estrena id.
+  pendingCashRewardId: {
+    type: String,
+    default: ''
+  },
+  // #226: premios FRENADOS — la plataforma no confirmó la acreditación (`ambiguous`): pudo haber entrado o no. No vuelven a
+  // quedar reclamables a ciegas. Cada uno: { id, ref, amount, day, desc, date, platform:'partner'|'jugaygana'|'unknown', at, error,
+  // retryAt } (`retryAt` #226 = último reintento reclamado; `unknown` = la llamada tiró una excepción y no se pudo leer la plataforma).
+  // Se resuelven solos (reintento en jugaygana.io) o a mano: POST /api/admin/fire/holds/resolve (solo admin general).
+  // En jugaygana.io el reclamo siguiente reintenta con la MISMA `ref` (duplicate = ya había entrado). En la JUGAYGANA vieja
+  // (sin reference idempotente) queda para que una persona lo verifique.
+  cashRewardHolds: {
+    type: [mongoose.Schema.Types.Mixed],
+    default: []
   }
 }, {
   timestamps: true
 });
+
+// #226: premios frenados (lista del panel y contador de atención). Índice PARCIAL: solo entran los documentos que TIENEN algún
+// premio frenado (normalmente ninguno), así que la consulta `{ 'cashRewardHolds.id': { $exists: true } }` no recorre la colección.
+fireStreakSchema.index({ 'cashRewardHolds.id': 1 }, { partialFilterExpression: { 'cashRewardHolds.id': { $exists: true } } });
 
 // Método estático para obtener o crear streak
 fireStreakSchema.statics.getOrCreate = async function(userId, username) {

@@ -296,7 +296,9 @@ process.on('exit', (c) => { if (!finished && c === 0) { console.log('✗ el test
   W.spins[0].retryLockAt = new Date(Date.now() - 3 * 60 * 1000); r = await S.retry(W.spins[0].id);
   t('M1: una reserva de hace 3 minutos (crédito lento a la vieja) sigue valiendo: 409 y NADA enviado', r.code === 409 && r.body.retryInProgress === true && W.creditCalls.length === 1);
   W.spins[0].retryLockAt = new Date(Date.now() - 29 * 60 * 1000); r = await S.retry(W.spins[0].id); t('M1: a los 29 minutos todavía vale', r.code === 409 && W.creditCalls.length === 1);
-  W.spins[0].retryLockAt = new Date(Date.now() - 31 * 60 * 1000); r = await S.retry(W.spins[0].id); t('M1: vencida (31 min) se puede reintentar', r.code === 200 && W.creditCalls.length === 2);
+  W.spins[0].retryLockAt = new Date(Date.now() - 31 * 60 * 1000); r = await S.retry(W.spins[0].id);
+  t('#235c: reserva vencida que quedó puesta (un reintento envió y no anotó) ⇒ 409 needsForce, nada enviado', r.code === 409 && r.body.needsForce === true && W.creditCalls.length === 1);
+  r = await S.retry(W.spins[0].id, true); t('M1: vencida (31 min) se puede reintentar con force', r.code === 200 && W.creditCalls.length === 2);
   // A falla limpio DESPUÉS de que otro pedido (B) tomó la reserva: A no puede soltar la de B
   [W, S] = await failedSpin(); let goA; W.credit = () => new Promise((res) => { goA = () => res({ success: false, error: 'rechazo' }); });
   let pA = S.retry(W.spins[0].id); await new Promise((x) => setTimeout(x, 20)); const lockB = new Date(Date.now() + 5000); W.spins[0].retryLockAt = lockB; goA(); r = await pA;
@@ -342,7 +344,7 @@ process.on('exit', (c) => { if (!finished && c === 0) { console.log('✗ el test
 
   // mutaciones M1 / M2
   const mG = C_LOCK.replace('30 * 60 * 1000', '2 * 60 * 1000'); t('mutación G aplicada', mG !== C_LOCK);
-  await mut('con la reserva de 2 minutos, un clic a los 3 minutos reenvía un crédito que sigue en curso', { lock: mG }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => { await Sm.spin('u1'); Wm.credit = async () => ({ success: true }); Wm.spins[0].retryLockAt = new Date(Date.now() - 3 * 60 * 1000); await Sm.retry(Wm.spins[0].id); return Wm.creditCalls.length === 2; });
+  await mut('con la reserva de 2 minutos, un clic a los 3 minutos reenvía un crédito que sigue en curso', { lock: mG }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => { await Sm.spin('u1'); Wm.credit = async () => ({ success: true }); Wm.spins[0].retryLockAt = new Date(Date.now() - 3 * 60 * 1000); await Sm.retry(Wm.spins[0].id, true); return Wm.creditCalls.length === 2; });
   const mH = R_RETRY.replace('updateOne({ id: spin.id, retryLockAt: _rMine }, { $set: { creditError: _errTxt, retryLockAt: null }', 'updateOne({ id: spin.id }, { $set: { creditError: _errTxt, retryLockAt: null }'); t('mutación H aplicada', mH !== R_RETRY);
   await mut('si el fallo limpio soltara sin condición, pisaría la reserva de otro pedido', { retry: mH }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => { await Sm.spin('u1'); let go; Wm.credit = () => new Promise((res) => { go = () => res({ success: false, error: 'rechazo' }); });
     const a = Sm.retry(Wm.spins[0].id); await new Promise((x) => setTimeout(x, 20)); Wm.spins[0].retryLockAt = new Date(Date.now() + 5000); go(); await a; return Wm.spins[0].retryLockAt === null; });

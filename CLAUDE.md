@@ -180,7 +180,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - **Premio de ruleta en plata = giro + Transaction (#235):** el premio se sigue contando desde `DailyRouletteSpin` (`credited`) y además
   deja una Transaction `type:'bonus'`, `metadata.source:'daily_roulette'`, id `rlt-<giro>`. Todo lector NUEVO que sume regalos
   (`type:'bonus'`) y también lea los giros tiene que excluir esa source (como `_sorteoLocalGifts`, Datos IA y Alertas), o cuenta
-  doble; y no sacar las exclusiones que ya están. `reset-user` y `reset-daily` no borran un giro que ya pagó (cuenta en el tope del
+  doble; y no sacar las exclusiones que ya están. `reset-user` no borra un giro que ya pagó (`reset-daily` sí, como siempre: solo conserva los que tienen plata en tránsito) (cuenta en el tope del
   día); el reintento de un premio es uno a la vez (reserva de 30 min, `ROULETTE_RETRY_LOCK_MS`: **no acortar**; se suelta solo la
   propia y solo en un fallo limpio) y `won` / `VERIFICAR` exigen `force`. Todo camino que pague un premio de ruleta mira antes la
   Transaction `rlt-<giro>` (si existe, ya entró: no pagar) y anota con `_rouletteMarkCredited` (#235b), nunca con un

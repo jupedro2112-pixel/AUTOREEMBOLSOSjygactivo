@@ -23632,6 +23632,11 @@ app.post('/api/admin/roulette/:id/retry-credit', authMiddleware, adminMiddleware
       return true;
     };
     if (await _rAlreadyPaid()) return;
+    // #235c (2ª auditoría): una reserva que quedó puesta (aunque esté vencida) significa que un reintento anterior ENVIÓ y nunca
+    // anotó el resultado (proceso caído en pleno crédito, o no se pudo escribir el VERIFICAR): pudo haber entrado ⇒ exige `force`.
+    if (spin.retryLockAt && new Date(spin.retryLockAt).getTime() < Date.now() - ROULETTE_RETRY_LOCK_MS && !_rForce) { // la vigente contesta "en curso" más abajo
+      return res.status(409).json({ error: 'Un reintento anterior de este giro quedó SIN resultado anotado: el premio pudo haber entrado. Verificá en el historial del usuario si YA entró; si NO entró, reintentá con force.', needsForce: true });
+    }
     // #235: un reintento a la vez (reserva condicional). Dos clics seguidos ya no mandan dos créditos.
     // #235b: la reserva dura 30 min y `_rMine` es MI valor: solo se suelta con `{ id, retryLockAt: _rMine }`.
     const _rMine = new Date();

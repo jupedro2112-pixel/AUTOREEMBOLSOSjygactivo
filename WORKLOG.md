@@ -98,7 +98,7 @@
     verificación por saldo) seguía en curso cuando otro clic tomaba la reserva y enviaba de nuevo; y el fallo limpio soltaba la
     reserva sin condición (podía soltar la de otro pedido). Ahora `ROULETTE_RETRY_LOCK_MS` = 30 min (fijo, sin latido: el pedido
     HTTP no vive tanto), el fallo limpio suelta con `{ id, retryLockAt: <mi valor> }`, y un resultado AMBIGUO no la suelta
-    (queda `VERIFICAR` + la reserva hasta vencer: ni con `force` se reenvía antes de 30 min). Una excepción antes de enviar la suelta.
+    (queda `VERIFICAR` + la reserva hasta vencer: ni con `force` se reenvía antes de 30 min — eso vale para un ambiguo DEL REINTENTO; un `VERIFICAR` / `won` del giro original no tiene reserva y acepta `force` enseguida: es decisión de la persona, que tiene que mirar el historial antes; y una reserva que quedó puesta, aunque vencida, exige `force`, #235c). Una excepción antes de enviar la suelta.
   · **Premio acreditado que no se pudo anotar.** (a) `retry-credit` mira la Transaction `rlt-<giro>` ANTES de pagar (antes y
     después de reservar): si existe, anota `credited` y NO paga, ni con `force`. (b) `_rouletteMarkCredited`: si después de un
     crédito exitoso el giro no se puede anotar (3 escrituras), queda `VERIFICAR: el premio SE ACREDITÓ…` + `_alertMoneyAmbiguous`

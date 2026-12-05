@@ -680,8 +680,8 @@ El backfill de `usernameLower` corre en CADA arranque (idempotente) y setea
   `findUserByUsernameCI` (indexado + fallback), NUNCA regex nuevo.
 - **periodKey**: `YYYY-MM` (referidos). `getPeriodRange(periodKey)` (`src/utils/periodKey.js`) devuelve el mes en hora
   ARGENTINA (día 1 00:00:00 -03:00 → último día 23:59:59 -03:00), corra donde corra el proceso (#227; antes usaba la hora
-  local del server = UTC en AWS y el mes quedaba corrido 3 h). ⚠️ `getCurrentPeriodKey` / `getPreviousPeriodKey` SIGUEN
-  usando la hora del proceso: el "mes en curso" cambia a las 21:00 ART del último día. RefundClaim usa `weekly:YYYY-MM-DD` /
+  local del server = UTC en AWS y el mes quedaba corrido 3 h). `getCurrentPeriodKey` / `getPreviousPeriodKey` también
+  van en hora de Argentina (#227). RefundClaim usa `weekly:YYYY-MM-DD` /
   `monthly:YYYY-MM` (`daily:YYYY-MM-DD` solo en filas históricas — el diario se
   eliminó 2026-07-28).
 - **Montos JUGAYGANA**: centavos (×100) al enviar; balances vuelven /100.

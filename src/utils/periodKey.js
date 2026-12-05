@@ -3,13 +3,16 @@
  * Convierte fechas en claves tipo "2026-04"
  */
 
+// "Ahora" corrido a hora de Argentina (UTC-3, sin horario de verano): se lee con los getters UTC.
+function _nowArt() { return new Date(Date.now() - 3 * 3600 * 1000); }
+
 /**
  * Obtener clave del período actual (mes actual)
  * @returns {string} e.g. "2026-04"
  */
 function getCurrentPeriodKey() {
-  const now = new Date();
-  return formatPeriodKey(now.getFullYear(), now.getMonth() + 1);
+  const now = _nowArt(); // hora de Argentina (igual que getPeriodRange, #227), no la del proceso
+  return formatPeriodKey(now.getUTCFullYear(), now.getUTCMonth() + 1);
 }
 
 /**
@@ -17,9 +20,9 @@ function getCurrentPeriodKey() {
  * @returns {string} e.g. "2026-03"
  */
 function getPreviousPeriodKey() {
-  const now = new Date();
-  let year = now.getFullYear();
-  let month = now.getMonth(); // 0-based: current month - 1
+  const now = _nowArt();
+  let year = now.getUTCFullYear();
+  let month = now.getUTCMonth(); // 0-based: current month - 1
   if (month === 0) {
     month = 12;
     year -= 1;

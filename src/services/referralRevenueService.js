@@ -501,7 +501,7 @@ async function getUserRevenueForPeriod(username, periodKey, jugayganaUserId) {
         `authModeTested=X-Token childUserIdField=${REVENUE_CHILD_USER_ID_FIELD} (valor=${jugayganaUserId}), ` +
         `dateFromField=${REVENUE_DATE_FROM_FIELD} (valor="${fromFormatted}"), ` +
         `dateToField=${REVENUE_DATE_TO_FIELD} (valor="${toFormatted}"), ` +
-        `dateFormat=${REVENUE_DATE_FORMAT} | Respuesta proveedor: ${rawBody}`
+        `dateFormat=${getDateFormat()} | Respuesta proveedor: ${rawBody}`
       );
     }
 

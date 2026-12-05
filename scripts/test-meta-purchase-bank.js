@@ -81,7 +81,7 @@ const START = '// #228 (réplica #119 de VIPCARGAS): la carga que entra por el B
       metaCapi: { track: (...a) => { calls.track.push(a); return new Promise(() => {}); /* nunca resuelve: el bloque no puede esperarlo */ }, valueCategory: metaCapi.valueCategory },
       fbAdsWebhook: { notify: (...a) => { calls.notify.push(a); } },
       user: { id: 'u1', username: 'pepe', email: 'p@x.com', phone: '+541122334455', metaFbc: 'fb.1.c', metaFbp: 'fb.1.p', registrationIp: '181.10.20.30', registrationUserAgent: 'UA-reg', landingUrl: 'https://landing.test/l' },
-      amount: 25000, result: { success: true, data: { transfer_id: 'tr-9' } }, txId: 'tx-local', Number
+      amount: 25000, result: { success: true, data: { transfer_id: 'tr-9' } }, txId: 'tx-local', movement: { movementId: 'mv-77' }, Number, String
     }, over || {});
     vm.createContext(ctx);
     let threw = null;
@@ -95,6 +95,7 @@ const START = '// #228 (réplica #119 de VIPCARGAS): la carga que entra por el B
   t('bloque: datos del jugador + IP / navegador del registro', a[1] && a[1].externalId === 'u1' && a[1].email === 'p@x.com' && a[1].phone === '+541122334455' && a[1].fbc === 'fb.1.c' && a[1].fbp === 'fb.1.p' && a[1].clientIp === '181.10.20.30' && a[1].clientUserAgent === 'UA-reg');
   t('bloque: monto, moneda, nombre, categoría y order_id de la plataforma', a[2] && a[2].value === 25000 && a[2].currency === 'ARS' && a[2].content_name === 'deposit_hgcash' && a[2].content_type === 'product' && a[2].content_category === 'high' && a[2].order_id === 'tr-9');
   t('bloque: URL de la landing del jugador, sin request', a[3] && a[3].eventSourceUrl === 'https://landing.test/l' && !('req' in a[3]));
+  t('bloque: event_id ESTABLE por movimiento del banco (un reenvío no cuenta doble)', a[3] && a[3].eventId === 'hg-mv-77');
   t('bloque: aviso a fb-ads con el mismo monto', o.calls.notify.length === 1 && o.calls.notify[0][0] === 'Purchase' && o.calls.notify[0][1].id === 'u1' && o.calls.notify[0][2].value === 25000 && o.calls.notify[0][2].currency === 'ARS');
   o = run({ result: { success: true, data: { transferId: 'tr-b' } } });
   t('bloque: order_id acepta transferId', o.calls.track[0][2].order_id === 'tr-b');
@@ -115,6 +116,7 @@ const START = '// #228 (réplica #119 de VIPCARGAS): la carga que entra por el B
   t('el bloque está dentro de hgcashAutoCarga', pBlock > 0);
   t('va DESPUÉS de acreditar (plat.depositToUser + charged = true)', pDeposit > 0 && pCharged > pDeposit && pBlock > pCharged);
   t('va ANTES del return de éxito y fuera del catch', pReturn > pBlock && pCatch > pReturn);
+  t('va apenas se anota la Transaction, antes de los bonos y mensajes (un error posterior no pierde la venta)', pBlock < fn.indexOf('// Bono automático por app + notificaciones') && pBlock > fn.indexOf("metadata: { source: assign ? 'hgcash_assigned' : 'auto_hgcash'"));
   t('no hay ningún return de fallo entre "charged = true" y el bloque', !/return \{ ok: false/.test(fn.slice(pCharged, pBlock)));
   t('"deposit_hgcash" aparece una sola vez en server.js', src.split("content_name: 'deposit_hgcash'").length === 2);
   t('las cargas manual y autogestionada siguen mandando su Purchase', src.includes("content_name: 'deposit_admin'") && src.includes("content_name: 'deposit_self_service'"));

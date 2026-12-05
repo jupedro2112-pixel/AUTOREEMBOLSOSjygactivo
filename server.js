@@ -3359,6 +3359,24 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null }) {
       timestamp: new Date()
     });
 
+    // #228 (réplica #119 de VIPCARGAS): la carga que entra por el BANCO (automática o asignada desde la bandeja) no mandaba el
+    // Purchase a Meta ni el aviso a fb-ads: solo lo hacían la carga manual del agente y la autogestionada, así que el píxel veía
+    // el registro y casi ninguna venta. Mismo evento que la carga manual, con la IP / navegador del REGISTRO del jugador (acá no hay
+    // request suyo) y la URL de su landing. Un movimiento del banco se acredita UNA vez (chargeKey) ⇒ un Purchase por transferencia.
+    // No espera la respuesta y nunca frena ni deshace la carga (ya está acreditada). Sin píxel configurado no hace nada.
+    // Va apenas queda anotada la Transaction: un error de los pasos de más abajo (mensajes, notas) no puede dejar la venta sin avisar.
+    try {
+      metaCapi.track(
+        'Purchase',
+        { email: user.email, phone: user.phone, externalId: user.id, fbc: user.metaFbc, fbp: user.metaFbp, clientIp: user.registrationIp, clientUserAgent: user.registrationUserAgent },
+        { value: Number(amount), currency: 'ARS', content_name: 'deposit_hgcash', content_type: 'product', content_category: metaCapi.valueCategory(Number(amount)),
+          order_id: (result && result.data && (result.data.transfer_id || result.data.transferId)) || txId },
+        { eventId: 'hg-' + String(movement.movementId), eventSourceUrl: user.landingUrl || undefined } // id estable: un reenvío nunca cuenta doble
+      );
+      fbAdsWebhook.notify('Purchase', user, { value: Number(amount), currency: 'ARS' });
+    } catch (_) {}
+    // ===== fin #228 Purchase de la carga del banco =====
+
     // Bono automático por app + notificaciones (100% primera carga / 20% promo).
     // Corre DESPUÉS de acreditar la carga y ANTES de leer el balance, así el
     // saldo del mensaje ya incluye el bono. Nunca tira: si falla, avisa al
@@ -3541,22 +3559,6 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null }) {
     await _emitAdminOnlyChatNote(user.id, user.username, assign
       ? `🏦 ✅ CARGA ASIGNADA desde la bandeja del banco por ${agentLabel} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`
       : `🏦 ✅ CARGA AUTOMÁTICA ${_bk} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`);
-    // #228 (réplica #119 de VIPCARGAS): la carga que entra por el BANCO (automática o asignada desde la bandeja) no mandaba el
-    // Purchase a Meta ni el aviso a fb-ads: solo lo hacían la carga manual del agente y la autogestionada, así que el píxel veía
-    // el registro y casi ninguna venta. Mismo evento que la carga manual, con la IP / navegador del REGISTRO del jugador (acá no hay
-    // request suyo) y la URL de su landing. Un movimiento del banco se acredita UNA vez (chargeKey) ⇒ un Purchase por transferencia.
-    // No espera la respuesta y nunca frena ni deshace la carga (ya está acreditada). Sin píxel configurado no hace nada.
-    try {
-      metaCapi.track(
-        'Purchase',
-        { email: user.email, phone: user.phone, externalId: user.id, fbc: user.metaFbc, fbp: user.metaFbp, clientIp: user.registrationIp, clientUserAgent: user.registrationUserAgent },
-        { value: Number(amount), currency: 'ARS', content_name: 'deposit_hgcash', content_type: 'product', content_category: metaCapi.valueCategory(Number(amount)),
-          order_id: (result && result.data && (result.data.transfer_id || result.data.transferId)) || txId },
-        { eventSourceUrl: user.landingUrl || undefined }
-      );
-      fbAdsWebhook.notify('Purchase', user, { value: Number(amount), currency: 'ARS' });
-    } catch (_) {}
-    // ===== fin #228 Purchase de la carga del banco =====
     _emitHgcashUpdate('cargado', movement.movementId);
     logger.info(`[hgcash] ${assign ? 'carga asignada por ' + agentLabel : 'auto-carga'} OK user=${user.username} amount=$${amount} movement=${movement.movementId}`);
     return { ok: true, txId };

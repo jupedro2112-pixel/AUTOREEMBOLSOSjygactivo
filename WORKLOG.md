@@ -38,7 +38,9 @@
 - **Qué pasaba:** `hgcashAutoCarga` (transferís y se acredita sola; también la carga ASIGNADA desde la bandeja del banco) no llamaba a
   `metaCapi.track('Purchase')` ni a `fbAdsWebhook.notify`: solo lo hacían la carga manual del agente (`deposit_admin`) y la
   autogestionada (`deposit_self_service`). Meta veía los registros y casi ninguna venta de las que entran por el banco.
-- **Fix:** en el camino de ÉXITO de `hgcashAutoCarga` (después de acreditar y de los avisos, antes del `return`), `Purchase` con
+- **Fix:** en el camino de ÉXITO de `hgcashAutoCarga` (apenas queda anotada la Transaction de la carga, ANTES de los bonos y mensajes:
+  tras la auditoría se subió ahí para que un error de un paso posterior no deje la venta sin avisar; `event_id` estable
+  `hg-<movementId>`, así un reenvío nunca cuenta doble), `Purchase` con
   `content_name:'deposit_hgcash'`, `value` / `currency:'ARS'`, `content_category` por monto, `order_id` = id de la operación en la
   plataforma (o el id de la Transaction local si la plataforma no devuelve uno, p. ej. jugaygana.io), `externalId` / email / teléfono
   / `fbc` / `fbp` del cliente, **IP y navegador de su registro** y `eventSourceUrl` = su landing; y el aviso a fb-ads. No espera la
@@ -72,11 +74,12 @@
   calculados / pagados no se recalculan solos. Con el formato de fechas en `iso` (texto, UTC — no es el de fábrica) el "hasta"
   pasa a mandarse como el día 1 del mes siguiente, igual que ya hacen los reembolsos con ese formato.
 - **Sin tocar (a propósito):** `platform.js` (su comentario "getPeriodRange usa la hora del proceso" quedó viejo; no se edita para
-  no abrir el procedimiento de despliegue del motor por un comentario) y `getCurrentPeriodKey` / `getPreviousPeriodKey` (siguen
-  con la hora del proceso, igual que en VIPCARGAS: el "mes en curso" cambia a las 21:00 ART del último día).
-- **Observación, NO tocada:** `referralRevenueService.js` usa `REVENUE_DATE_FORMAT` (variable que ya no existe) dentro del log del
-  HTTP 422 de `getUserRevenueForPeriod`: si JUGAYGANA responde 422 ahí, sale un `ReferenceError` en vez del aviso. Es de antes de
-  este cambio; se arregla con `getDateFormat()`.
+  no abrir el procedimiento de despliegue del motor por un comentario).
+- **Tras la auditoría independiente (visto bueno para `main`):** `getCurrentPeriodKey` / `getPreviousPeriodKey` también pasan a hora
+  de Argentina (antes el "mes en curso" de las pantallas cambiaba a las 21:00 ART del último día; no decidía pagos). Y se corrigió
+  el log del HTTP 422 de `getUserRevenueForPeriod`, que usaba una variable inexistente (`REVENUE_DATE_FORMAT` → `getDateFormat()`).
+- **Mes del despliegue:** no hay pago doble (el cálculo paga solo delta positivo). Si noviembre se calculó con el rango viejo, sus
+  últimas 3 h (30-nov 21:00–24:00 ART) quedan sin comisionar hasta que se recalcule noviembre.
 - **Archivos:** `src/utils/periodKey.js`. Test nuevo: `node scripts/test-period-range.js`. Sin front. No toca plata directa (cambia
   la base con la que se calcula la comisión de referidos).
 

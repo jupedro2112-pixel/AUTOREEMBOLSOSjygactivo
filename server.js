@@ -27322,8 +27322,9 @@ app.post('/api/admin/features', authMiddleware, adminMiddleware, async (req, res
 // Estado público (sin sesión) de las funciones que cambian lo que la PWA muestra. Mismo path que en las apps gemelas.
 app.get('/api/config/access', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const out = { registrationMode: 'open', registerInviteText: null, features: { sorteos: false, activity: false } };
+  const out = { registrationMode: 'open', registerInviteText: null, features: { sorteos: false, activity: false, stories: false } };
   try { out.features.sorteos = await featureFlags.isOn('sorteos'); } catch (_) {}
+  try { out.features.stories = await featureFlags.isOn('stories'); } catch (_) {} // #237: la PWA solo pide / muestra historias con la llave prendida
   // #232/#233: ¿la app tiene que avisar su uso (POST /api/activity/ping)? Solo con Datos IA o Alertas de estafa prendidas.
   try { out.features.activity = (await featureFlags.isOn('datosIa')) || (await featureFlags.isOn('fraudRadar')); } catch (_) {}
   // #231: modo de registro (la PWA esconde "Registrarse" si es sólo con invitación y el visitante no trae una).
@@ -27819,6 +27820,622 @@ app.post('/api/admin/datos-ia/calibration', async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Error' }); }
 });
 // ===== fin #233 DATOS IA =====
+
+// ===== #237 HISTORIAS (réplica del #117 de VIPCARGASANTINOagostonuevo, adaptada — src/models/Story*.js, src/services/storyAutopilot.js, storyImage.js) =====
+// ============================================================
+// Historias estilo Instagram en la app del cliente: las publica el admin general (📽️ Historias) o el motor de historias de
+// SERVICIO (📖 Cronograma historias: 5 por día que explican la app). El cliente las ve en el botón "Historias" y en el anillo
+// de la pantalla de ingreso.
+// INTERRUPTOR: `featureFlags.stories` (COMANDOS → 🧩 Funciones nuevas), APAGADO de fábrica ⇒ TODAS las rutas responden
+// 404 FEATURE_OFF antes de mirar la sesión o la base, los dos motores salen sin consultar nada y la PWA no pide nada
+// (`/api/config/access` → `features.stories:false`). Las historias automáticas tienen además su PROPIA llave
+// (`Config['storyAuto'].enabled`, apagada): prender Historias no publica nada solo.
+// Permisos: publicar / configurar / ver métricas = SOLO admin general (lista de permitidos: `_storiesAdminOnly`).
+// ARCHIVOS: nada en el disco local (hay varias instancias y el disco es efímero). La imagen subida va a la base
+// (`StoryMedia`, solo png / jpeg / webp / gif validados por sus primeros bytes, ≤ 4 MB; nunca SVG ni HTML) o es una URL
+// `https:` / una ruta propia que carga el teléfono del cliente (el server NUNCA baja una URL: no hay SSRF). Sin video.
+// MÉTRICAS: `StoryView` (una fila por historia + cliente, índice único, TTL 45 días): una vista, un toque y una reacción
+// por cliente aunque el pedido se repita o caiga en dos instancias; la fila la arma el server con el usuario del token.
+// PLATA — una historia puede llevar un BONO ("+X% en tu próxima carga", X ≤ 30). Este bloque NO acredita nada ni toca
+// ningún flujo de carga: "Reclamar" crea un `PromoBonus` (`sourceRuleCode:'historia'`, automático, una sola carga, id fijo
+// `st-<historia>-<usuario>` ⇒ una vez por cliente) y de ahí en más es un bono de lote más: lo aplican los dos caminos de
+// carga de siempre con TODAS sus reglas (`claimAutoPromoPercent` + settle / revert, anti-multicuenta #152, "va el mayor"
+// contra el bono app y el bono general #224, `plat.creditUserBalance` con `rolloverFlow:'bonoAuto'`, ambiguo = frenar +
+// `_alertMoneyAmbiguous`, Transaction `notif_batch_auto`). Por eso Sorteos / Datos IA / Alertas lo cuentan una vez, como
+// cualquier bono de lote, sin tocar ningún lector.
+// Tope 30%: es el tope de los bonos automáticos de esta app (CLAUDE.md); el WORKLOG de la app de origen no registra una
+// decisión del owner que exceptúe a las historias. Para subirlo hay que cambiar STORY_BONUS_MAX_PCT y el `max` del modelo.
+const Story = require('./src/models/Story');
+const StoryMedia = require('./src/models/StoryMedia');
+const StoryView = require('./src/models/StoryView');
+const storyAuto = require('./src/services/storyAutopilot');
+const storyImage = require('./src/services/storyImage');
+const STORY_BONUS_MAX_PCT = 30;
+const STORY_BONUS_MAX_HOURS = 72;
+const STORY_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+const STORY_ACTIVE_MAX = 30; // historias que la app muestra a la vez
+const STORY_REACTIONS = ['fire', 'heart', 'laugh', 'like'];
+// Secciones de ESTA app que puede abrir el botón de una historia (`app:<sección>`; las resuelve public/js/stories.js).
+const STORY_APP_LINKS = ['cargar', 'retirar', 'ruleta', 'reembolso', 'referidos', 'verificar', 'soporte', 'instalar', 'casino', 'sorteos'];
+const STORY_ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+const STORY_IMG_VER = '1'; // subirlo cuando cambia el dibujo de storyImage ⇒ los teléfonos piden la foto nueva
+const STORIES_CFG_KEY = 'storiesConfig';
+const STORY_AUTO_KEY = 'storyAuto';
+const _storiesOn = () => featureFlags.isOn('stories');
+const _storiesGate = async (req, res, next) => {
+  try {
+    if (!(await _storiesOn())) return res.status(404).json({ error: 'Historias está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
+    next();
+  } catch (_) { res.status(500).json({ error: 'Error del servidor' }); }
+};
+// Lista de PERMITIDOS: solo el admin general. Un rol nuevo nace sin permiso.
+const _storiesAdminOnly = (req, res, next) => {
+  if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+  next();
+};
+const _storyLimited = (req, res) => res.status(429).json({ ok: false, limited: true, error: 'Demasiados pedidos. Probá en un minuto.' });
+// Límites PROPIOS por usuario (además del general por IP): un cliente no puede martillar las métricas ni el reclamo.
+const _storyTouchLimiter = rateLimit({ windowMs: 60 * 1000, max: 90, standardHeaders: false, legacyHeaders: false, keyGenerator: (req) => 'st:' + String(req.user && req.user.userId), handler: _storyLimited });
+const _storyClaimLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, standardHeaders: false, legacyHeaders: false, keyGenerator: (req) => 'stc:' + String(req.user && req.user.userId), handler: _storyLimited });
+// Texto que escribió el admin: solo texto, sin caracteres de control (se conserva el salto de línea), recortado. El filtro
+// general de entrada guarda `<` como `&lt;`: se vuelve a `<` porque TODA salida lo escapa (PWA con textContent, panel con
+// escapeHtml, foto con `esc`).
+function _storyText(v, max) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/&lt;/g, '<').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, max);
+}
+function _storyInt(v, min, max) { if (typeof v !== 'number' && typeof v !== 'string') return null; const n = Math.round(Number(v)); return (String(v).trim() !== '' && Number.isFinite(n) && n >= min && n <= max) ? n : null; }
+// Link del botón: vacío, `app:<sección conocida>` o `https://…` (nunca http:, javascript:, data: ni una ruta relativa).
+function _storyLinkOk(u) {
+  if (u === '') return true;
+  const m = /^app:([a-z]+)$/.exec(u);
+  if (m) return STORY_APP_LINKS.includes(m[1]);
+  return /^https:\/\/[^\s"'<>\\`]{4,490}$/i.test(u);
+}
+// Imagen por URL: una ruta de imágenes del propio sitio o `https://…`. La carga el teléfono del cliente con <img>; el server no la pide.
+function _storyMediaUrlOk(u) {
+  if (/^\/(img|icons)\/[A-Za-z0-9_\-./]{1,200}\.(png|jpe?g|webp|gif)$/i.test(u)) return !/\.\.|\/\//.test(u);
+  return /^https:\/\/[^\s"'<>\\`()]{4,490}$/i.test(u);
+}
+// Decodifica y VALIDA la imagen subida (data URL). El tipo sale de los primeros bytes del archivo, no de lo que declara el pedido.
+function _storyDecodeImage(dataUrl) {
+  if (typeof dataUrl !== 'string' || dataUrl.length > Math.ceil(STORY_IMAGE_MAX_BYTES * 4 / 3) + 200) return { error: 'La imagen pesa más de 4 MB.' };
+  const m = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  if (!m) return { error: 'Archivo no soportado: tiene que ser una imagen png, jpg, webp o gif.' };
+  let buf; try { buf = Buffer.from(m[2], 'base64'); } catch (_) { return { error: 'No se pudo leer la imagen.' }; }
+  if (!buf.length) return { error: 'La imagen está vacía.' };
+  if (buf.length > STORY_IMAGE_MAX_BYTES) return { error: 'La imagen pesa más de 4 MB.' };
+  const hex = buf.subarray(0, 12).toString('hex'), asc = buf.subarray(0, 12).toString('latin1');
+  let mime = null;
+  if (hex.startsWith('89504e470d0a1a0a')) mime = 'image/png';
+  else if (hex.startsWith('ffd8ff')) mime = 'image/jpeg';
+  else if (asc.startsWith('GIF87a') || asc.startsWith('GIF89a')) mime = 'image/gif';
+  else if (asc.startsWith('RIFF') && asc.slice(8, 12) === 'WEBP') mime = 'image/webp';
+  if (!mime) return { error: 'El archivo no es una imagen válida (png, jpg, webp o gif).' };
+  return { buf, mime };
+}
+async function getStoriesConfig() {
+  let c = null; try { c = await getConfig(STORIES_CFG_KEY, null); } catch (_) {}
+  const h = Number(c && c.defaultHours), d = Number(c && c.defaultDurationSec);
+  return { defaultHours: Number.isFinite(h) && h >= 1 && h <= 720 ? Math.round(h) : 24, defaultDurationSec: Number.isFinite(d) && d >= 2 && d <= 60 ? Math.round(d) : 6 };
+}
+// ¿El bono de esta historia se puede reclamar AHORA? (historia activa, publicada, sin vencer y bono dentro de su ventana)
+function _storyBonusLive(s, nowMs) {
+  const now = nowMs || Date.now();
+  return !!(s && Number(s.bonusPct) > 0 && s.isActive === true && s.bonusUntil && new Date(s.bonusUntil).getTime() > now &&
+    new Date(s.expiresAt).getTime() > now && new Date(s.publishedAt).getTime() <= now);
+}
+// Lo que ve la APP de una historia (sin métricas ni datos internos).
+function _storyPublic(s) {
+  const now = Date.now();
+  return {
+    id: s.id, title: s.title || '', text: s.text || '', mediaType: s.mediaType === 'image' ? 'image' : 'none', mediaUrl: s.mediaUrl || '', bgColor: s.bgColor || '#06070d',
+    linkUrl: s.linkUrl || '', linkLabel: s.linkLabel || '', durationSec: s.durationSec || 6, publishedAt: s.publishedAt, expiresAt: s.expiresAt,
+    bonusPct: _storyBonusLive(s, now) ? Math.min(STORY_BONUS_MAX_PCT, Number(s.bonusPct) || 0) : 0, bonusUntil: _storyBonusLive(s, now) ? s.bonusUntil : null, bonusActive: _storyBonusLive(s, now),
+    reactions: { fire: Number(s.reactions && s.reactions.fire) || 0, heart: Number(s.reactions && s.reactions.heart) || 0, laugh: Number(s.reactions && s.reactions.laugh) || 0, like: Number(s.reactions && s.reactions.like) || 0 }
+  };
+}
+// Lo que ve el PANEL (todo lo anterior + estado y métricas).
+function _storyAdminView(s, bonus) {
+  const now = Date.now(), b = bonus || {};
+  return Object.assign(_storyPublic(s), {
+    hours: s.hours, isActive: !!s.isActive, repeatWeekly: !!s.repeatWeekly, autoKind: s.autoKind || null, createdBy: s.createdBy || null,
+    views: Number(s.views) || 0, clicks: Number(s.clicks) || 0, notifyAll: !!s.notifyAll, pushStats: s.pushStats || null,
+    bonusPct: Number(s.bonusPct) || 0, bonusHours: Number(s.bonusHours) || 1, bonusUntil: s.bonusUntil || null, bonusClaims: Number(s.bonusClaims) || 0,
+    bonusUses: Number(b.uses) || 0, bonusUsedTotal: Number(b.bonusTotal) || 0, bonusDepositTotal: Number(b.depositTotal) || 0, bonusPending: Number(b.pending) || 0,
+    hoursLeft: Math.max(0, Math.round((new Date(s.expiresAt).getTime() - now) / 36e5 * 10) / 10), expired: new Date(s.expiresAt).getTime() <= now
+  });
+}
+// Historias vigentes, con 20 s de memoria por instancia (las piden todos los clientes al abrir la app). Un cambio hecho en otra
+// instancia tarda como mucho esos 20 s en verse; el vencimiento y la ventana del bono se evalúan en cada respuesta.
+let _storiesActiveCache = { at: 0, items: [] };
+function _storiesBust() { _storiesActiveCache = { at: 0, items: [] }; }
+async function _storiesActiveList() {
+  const nowMs = Date.now();
+  if (nowMs - _storiesActiveCache.at >= 20000) {
+    const now = new Date(nowMs);
+    const items = await Story.find({ isActive: true, expiresAt: { $gt: now }, publishedAt: { $lte: now } }).sort({ publishedAt: 1 }).limit(STORY_ACTIVE_MAX).lean();
+    _storiesActiveCache = { at: nowMs, items };
+  }
+  return _storiesActiveCache.items.filter((s) => new Date(s.expiresAt).getTime() > nowMs);
+}
+// Historias PÚBLICAS para la pantalla de ingreso (sin sesión). Mismo contenido que /active.
+app.get('/api/stories/public', _storiesGate, async (req, res) => {
+  try {
+    const items = await _storiesActiveList();
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json({ items: items.slice(0, 12).map(_storyPublic) });
+  } catch (e) { logger.warn(`[stories] public: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.get('/api/stories/active', _storiesGate, authMiddleware, async (req, res) => {
+  try {
+    const items = (await _storiesActiveList()).map(_storyPublic);
+    // Qué bonos de las historias vigentes ya reclamó ESTE cliente (para que el botón no ofrezca lo que ya tiene). Una consulta
+    // por `id` (índice único) y solo si hay alguna historia con bono vigente.
+    let claimed = [];
+    const withBonus = items.filter((s) => s.bonusActive);
+    if (withBonus.length && req.user.role === 'user') {
+      const uid = String(req.user.userId);
+      const rows = await PromoBonus.find({ id: { $in: withBonus.map((s) => _storyBonusId(s.id, uid)) } }).select('sourceRuleId').lean();
+      claimed = rows.map((r) => r.sourceRuleId).filter(Boolean);
+    }
+    res.set('Cache-Control', 'no-store');
+    res.json({ items, claimed });
+  } catch (e) { logger.warn(`[stories] active: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ¿La historia existe y está vigente? (memoria de las vigentes; si no está ahí —recién publicada en otra instancia— se consulta)
+async function _storyIsLive(id) {
+  if ((await _storiesActiveList()).some((s) => s.id === id)) return true;
+  const now = new Date();
+  return !!(await Story.exists({ id, isActive: true, expiresAt: { $gt: now }, publishedAt: { $lte: now } }));
+}
+// Asegura la fila (historia, cliente). Devuelve true si la creó ESTE pedido (= primera vez que ese cliente la ve).
+async function _storyViewRow(storyId, userId) {
+  const key = storyId + ':' + userId;
+  try {
+    const r = await StoryView.updateOne({ key }, { $setOnInsert: { key, storyId, userId, clicked: false, reaction: null, createdAt: new Date() } }, { upsert: true });
+    return !!(r && (r.upsertedCount > 0 || r.upsertedId));
+  } catch (e) { if (e && e.code === 11000) return false; throw e; } // dos pedidos a la vez: el otro la creó
+}
+// MÉTRICAS de la app. Solo clientes (`role:'user'`), solo sobre una historia vigente y con el usuario del TOKEN: nadie escribe
+// por otro. Cada contador de la historia sube únicamente cuando la fila del cliente cambió de verdad (escritura condicional).
+async function _storyTouch(req, res, kind) {
+  try {
+    const id = String(req.params.id || '');
+    if (!STORY_ID_RE.test(id)) return res.status(400).json({ ok: false, error: 'Historia inválida' });
+    if (!req.user || req.user.role !== 'user') return res.json({ ok: true, counted: false });
+    let reaction = null;
+    if (kind === 'react') {
+      reaction = (req.body && typeof req.body.reaction === 'string') ? req.body.reaction : '';
+      if (!STORY_REACTIONS.includes(reaction)) return res.status(400).json({ ok: false, error: 'Reacción inválida' });
+    }
+    if (!(await _storyIsLive(id))) return res.status(404).json({ ok: false, error: 'Historia no encontrada' });
+    const uid = String(req.user.userId), key = id + ':' + uid;
+    const inc = {};
+    if (await _storyViewRow(id, uid)) inc.views = 1;
+    if (kind === 'click') {
+      const r = await StoryView.updateOne({ key, clicked: { $ne: true } }, { $set: { clicked: true } });
+      if (r.modifiedCount > 0) inc.clicks = 1;
+    } else if (kind === 'react') {
+      const r = await StoryView.updateOne({ key, reaction: null }, { $set: { reaction } });
+      if (r.modifiedCount > 0) inc['reactions.' + reaction] = 1;
+    }
+    const counted = Object.keys(inc).length > 0;
+    if (counted) await Story.updateOne({ id }, { $inc: inc });
+    if (kind !== 'react') return res.json({ ok: true, counted });
+    const s = await Story.findOne({ id }).select('reactions').lean();
+    const rx = (s && s.reactions) || {};
+    res.json({ ok: true, counted, reactions: { fire: Number(rx.fire) || 0, heart: Number(rx.heart) || 0, laugh: Number(rx.laugh) || 0, like: Number(rx.like) || 0 } });
+  } catch (e) { logger.warn(`[stories] ${kind}: ${e.message}`); res.json({ ok: false }); }
+}
+app.post('/api/stories/:id/view', _storiesGate, authMiddleware, _storyTouchLimiter, (req, res) => _storyTouch(req, res, 'view'));
+app.post('/api/stories/:id/click', _storiesGate, authMiddleware, _storyTouchLimiter, (req, res) => _storyTouch(req, res, 'click'));
+app.post('/api/stories/:id/react', _storiesGate, authMiddleware, _storyTouchLimiter, (req, res) => _storyTouch(req, res, 'react'));
+// FOTO de una historia automática o de "bono en 1 toque": SVG armado por storyImage a partir de textos. La CSP de la respuesta
+// no deja correr scripts ni pedir nada de afuera aunque alguien abra la URL directo. Memoria chica por instancia.
+const _storySvgCache = new Map();
+app.get('/api/stories/:id/auto.svg', _storiesGate, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+    if (!STORY_ID_RE.test(id)) return res.status(404).end();
+    let svg = _storySvgCache.get(id);
+    if (!svg) {
+      const s = await Story.findOne({ id }).select('+autoImg').lean();
+      if (!s || !s.autoImg) return res.status(404).end();
+      svg = storyImage.renderSvg(s.autoImg);
+      if (_storySvgCache.size >= 60) _storySvgCache.delete(_storySvgCache.keys().next().value);
+      _storySvgCache.set(id, svg);
+    }
+    res.set('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.set('Content-Security-Policy', "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox");
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.send(svg);
+  } catch (e) { res.status(500).end(); }
+});
+// IMAGEN subida desde el panel (StoryMedia). Solo mapas de bits ya validados; el tipo sale de la lista cerrada del modelo.
+// Memoria por instancia de las últimas 6 (máx. 4 MB cada una) para no leer la base en cada teléfono.
+const _storyMediaCache = new Map();
+app.get('/api/stories/:id/media', _storiesGate, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+    if (!STORY_ID_RE.test(id)) return res.status(404).end();
+    let m = _storyMediaCache.get(id);
+    if (!m) {
+      const d = await StoryMedia.findOne({ storyId: id }).lean();
+      const mime = d && ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(d.mime) ? d.mime : null;
+      const buf = d && d.data ? (Buffer.isBuffer(d.data) ? d.data : (d.data.buffer ? Buffer.from(d.data.buffer) : null)) : null;
+      if (!mime || !buf || !buf.length) return res.status(404).end();
+      m = { mime, buf };
+      if (_storyMediaCache.size >= 6) _storyMediaCache.delete(_storyMediaCache.keys().next().value);
+      _storyMediaCache.set(id, m);
+    }
+    res.set('Content-Type', m.mime);
+    res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.set('Content-Disposition', 'inline');
+    res.set('Cache-Control', 'public, max-age=86400, immutable');
+    res.send(m.buf);
+  } catch (e) { res.status(500).end(); }
+});
+// ---- BONO de una historia ----
+// Id FIJO del PromoBonus de (historia, cliente): el índice único de `PromoBonus.id` garantiza UNA vez por cliente por historia,
+// aunque toque dos veces, desde dos teléfonos o caiga en dos instancias; y después de usarlo no se puede volver a reclamar.
+function _storyBonusId(storyId, userId) { return 'st-' + storyId + '-' + userId; }
+// Da de baja los bonos de historia reclamados y SIN USAR (de una historia o de todas). No toca uno ya reservado por una carga
+// en curso (ese pasó a 'used' al reservarse). Devuelve cuántos.
+async function _storyBonusCancel(storyId) {
+  const q = { sourceRuleCode: 'historia', status: 'active', usesCount: { $in: [0, null] } };
+  if (storyId) q.sourceRuleId = storyId;
+  const r = await PromoBonus.updateMany(q, { $set: { status: 'expired' } });
+  return (r && r.modifiedCount) || 0;
+}
+// El cliente toca "Reclamar" ⇒ queda un bono de carga automático para su PRÓXIMA carga (vence con el bono de la historia).
+// NO acredita nada: lo aplica la carga (manual sin bonus del cajero, o por banco) como cualquier % de lote.
+// No pisa lo que el cliente ya tiene: con un regalo en fichas pendiente, un bono para todas sus cargas, o un % igual o mayor,
+// el reclamo se rechaza y nada cambia. Solo reemplaza un % MENOR de una sola carga (un cartel a la vez, como los lotes).
+app.post('/api/stories/:id/claim-bonus', _storiesGate, authMiddleware, _storyClaimLimiter, async (req, res) => {
+  try {
+    if (!req.user || req.user.role !== 'user') return res.status(403).json({ error: 'Solo clientes' });
+    const id = String(req.params.id || '');
+    if (!STORY_ID_RE.test(id)) return res.status(400).json({ error: 'Historia inválida' });
+    const s = await Story.findOne({ id }).lean();
+    if (!_storyBonusLive(s)) return res.status(400).json({ error: 'Este bono ya no está vigente.', code: 'NOT_ACTIVE' });
+    const user = await User.findOne({ id: req.user.userId }).select('id username role isBlocked isActive').lean();
+    if (!user || user.role !== 'user') return res.status(404).json({ error: 'Usuario no encontrado' });
+    if (user.isBlocked === true || user.isActive === false) return res.status(403).json({ error: 'Tu cuenta no puede usar este bono. Escribinos por el chat.' });
+    const uname = String(user.username || '').toLowerCase();
+    const pct = Math.min(STORY_BONUS_MAX_PCT, Math.round(Number(s.bonusPct) || 0));
+    if (!uname || !(pct > 0)) return res.status(400).json({ error: 'Este bono ya no está vigente.', code: 'NOT_ACTIVE' });
+    const pbId = _storyBonusId(s.id, user.id);
+    const now = new Date();
+    const answerExisting = (pb) => {
+      if (pb.status === 'active' && new Date(pb.expiresAt).getTime() > now.getTime()) return res.json({ success: true, already: true, pct: Number(pb.percent), expiresAt: pb.expiresAt });
+      if (pb.status === 'used') return res.status(409).json({ error: 'Ya usaste este bono en una carga.', code: 'USED' });
+      return res.status(409).json({ error: 'Este bono ya no está disponible.', code: 'GONE' });
+    };
+    const mine = await PromoBonus.findOne({ id: pbId }).lean();
+    if (mine) return answerExisting(mine);
+    const others = await PromoBonus.find({ username: uname, status: 'active', expiresAt: { $gt: now } }).select('id percent montoFijoARS applyScope').lean();
+    if (others.some((o) => Number(o.montoFijoARS) > 0)) return res.status(409).json({ error: 'Tenés un regalo pendiente de reclamar. Reclamalo primero y después volvé a esta historia.', code: 'HAS_GIFT' });
+    const keep = others.filter((o) => Number(o.percent) >= pct || o.applyScope === 'all');
+    if (keep.length) {
+      const best = keep.reduce((m, o) => Math.max(m, Number(o.percent) || 0), 0);
+      return res.status(409).json({ error: `Ya tenés un bono de +${best}% activo para tus cargas. No se suma con el de esta historia.`, code: 'HAS_BONUS' });
+    }
+    try {
+      await PromoBonus.create({
+        id: pbId, userId: user.id, username: uname, percent: pct, montoFijoARS: 0,
+        sourceRuleId: s.id, sourceRuleCode: 'historia', sourceRuleName: ('Historia' + (s.title ? ' "' + String(s.title).slice(0, 40) + '"' : '')),
+        activatedAt: now, expiresAt: new Date(s.bonusUntil), status: 'active',
+        autoApply: true, applyScope: 'first', applyFromMin: null, applyToMin: null
+      });
+    } catch (e) {
+      if (e && e.code === 11000) { const again = await PromoBonus.findOne({ id: pbId }).lean(); if (again) return answerExisting(again); }
+      throw e;
+    }
+    // Recién con el bono nuevo guardado se da de baja el % menor que tenía (solo los que se leyeron arriba, y solo si siguen activos).
+    if (others.length) await PromoBonus.updateMany({ id: { $in: others.map((o) => o.id) }, status: 'active' }, { $set: { status: 'expired' } }).catch(() => {});
+    await Story.updateOne({ id: s.id }, { $inc: { bonusClaims: 1 } }).catch(() => {});
+    const vence = new Date(s.bonusUntil).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+    let message = null;
+    try { message = await renderSystemCommand('/sys_story_bonus_claimed', '🎁 ¡Listo! Tu próxima carga lleva +{pct}% extra. Se aplica solo cuando cargues (hasta el {vence}). No se suma a otro bono: va el mayor.', { pct, vence }); } catch (_) {}
+    logger.info(`[stories] bono reclamado user=${user.username} historia=${s.id} +${pct}% hasta ${new Date(s.bonusUntil).toISOString()}`);
+    res.json({ success: true, pct, expiresAt: s.bonusUntil, message: message || null });
+  } catch (e) { logger.warn(`[stories] claim-bonus: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ---- PANEL: historias manuales (solo admin general) ----
+const _storiesAdminMw = [authMiddleware, adminMiddleware, _storiesGate, _storiesAdminOnly];
+// Cómo respondió la gente al bono de cada historia: sale de los PromoBonus (lo que la CARGA anotó), no de contadores propios.
+async function _storyBonusStats(storyIds) {
+  const out = new Map();
+  if (!storyIds.length) return out;
+  const rows = await PromoBonus.aggregate([
+    { $match: { sourceRuleCode: 'historia', sourceRuleId: { $in: storyIds } } },
+    { $group: { _id: '$sourceRuleId', uses: { $sum: { $ifNull: ['$usesCount', 0] } }, bonusTotal: { $sum: { $ifNull: ['$usesTotalBonus', 0] } }, depositTotal: { $sum: { $ifNull: ['$cargaMonto', 0] } },
+      pending: { $sum: { $cond: [{ $and: [{ $eq: ['$status', 'active'] }, { $gt: ['$expiresAt', new Date()] }] }, 1, 0] } } } }
+  ]).option({ maxTimeMS: 20000 });
+  for (const r of rows) out.set(r._id, r);
+  return out;
+}
+app.get('/api/admin/stories', _storiesAdminMw, async (req, res) => {
+  try {
+    const [items, cfg] = await Promise.all([Story.find({ autoKey: { $exists: false } }).sort({ publishedAt: -1 }).limit(200).lean(), getStoriesConfig()]);
+    const stats = await _storyBonusStats(items.filter((s) => Number(s.bonusPct) > 0).map((s) => s.id));
+    res.json({ items: items.map((s) => _storyAdminView(s, stats.get(s.id))), config: cfg, limits: { bonusMaxPct: STORY_BONUS_MAX_PCT, bonusMaxHours: STORY_BONUS_MAX_HOURS, imageMaxBytes: STORY_IMAGE_MAX_BYTES, appLinks: STORY_APP_LINKS } });
+  } catch (e) { logger.warn(`[stories] admin list: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/stories/config', _storiesAdminMw, async (req, res) => {
+  try {
+    const h = _storyInt(req.body && req.body.defaultHours, 1, 720), d = _storyInt(req.body && req.body.defaultDurationSec, 2, 60);
+    if (h == null) return res.status(400).json({ error: 'Horas por defecto: entre 1 y 720.' });
+    if (d == null) return res.status(400).json({ error: 'Duración por historia: entre 2 y 60 segundos.' });
+    if (!(await setConfig(STORIES_CFG_KEY, { defaultHours: h, defaultDurationSec: d }))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
+    res.json({ success: true, config: await getStoriesConfig() });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/stories', _storiesAdminMw, async (req, res) => {
+  try {
+    const b = (req.body && typeof req.body === 'object') ? req.body : {};
+    const cfg = await getStoriesConfig();
+    const hours = b.hours == null || b.hours === '' ? cfg.defaultHours : _storyInt(b.hours, 1, 720);
+    const durationSec = b.durationSec == null || b.durationSec === '' ? cfg.defaultDurationSec : _storyInt(b.durationSec, 2, 60);
+    if (hours == null) return res.status(400).json({ error: 'Horas visible: entre 1 y 720.' });
+    if (durationSec == null) return res.status(400).json({ error: 'Segundos por historia: entre 2 y 60.' });
+    const title = _storyText(b.title, 60), text = _storyText(b.text, 300);
+    // BONO (opcional): % entero entre 1 y el tope; fuera de rango se RECHAZA (no se recorta en silencio: es plata).
+    let bonusPct = 0, bonusHours = 1;
+    if (b.bonusPct != null && b.bonusPct !== '' && Number(b.bonusPct) !== 0) {
+      bonusPct = _storyInt(b.bonusPct, 1, STORY_BONUS_MAX_PCT);
+      if (bonusPct == null) return res.status(400).json({ error: `El bono de una historia va de 1% a ${STORY_BONUS_MAX_PCT}% (tope de los bonos automáticos).`, code: 'BONUS_PCT' });
+      bonusHours = b.bonusHours == null || b.bonusHours === '' ? 1 : _storyInt(b.bonusHours, 1, STORY_BONUS_MAX_HOURS);
+      if (bonusHours == null) return res.status(400).json({ error: `Vigencia del bono: entre 1 y ${STORY_BONUS_MAX_HOURS} horas.` });
+    }
+    const repeatWeekly = b.repeatWeekly === true;
+    if (repeatWeekly && bonusPct > 0) return res.status(400).json({ error: 'Una historia con bono no se puede repetir cada semana: publicá una nueva cuando quieras dar otro bono.' });
+    const linkUrl = _storyText(b.linkUrl, 500);
+    if (!_storyLinkOk(linkUrl)) return res.status(400).json({ error: 'El link tiene que empezar con https:// o ser ' + STORY_APP_LINKS.map((k) => 'app:' + k).join(' / ') + '.' });
+    const bgColor = (typeof b.bgColor === 'string' && /^#[0-9a-f]{6}$/i.test(b.bgColor)) ? b.bgColor : '#06070d';
+    const id = uuidv4();
+    const now = new Date();
+    let mediaType = 'none', mediaUrl = '', autoImg = null, upload = null;
+    if (b.autoImage === true && bonusPct > 0) {
+      // Historia de BONO en 1 toque: la foto la arma el server solo con el % y las horas (números ya validados).
+      autoImg = storyImage.bonusSpec(bonusPct, bonusHours); mediaType = 'image'; mediaUrl = `/api/stories/${id}/auto.svg?v=${STORY_IMG_VER}`;
+    } else if (b.mediaDataUrl != null && b.mediaDataUrl !== '') {
+      upload = _storyDecodeImage(b.mediaDataUrl);
+      if (upload.error) return res.status(400).json({ error: upload.error });
+      mediaType = 'image'; mediaUrl = `/api/stories/${id}/media?v=${now.getTime()}`;
+    } else if (typeof b.mediaUrl === 'string' && b.mediaUrl.trim()) {
+      const u = b.mediaUrl.trim();
+      if (u.length > 500 || !_storyMediaUrlOk(u)) return res.status(400).json({ error: 'URL de la imagen inválida: una ruta /img/… o /icons/… del sitio o una dirección https:// (png, jpg, webp o gif).' });
+      mediaUrl = u; mediaType = 'image';
+    }
+    if (mediaType === 'none' && !text) return res.status(400).json({ error: 'Poné un texto o una imagen.' });
+    const expiresAt = new Date(now.getTime() + hours * 36e5);
+    // El bono nunca vive más que la historia.
+    const bonusUntil = bonusPct > 0 ? new Date(Math.min(now.getTime() + bonusHours * 36e5, expiresAt.getTime())) : null;
+    const notifyAll = b.notifyAll === true;
+    if (upload) await StoryMedia.create({ storyId: id, mime: upload.mime, bytes: upload.buf.length, data: upload.buf });
+    let doc;
+    try {
+      doc = await Story.create({
+        id, title, text, mediaType, mediaUrl, autoImg, bgColor, linkUrl, linkLabel: _storyText(b.linkLabel, 40), durationSec, hours,
+        publishedAt: now, expiresAt, isActive: true, createdBy: req.user.username, repeatWeekly,
+        bonusPct, bonusHours, bonusUntil, notifyAll
+      });
+    } catch (e) { if (upload) await StoryMedia.deleteOne({ storyId: id }).catch(() => {}); throw e; }
+    _storiesBust();
+    logger.info(`[stories] publicada por ${req.user.username}: "${title || text.slice(0, 40)}" (${mediaType}, ${hours} h${bonusPct ? `, bono ${bonusPct}% por ${bonusHours} h` : ''}${notifyAll ? ', push a todos' : ''})`);
+    let pushSkipped = false;
+    if (notifyAll) {
+      // Aviso a todos los CLIENTES (no al equipo ni a cuentas bloqueadas). El texto por defecto es editable en COMANDOS
+      // (`/sys_story_push_bonus` / `/sys_story_push`); vaciado ⇒ no se manda el aviso.
+      const pTitle = _storyText(b.pushTitle, 80) || (bonusPct > 0 ? `🎁 +${bonusPct}% extra en tu próxima carga` : (title || '📣 Novedad en ' + storyImage.BRAND));
+      let pBody = _storyText(b.pushBody, 160);
+      if (!pBody) {
+        try {
+          pBody = bonusPct > 0
+            ? await renderSystemCommand('/sys_story_push_bonus', 'Solo por {horas} h: abrí la historia y tocá "Reclamar".', { pct: bonusPct, horas: bonusHours })
+            : await renderSystemCommand('/sys_story_push', '{texto}', { texto: text.slice(0, 120) || 'Mirá la historia nueva en la app.' });
+        } catch (_) { pBody = null; }
+      }
+      if (pBody) {
+        setTimeout(() => {
+          Promise.resolve(sendNotificationToAllUsers(User, pTitle, String(pBody).slice(0, 160), { url: '/?story=' + id, storyId: id, tag: 'story-' + id, type: 'story' }, { role: 'user', isBlocked: { $ne: true } }))
+            .then((r) => { Story.updateOne({ id }, { $set: { pushStats: r ? { success: r.success === true, successCount: Number(r.successCount) || 0, failureCount: Number(r.failureCount) || 0, totalUsers: Number(r.totalUsers) || 0, error: r.error ? String(r.error).slice(0, 120) : null } : null } }).catch(() => {}); })
+            .catch((e) => logger.warn(`[stories] push falló: ${e.message}`));
+        }, 50);
+      } else pushSkipped = true;
+    }
+    res.json({ success: true, story: _storyAdminView(doc.toObject ? doc.toObject() : doc), pushSkipped });
+  } catch (e) { logger.warn(`[stories] publicar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.patch('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+    if (!STORY_ID_RE.test(id)) return res.status(400).json({ error: 'Historia inválida' });
+    const b = (req.body && typeof req.body === 'object') ? req.body : {}; const set = {};
+    if (b.isActive != null) set.isActive = b.isActive === true;
+    if (b.text != null) set.text = _storyText(b.text, 300);
+    if (b.title != null) set.title = _storyText(b.title, 60);
+    if (b.linkUrl != null) { const lu = _storyText(b.linkUrl, 500); if (!_storyLinkOk(lu)) return res.status(400).json({ error: 'Link inválido.' }); set.linkUrl = lu; }
+    if (b.linkLabel != null) set.linkLabel = _storyText(b.linkLabel, 40);
+    if (b.hours != null) {
+      const h = _storyInt(b.hours, 1, 720); if (h == null) return res.status(400).json({ error: 'Horas: entre 1 y 720.' });
+      set.hours = h; set.expiresAt = new Date(Date.now() + h * 36e5); set.isActive = true; // "Extender": desde AHORA (no extiende el bono)
+    }
+    if (!Object.keys(set).length) return res.status(400).json({ error: 'Nada para cambiar.' });
+    const doc = await Story.findOneAndUpdate({ id, autoKey: { $exists: false } }, { $set: set }, { new: true }).lean(); // las automáticas se manejan en el cronograma
+    if (!doc) return res.status(404).json({ error: 'Historia no encontrada' });
+    _storiesBust();
+    // Pausar una historia con bono da de baja los bonos reclamados que todavía nadie usó (freno de mano de la plata).
+    let bonusCancelled = 0;
+    if (set.isActive === false && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusCancel(doc.id);
+    if (bonusCancelled) logger.info(`[stories] ${req.user.username} pausó ${doc.id}: ${bonusCancelled} bonos sin usar dados de baja`);
+    res.json({ success: true, story: _storyAdminView(doc), bonusCancelled });
+  } catch (e) { logger.warn(`[stories] editar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.delete('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
+  try {
+    const id = String(req.params.id || '');
+    if (!STORY_ID_RE.test(id)) return res.status(400).json({ error: 'Historia inválida' });
+    const s = await Story.findOne({ id, autoKey: { $exists: false } }).select('id bonusPct').lean();
+    if (!s) return res.status(404).json({ error: 'Historia no encontrada' });
+    // Primero la plata (bonos sin usar), después la historia y lo suyo.
+    const bonusCancelled = Number(s.bonusPct) > 0 ? await _storyBonusCancel(id) : 0;
+    const r = await Story.deleteOne({ id });
+    await StoryMedia.deleteOne({ storyId: id }).catch(() => {});
+    await StoryView.deleteMany({ key: { $gte: id + ':', $lt: id + ';' } }).catch(() => {}); // rango sobre el índice único de `key`
+    _storiesBust(); _storySvgCache.delete(id); _storyMediaCache.delete(id);
+    logger.info(`[stories] ${req.user.username} borró ${id}${bonusCancelled ? ` (${bonusCancelled} bonos sin usar dados de baja)` : ''}`);
+    res.json({ success: true, deleted: r.deletedCount || 0, bonusCancelled });
+  } catch (e) { logger.warn(`[stories] borrar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Apagar la llave corta la plata pendiente: los bonos de historia reclamados y sin usar se dan de baja (los ya usados no cambian).
+onFeaturesChanged(async (info) => {
+  if (!info || !info.changed.includes('stories')) return;
+  _storiesBust();
+  if (!info.after.stories) { const n = await _storyBonusCancel(null); if (n) logger.info(`[stories] llave apagada: ${n} bonos de historia sin usar dados de baja`); }
+});
+// ---- Motor de HISTORIAS AUTOMÁTICAS de servicio (📖 Cronograma historias) ----
+// Corre solo con las DOS llaves prendidas: `featureFlags.stories` y `Config['storyAuto'].enabled` (apagada de fábrica; solo
+// admin general). Publica las 5 del día (00:05–00:09, hora argentina) y apaga las de días anteriores. No manda avisos, no
+// da bonos y no sale a internet. `Story.autoKey` único ⇒ con varias instancias cada historia se publica una sola vez.
+async function _storyAutoOn() { const c = await getConfig(STORY_AUTO_KEY, null); return !!(c && c.enabled === true); }
+async function _storyAutoDiagSave(patch) { try { await setConfig('storyAutoDiag', Object.assign({ at: new Date().toISOString() }, patch)); } catch (_) {} }
+const _storyAutoKeyRe = (dayKey) => new RegExp('^sa-' + String(dayKey).replace(/[^0-9-]/g, '') + '-');
+let _storyAutoRunning = false;
+async function _storyAutoTick(opts) {
+  if (_storyAutoRunning) return { skipped: 'running' };
+  if (!(await _storiesOn())) return { skipped: 'off' };
+  if (!(await _storyAutoOn())) return { skipped: 'auto_off' };
+  _storyAutoRunning = true;
+  const force = !!(opts && opts.force);
+  const out = { published: 0, errors: [] };
+  try {
+    const now = new Date(); const today = _schedArtKey(now);
+    const plan = storyAuto.planDay(today);
+    const due = plan.filter((it) => force || new Date(`${today}T${it.time}:00-03:00`) <= now);
+    if (!due.length) return out;
+    // Al salir las de hoy se apagan las automáticas de días anteriores (la gente ve solo las de hoy).
+    try { await Story.updateMany({ isActive: true, autoKey: { $regex: '^sa-' }, $nor: [{ autoKey: { $regex: _storyAutoKeyRe(today) } }] }, { $set: { isActive: false } }); }
+    catch (e) { out.errors.push('apagar anteriores: ' + e.message); }
+    for (const it of due) {
+      try { // una historia que falle no frena a las demás del día
+        const sched = new Date(`${today}T${it.time}:00-03:00`);
+        const at = sched > now ? now : sched;
+        const autoKey = `sa-${today}-${it.slot}`;
+        if (await Story.exists({ autoKey })) continue;
+        const newId = uuidv4();
+        try {
+          await Story.create({
+            id: newId, title: String(it.title || '').slice(0, 60), text: String(it.text || '').slice(0, 300),
+            mediaType: 'image', mediaUrl: `/api/stories/${newId}/auto.svg?v=${STORY_IMG_VER}`, autoImg: it.img || null, bgColor: '#ffffff',
+            linkUrl: _storyLinkOk(String(it.link || '')) ? String(it.link || '') : '', linkLabel: String(it.label || '').slice(0, 40), durationSec: 7, hours: 24,
+            publishedAt: at, expiresAt: new Date(at.getTime() + 24 * 3600 * 1000), isActive: true,
+            bonusPct: 0, bonusHours: 1, bonusUntil: null, notifyAll: false,
+            autoKey, autoKind: it.kind, createdBy: 'automático'
+          });
+        } catch (e) { if (e && e.code === 11000) continue; throw e; } // otra instancia la publicó
+        out.published++;
+        logger.info(`[historias-auto] ${today} ${it.time} ${it.kind}: ${it.title}`);
+      } catch (e) { out.errors.push(String(it.title || it.slot) + ': ' + e.message); logger.warn(`[historias-auto] ${today} ${it.time} "${it.title}": ${e.message}`); }
+    }
+    if (out.published) {
+      _storiesBust();
+      // Limpieza: las automáticas vencidas hace más de 30 días se borran (sus vistas se van solas por TTL).
+      try { await Story.deleteMany({ autoKey: { $regex: '^sa-' }, expiresAt: { $lt: new Date(now.getTime() - 30 * 86400000) } }); } catch (_) {}
+    }
+    if (out.published || out.errors.length) await _storyAutoDiagSave({ day: today, published: out.published, errors: out.errors.slice(0, 5) });
+    return out;
+  } catch (e) { out.errors.push(e.message); logger.warn('[historias-auto] ' + e.message); return out; }
+  finally { _storyAutoRunning = false; }
+}
+setTimeout(() => { _storyAutoTick().catch(() => {}); setInterval(() => { _storyAutoTick().catch(() => {}); }, 5 * 60 * 1000); }, 2 * 60 * 1000);
+// Historias manuales con "repetir cada semana": a los 7 días de publicada (y activa) se vuelve a publicar sola con las mismas
+// horas. La escritura es condicional a la fecha leída: con varias instancias la republica una sola.
+async function _storiesRepeatTick() {
+  try {
+    if (!(await _storiesOn())) return;
+    const lim = new Date(Date.now() - 7 * 86400000);
+    const due = await Story.find({ repeatWeekly: true, isActive: true, publishedAt: { $lte: lim } }).select('id hours title publishedAt').limit(100).lean();
+    for (const st of due) {
+      const now = new Date();
+      const r = await Story.updateOne({ id: st.id, repeatWeekly: true, isActive: true, publishedAt: st.publishedAt }, { $set: { publishedAt: now, expiresAt: new Date(now.getTime() + (Number(st.hours) || 24) * 36e5) } });
+      if (r.modifiedCount > 0) { _storiesBust(); logger.info(`[historias] republicada (semanal): ${st.title || st.id}`); }
+    }
+  } catch (e) { logger.warn(`[historias] repetición semanal: ${e.message}`); }
+}
+setInterval(() => { _storiesRepeatTick().catch(() => {}); }, 60 * 60 * 1000);
+// Panel → 📖 Cronograma historias: hoy y los próximos 6 días (lo que saldría), qué ya salió y cómo le fue.
+app.get('/api/admin/stories-autopilot', _storiesAdminMw, async (req, res) => {
+  try {
+    const now = new Date(); const today = _schedArtKey(now);
+    const dayKeys = []; for (let i = 0; i < 7; i++) dayKeys.push(_schedArtKey(new Date(new Date(today + 'T12:00:00-03:00').getTime() + i * 86400000)));
+    const plans = dayKeys.map((dk) => ({ dk, plan: storyAuto.planDay(dk) }));
+    const keys = []; for (const p of plans) for (const it of p.plan) keys.push(`sa-${p.dk}-${it.slot}`);
+    const pub = await Story.find({ autoKey: { $in: keys } }).select('autoKey id views clicks isActive autoKind').lean();
+    const pubBy = new Map(pub.map((p) => [p.autoKey, p]));
+    const days = plans.map((p) => ({ day: p.dk, items: p.plan.map((it) => {
+      const d = pubBy.get(`sa-${p.dk}-${it.slot}`);
+      return { slot: it.slot, time: it.time, kind: it.kind, title: it.title, text: it.text, label: it.label, link: it.link,
+        removed: !!(d && (d.isActive === false || d.autoKind === 'borrada')), published: !!(d && d.isActive !== false && d.autoKind !== 'borrada'),
+        views: d ? Number(d.views) || 0 : null, clicks: d ? Number(d.clicks) || 0 : null };
+    }) }));
+    let diag = null; try { diag = await getConfig('storyAutoDiag', null); } catch (_) {}
+    const publishedToday = await Story.countDocuments({ autoKey: _storyAutoKeyRe(today), isActive: true, autoKind: { $ne: 'borrada' } });
+    res.json({ success: true, enabled: await _storyAutoOn(), today, days, diag, publishedToday });
+  } catch (e) { logger.warn('[historias-auto] panel: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Llave PROPIA de las historias automáticas (apagada de fábrica). Apagarla saca de la app las automáticas que estén publicadas.
+app.post('/api/admin/stories-autopilot/enabled', _storiesAdminMw, async (req, res) => {
+  try {
+    if (!req.body || typeof req.body.on !== 'boolean') return res.status(400).json({ error: 'Datos inválidos.' });
+    const on = req.body.on === true;
+    if (!(await setConfig(STORY_AUTO_KEY, { enabled: on, updatedBy: req.user.username, updatedAt: new Date().toISOString() }))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
+    let off = 0;
+    if (!on) { const r = await Story.updateMany({ isActive: true, autoKey: { $regex: '^sa-' } }, { $set: { isActive: false } }); off = (r && r.modifiedCount) || 0; _storiesBust(); }
+    logger.info(`[historias-auto] ${on ? 'ENCENDIDAS' : 'apagadas'} por ${req.user.username}${off ? ` (${off} salieron de la app)` : ''}`);
+    if (on) setTimeout(() => { _storyAutoTick().catch(() => {}); }, 50);
+    res.json({ success: true, enabled: on, off });
+  } catch (e) { logger.warn('[historias-auto] llave: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Borrar UNA historia automática: publicada ⇒ sale de la app (queda isActive:false con su autoKey); programada ⇒ ese horario
+// queda marcado 'borrada' y no sale.
+app.post('/api/admin/stories-autopilot/remove', _storiesAdminMw, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const day = typeof b.day === 'string' ? b.day : '', slot = _storyInt(b.slot, 0, storyAuto.SLOTS.length - 1);
+    const today = _schedArtKey(new Date());
+    const last = _schedArtKey(new Date(new Date(today + 'T12:00:00-03:00').getTime() + 6 * 86400000));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || slot == null || day < today || day > last) return res.status(400).json({ error: 'Datos inválidos.' });
+    const autoKey = `sa-${day}-${slot}`;
+    const upd = await Story.updateOne({ autoKey }, { $set: { isActive: false } });
+    if (!upd.matchedCount) {
+      const now = new Date();
+      try { await Story.create({ id: uuidv4(), title: '(borrada)', text: '', mediaType: 'none', hours: 1, publishedAt: now, expiresAt: now, isActive: false, autoKey, autoKind: 'borrada', createdBy: req.user.username }); }
+      catch (e) { if (!(e && e.code === 11000)) throw e; await Story.updateOne({ autoKey }, { $set: { isActive: false } }); }
+    }
+    _storiesBust();
+    logger.info(`[historias-auto] ${req.user.username} borró ${autoKey}`);
+    res.json({ success: true });
+  } catch (e) { logger.warn('[historias-auto] borrar: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Volver a publicar las automáticas de HOY (p. ej. después de borrar una por error). Solo toca las AUTOMÁTICAS de hoy y ayer:
+// las historias manuales (y sus bonos) no se tocan.
+app.post('/api/admin/stories-autopilot/republish-today', _storiesAdminMw, async (req, res) => {
+  try {
+    if (!(await _storyAutoOn())) return res.status(409).json({ error: 'Las historias automáticas están apagadas. Encendelas primero.' });
+    for (let i = 0; i < 40 && _storyAutoRunning; i++) await new Promise((r) => setTimeout(r, 250));
+    if (_storyAutoRunning) return res.status(503).json({ error: 'El motor está publicando en este momento. Probá en un minuto.' });
+    const today = _schedArtKey(new Date()); const yesterday = _schedArtKey(new Date(new Date(today + 'T12:00:00-03:00').getTime() - 86400000));
+    const del = await Story.deleteMany({ $or: [{ autoKey: { $regex: _storyAutoKeyRe(today) } }, { autoKey: { $regex: _storyAutoKeyRe(yesterday) } }] });
+    _storiesBust(); _storySvgCache.clear();
+    const t = (await _storyAutoTick({ force: true })) || {};
+    logger.info(`[historias-auto] ${req.user.username}: ${del.deletedCount || 0} automáticas borradas, ${t.published || 0} publicadas`);
+    res.json({ success: true, del: del.deletedCount || 0, published: t.published || 0, errors: t.errors || [], skipped: t.skipped || null });
+  } catch (e) { logger.warn('[historias-auto] republicar: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ===== fin #237 HISTORIAS =====
 
 // ===== #271 SORTEOS (#225 en esta app: réplica del #271 → #271d de BUFFALOGIROX, adaptada a las DOS plataformas vía `plat.*`) =====
 // ============================================================

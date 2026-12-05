@@ -61,6 +61,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 - `docs/1girox/` — documentación y código de referencia de la Partner API (1girox / jugaygana.io).
   No lo importa nadie; es el mapa de la mudanza (ver la nota de arriba).
+- `src/models/Story*.js`, `src/services/storyAutopilot.js` · `storyImage.js`, `public/js/stories.js` — 📽️ Historias (#237, llave `stories`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §15.
 - `src/services/featureFlags.js` — interruptores (#225): `sorteos` (función nueva, APAGADA de fábrica) y `legacyNotifs` (#231: las notificaciones
   automáticas de siempre — reglas, encuesta y plantillas programadas —, **PRENDIDA de fábrica**; no copiar ese patrón para una función nueva).
   `src/services/sorteos.js` — reglas de los sorteos.
@@ -172,6 +173,12 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   por esos comentarios: no renombrarlos). En el panel, los botones de Alertas de estafa van por `data-fr-*` (nada del cliente dentro
   de un `onclick`) y `_diaKpi` es UNA sola función compartida con Sorteos. Detalle en `docs/ARCHITECTURE.md` §13 y §14.
   Tests: `node scripts/test-fraud-radar.js` y `node scripts/test-datos-ia.js`.
+- **Historias (#237; APAGADO de fábrica, llave `stories`):** el bono de una historia es un `PromoBonus` (`sourceRuleCode:'historia'`,
+  id fijo `st-<historia>-<usuario>`, máx. 30%) que aplica el camino de los lotes: **no agregar un hook propio en las cargas ni un
+  `User.storyBonus`** (se sumarían). El bloque de `server.js` (entre `// ===== #237 HISTORIAS` y `// ===== fin #237 HISTORIAS =====`,
+  no renombrar) no acredita plata. Imágenes: a la base (`StoryMedia`), nunca a disco, nunca SVG subido ni video; el server no baja
+  URLs. Toda ruta nueva de historias pasa por `_storiesGate`; las automáticas tienen llave propia (`Config['storyAuto']`). Subir el
+  tope de 30% es decisión del owner. Detalle en `docs/ARCHITECTURE.md` §15. Test: `node scripts/test-stories.js`.
 - **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin
   obligatoria) compite en la carga manual y en `hgcashAutoCarga`: `_generalBonusDecide` (ANTES de acreditar) contra el bono app / lote /
   bono del cajero; **va el mayor, nunca se suman** y si gana el general los otros no se consumen (`_genGo`). Un bono automático NUEVO de

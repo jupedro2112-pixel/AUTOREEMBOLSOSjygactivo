@@ -317,7 +317,7 @@ const MM = require('./_mini-mongo');
 
   // ---- /api/config/access ----
   const ACC = between(srv, "app.get('/api/config/access'", '\n});');
-  t('/api/config/access: publica `activity` = datosIa O fraudRadar y nace en false', /features: \{ sorteos: false, activity: false \}/.test(ACC) && /isOn\('datosIa'\)/.test(ACC) && /isOn\('fraudRadar'\)/.test(ACC));
+  t('/api/config/access: publica `activity` = datosIa O fraudRadar y nace en false', /features: \{ sorteos: false, activity: false, stories: false \}/.test(ACC) && /isOn\('datosIa'\)/.test(ACC) && /isOn\('fraudRadar'\)/.test(ACC));
 
   // ============ A3: los índices TTL se crean (el campo NO lleva además `index: true`) ============
   { const ms = read('src/models/AppSession.js'), md = read('src/models/DatosIaSnapshot.js');
@@ -383,7 +383,7 @@ const MM = require('./_mini-mongo');
   t('panel: estilos de Datos IA bajo .dia (no pisan los de Sorteos)', /\.dia \{ --p-bg/.test(css) && /\.srt-adm \.dia-kpi/.test(css));
   t('panel: al abrir Datos IA se calcula UNA cosa (el panorama); llenar las fechas ya no dispara un análisis', /if \(!_diaInited\) \{\n\s*diaPreset\(30, 'day'\);[^\n]*\n\s*_diaInited = true;/.test(adm) && /if \(_diaProjBusy === qs && auto\) return;/.test(adm));
   const asw = read('public/admin-sw.js');
-  t('panel: versión del SW del panel subida', /CACHE_VERSION = 'v102'/.test(asw));
+  t('panel: versión del SW del panel subida', /CACHE_VERSION = 'v103'/.test(asw));
 
   console.log(bad ? `❌ DATOS IA: ${bad} con error (${ok} OK)` : `DATOS IA + medidor (#233) OK · ${ok} verificaciones`);
   process.exit(bad ? 1 : 0);

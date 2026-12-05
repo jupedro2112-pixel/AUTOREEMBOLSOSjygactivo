@@ -113,6 +113,8 @@ VIP.ui = (function () {
         }
         // #225: sorteos (si la función está apagada, el server responde off:true y no aparece nada)
         try { if (VIP.sorteos && VIP.sorteos.init) VIP.sorteos.init(); } catch (e) {}
+        // #237: historias (con la función apagada en el panel no pide ni muestra nada)
+        try { if (VIP.stories && VIP.stories.init) VIP.stories.init(); } catch (e) {}
         // NOTA: el welcome del publicista NO se muestra acá. Se muestra
         // pre-auth desde app.js al cargar la página si el visitante llegó
         // por una vanity URL / ?p=CODE. Ver public/js/publisherwelcome.js.

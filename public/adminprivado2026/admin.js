@@ -4775,6 +4775,11 @@ function switchSection(section) {
         if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
         if (!_featureOnOrToast(section === 'fraud' ? 'fraudRadar' : 'datosIa', section === 'fraud' ? 'Alertas de estafa' : 'Datos IA')) return;
     }
+    // #237: Historias y su cronograma — solo admin general y con la función prendida.
+    if (section === 'stories' || section === 'cronohist') {
+        if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
+        if (!_featureOnOrToast('stories', 'Historias')) return;
+    }
     
     // Update nav
     elements.navItems.forEach(item => {
@@ -4808,6 +4813,8 @@ function switchSection(section) {
     if (section === 'banksConfig') { if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; } loadBanksConfigSection(); } // #195
     if (section === 'datos') loadDatos();
     if (section === 'fraud') loadFraud(); // #232
+    if (section === 'stories') loadAppStories(); // #237
+    if (section === 'cronohist') loadStoriesAuto(); // #237
     if (section === 'datosIa') { datosIaGate('Datos IA').then(function (ok) { if (ok) diaInit(); else switchSection('commands'); }); } // #233 (clave propia)
     if (section === 'notifications') loadNotificationsPanel();
     if (section === 'referrals') loadAdminReferralSummary();
@@ -16686,7 +16693,7 @@ async function loadFeaturesCard() {
             </label>`).join('');
         const st = document.getElementById('featuresState');
         const on = Object.keys(f).filter((k) => f[k]);
-        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo' }[k] || k)).join(', ')) : 'Todas apagadas.';
+        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias' }[k] || k)).join(', ')) : 'Todas apagadas.';
     } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
 }
 async function saveFeatures() {
@@ -17449,3 +17456,174 @@ function applySorteoExplainToChatHeader(user) {
 }
 window.sorteosPay = sorteosPay; window.sorteosNudgeRun = sorteosNudgeRun; window.sorteosStatsLoad = sorteosStatsLoad; window.sorteoExplainFromChat = sorteoExplainFromChat;
 window.loadSorteos = loadSorteos; window.srtTab = srtTab; window.srtSub = srtSub; window.sorteosSave = sorteosSave; window.sorteosSaveForm = sorteosSaveForm; window.sorteosRecalc = sorteosRecalc; window.sorteosDraw = sorteosDraw; window.sorteosPrizeUpload = sorteosPrizeUpload; // #967
+
+// ====== #237 HISTORIAS (📽️ Historias + 📖 Cronograma historias) — apagada de fábrica, solo admin general ======
+// Todo lo que vino del server se pinta con escapeHtml; los botones de cada fila llevan data-* y los atiende un solo listener
+// (nada de ids dentro de un onclick).
+let _appStoriesLimits = null;
+function _stMoney(n) { return '$' + Math.round(Number(n) || 0).toLocaleString('es-AR'); }
+function _stMsg(t, bad) { const m = document.getElementById('stMsg'); if (m) { m.textContent = t || ''; m.style.color = bad ? '#ff8a8a' : '#9be7a5'; } }
+async function loadAppStories() {
+    const list = document.getElementById('stList'); if (!list) return;
+    try {
+        const r = await authFetch('/api/admin/stories'); const j = await r.json().catch(() => ({}));
+        if (!r.ok) { list.innerHTML = '<div class="st-help">' + escapeHtml(j.error || 'No se pudo cargar') + '</div>'; return; }
+        _appStoriesLimits = j.limits || null;
+        const c = j.config || {};
+        const h = document.getElementById('stCfgHours'), d = document.getElementById('stCfgDur');
+        if (h) h.value = c.defaultHours || 24; if (d) d.value = c.defaultDurationSec || 6;
+        const items = Array.isArray(j.items) ? j.items : [];
+        if (!items.length) { list.innerHTML = '<div class="st-help">Todavía no publicaste ninguna historia.</div>'; return; }
+        list.innerHTML = items.map((s) => {
+            const id = escapeHtml(s.id);
+            const state = s.expired ? '⚪ Vencida' : (s.isActive ? '🟢 En la app · quedan ' + escapeHtml(String(s.hoursLeft)) + ' h' : '⏸️ Pausada');
+            const rx = s.reactions || {};
+            const bonus = Number(s.bonusPct) > 0
+                ? '<div class="sa-meta">🎁 Bono +' + escapeHtml(String(s.bonusPct)) + '% · ' + (s.bonusActive ? 'se puede reclamar' : 'ya no se reclama') + ' · reclamaron ' + escapeHtml(String(s.bonusClaims)) + ' · lo usaron ' + escapeHtml(String(s.bonusUses)) + ' (' + escapeHtml(_stMoney(s.bonusUsedTotal)) + ' de bono sobre ' + escapeHtml(_stMoney(s.bonusDepositTotal)) + ' cargados) · sin usar ' + escapeHtml(String(s.bonusPending)) + '</div>' : '';
+            const push = s.notifyAll ? '<div class="sa-meta">🔔 Aviso: ' + (s.pushStats ? (escapeHtml(String(s.pushStats.successCount || 0)) + ' entregados de ' + escapeHtml(String(s.pushStats.totalUsers || 0))) : 'enviando…') + '</div>' : '';
+            return '<div class="sa-item">'
+                + '<div class="sa-title">' + escapeHtml(s.title || '(sin título)') + (s.repeatWeekly ? ' · 🔁 semanal' : '') + '</div>'
+                + (s.text ? '<div class="sa-text">' + escapeHtml(s.text) + '</div>' : '')
+                + '<div class="sa-meta">' + state + ' · 👁 ' + escapeHtml(String(s.views)) + ' · 👆 ' + escapeHtml(String(s.clicks)) + ' · 🔥 ' + escapeHtml(String(rx.fire || 0)) + ' ❤️ ' + escapeHtml(String(rx.heart || 0)) + ' 😂 ' + escapeHtml(String(rx.laugh || 0)) + ' 👍 ' + escapeHtml(String(rx.like || 0)) + (s.mediaType === 'image' ? ' · con imagen' : ' · solo texto') + '</div>'
+                + bonus + push
+                + '<div class="sa-actions">'
+                + '<button class="btn btn-secondary" data-st-act="extend" data-st-id="' + id + '">⏱ Extender</button>'
+                + (s.expired ? '' : '<button class="btn btn-secondary" data-st-act="toggle" data-st-on="' + (s.isActive ? '1' : '0') + '" data-st-bonus="' + (Number(s.bonusPct) > 0 ? '1' : '0') + '" data-st-id="' + id + '">' + (s.isActive ? '⏸️ Pausar' : '▶️ Reanudar') + '</button>')
+                + '<button class="btn btn-secondary" data-st-act="delete" data-st-bonus="' + (Number(s.bonusPct) > 0 ? '1' : '0') + '" data-st-id="' + id + '">🗑 Borrar</button>'
+                + '</div></div>';
+        }).join('');
+    } catch (_) { list.innerHTML = '<div class="st-help">Error de conexión</div>'; }
+}
+function _stReadFile(file) {
+    return new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result || '')); fr.onerror = () => reject(new Error('No se pudo leer el archivo')); fr.readAsDataURL(file); });
+}
+function _stVal(id) { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; }
+async function _stPublish(quick) {
+    const body = { title: _stVal('stTitle'), text: _stVal('stText'), bgColor: _stVal('stBg') };
+    if (_stVal('stHours')) body.hours = Number(_stVal('stHours'));
+    if (_stVal('stDur')) body.durationSec = Number(_stVal('stDur'));
+    const pct = _stVal('stBonusPct');
+    if (pct) { body.bonusPct = Number(pct); if (_stVal('stBonusHours')) body.bonusHours = Number(_stVal('stBonusHours')); }
+    if (quick) {
+        if (!pct) { _stMsg('Poné el % de bono (1 a 30) y las horas, y volvé a tocar.', true); return; }
+        body.autoImage = true;
+        if (!body.title) body.title = 'Bono +' + Number(pct) + '%';
+    } else {
+        const f = document.getElementById('stFile'); const file = f && f.files && f.files[0];
+        if (file) {
+            if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { _stMsg('El archivo tiene que ser una imagen png, jpg, webp o gif.', true); return; }
+            if (file.size > 4 * 1024 * 1024) { _stMsg('La imagen pesa más de 4 MB.', true); return; }
+            try { body.mediaDataUrl = await _stReadFile(file); } catch (e) { _stMsg(e.message, true); return; }
+        } else if (_stVal('stMediaUrl')) body.mediaUrl = _stVal('stMediaUrl');
+        const kind = _stVal('stLinkKind');
+        if (kind === 'https') body.linkUrl = _stVal('stLinkUrl'); else if (kind) body.linkUrl = kind;
+        body.linkLabel = _stVal('stLinkLabel');
+        body.repeatWeekly = !!(document.getElementById('stRepeat') || {}).checked;
+    }
+    body.notifyAll = !!(document.getElementById('stNotify') || {}).checked;
+    if (body.notifyAll) { body.pushTitle = _stVal('stPushTitle'); body.pushBody = _stVal('stPushBody'); }
+    let q = 'Vas a publicar una historia que ven TODOS los clientes.';
+    if (body.bonusPct) q += '\n\n🎁 Lleva un BONO de +' + body.bonusPct + '% en la próxima carga de cada cliente que lo reclame (una vez por cliente).';
+    if (body.notifyAll) q += '\n\n🔔 Se manda una notificación a TODOS los clientes.';
+    if (!confirm(q + '\n\n¿Publicar?')) return;
+    const b1 = document.getElementById('stPublishBtn'), b2 = document.getElementById('stQuickBtn');
+    if (b1) b1.disabled = true; if (b2) b2.disabled = true; _stMsg('Publicando…');
+    try {
+        const r = await authFetch('/api/admin/stories', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { _stMsg(j.error || 'No se pudo publicar', true); return; }
+        _stMsg('✅ Publicada.' + (j.pushSkipped ? ' El aviso no salió: el texto del comando está vacío.' : ''));
+        ['stTitle', 'stText', 'stMediaUrl', 'stLinkUrl', 'stLinkLabel', 'stBonusPct', 'stBonusHours', 'stPushTitle', 'stPushBody', 'stFile', 'stHours', 'stDur'].forEach((id) => { const e = document.getElementById(id); if (e) e.value = ''; });
+        ['stRepeat', 'stNotify'].forEach((id) => { const e = document.getElementById(id); if (e) e.checked = false; });
+        const pb = document.getElementById('stPushBox'); if (pb) pb.style.display = 'none';
+        loadAppStories();
+    } catch (_) { _stMsg('Error de conexión', true); }
+    finally { if (b1) b1.disabled = false; if (b2) b2.disabled = false; }
+}
+function publishAppStory() { return _stPublish(false); }
+function publishQuickBonusStory() { return _stPublish(true); }
+async function _stPatch(id, body) {
+    const r = await authFetch('/api/admin/stories/' + encodeURIComponent(id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return null; }
+    return j;
+}
+async function extendAppStory(id) {
+    const v = prompt('¿Cuántas horas más, contando desde AHORA? (1 a 720)\nNo extiende el bono de la historia.', '24'); if (v == null) return;
+    const h = Number(v); if (!Number.isInteger(h) || h < 1 || h > 720) { showToast('Horas: un número entre 1 y 720', 'error'); return; }
+    if (await _stPatch(id, { hours: h })) { showToast('Historia extendida', 'success'); loadAppStories(); }
+}
+async function toggleAppStory(id, isOn, hasBonus) {
+    if (isOn && hasBonus && !confirm('Pausar esta historia da de BAJA los bonos que los clientes reclamaron y todavía no usaron. No se pueden recuperar.\n\n¿Pausar?')) return;
+    const j = await _stPatch(id, { isActive: !isOn });
+    if (j) { showToast(isOn ? ('Historia pausada' + (j.bonusCancelled ? ' · ' + j.bonusCancelled + ' bonos sin usar dados de baja' : '')) : 'Historia reanudada', 'success'); loadAppStories(); }
+}
+async function deleteAppStory(id, hasBonus) {
+    if (!confirm('¿Borrar esta historia?' + (hasBonus ? '\n\nLos bonos reclamados y todavía no usados se dan de BAJA.' : ''))) return;
+    try {
+        const r = await authFetch('/api/admin/stories/' + encodeURIComponent(id), { method: 'DELETE' }); const j = await r.json().catch(() => ({}));
+        if (!r.ok) { showToast(j.error || 'No se pudo borrar', 'error'); return; }
+        showToast('Historia borrada' + (j.bonusCancelled ? ' · ' + j.bonusCancelled + ' bonos sin usar dados de baja' : ''), 'success'); loadAppStories();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+async function saveAppStoriesConfig() {
+    try {
+        const r = await authFetch('/api/admin/stories/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ defaultHours: Number(_stVal('stCfgHours')), defaultDurationSec: Number(_stVal('stCfgDur')) }) });
+        const j = await r.json().catch(() => ({}));
+        showToast(r.ok ? 'Guardado' : (j.error || 'No se pudo guardar'), r.ok ? 'success' : 'error');
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+let _storiesAutoEnabled = false;
+async function loadStoriesAuto() {
+    const box = document.getElementById('saDays'); if (!box) return;
+    try {
+        const r = await authFetch('/api/admin/stories-autopilot'); const j = await r.json().catch(() => ({}));
+        if (!r.ok) { box.innerHTML = '<div class="st-help">' + escapeHtml(j.error || 'No se pudo cargar') + '</div>'; return; }
+        _storiesAutoEnabled = j.enabled === true;
+        const st = document.getElementById('saState'), tb = document.getElementById('saToggleBtn'), rb = document.getElementById('saRepubBtn'), dg = document.getElementById('saDiag');
+        if (st) st.textContent = _storiesAutoEnabled ? ('🟢 Encendidas · hoy en la app: ' + (Number(j.publishedToday) || 0)) : '⚪ Apagadas (no se publica nada solo)';
+        if (tb) tb.textContent = _storiesAutoEnabled ? 'Apagar' : 'Encender';
+        if (rb) rb.style.display = _storiesAutoEnabled ? '' : 'none';
+        if (dg) dg.textContent = j.diag ? ('Última publicación: día ' + (j.diag.day || '?') + ' · ' + (Number(j.diag.published) || 0) + ' historias' + ((j.diag.errors || []).length ? ' · errores: ' + j.diag.errors.join(' | ') : '')) : '';
+        box.innerHTML = (j.days || []).map((d) => '<div class="st-card"><b>' + escapeHtml(d.day) + (d.day === j.today ? ' · HOY' : '') + '</b>' + (d.items || []).map((it) => {
+            const state = it.removed ? '🗑 borrada' : (it.published ? '🟢 en la app · 👁 ' + escapeHtml(String(it.views || 0)) + ' · 👆 ' + escapeHtml(String(it.clicks || 0)) : (_storiesAutoEnabled ? '🕓 programada' : '⚪ no sale (apagadas)'));
+            return '<div class="sa-item"><div class="sa-title">' + escapeHtml(it.time) + ' · ' + escapeHtml(it.title) + '</div><div class="sa-text">' + escapeHtml(it.text) + '</div><div class="sa-meta">' + state + (it.label ? ' · botón: ' + escapeHtml(it.label) : '') + '</div>'
+                + (it.removed ? '' : '<div class="sa-actions"><button class="btn btn-secondary" data-sa-day="' + escapeHtml(d.day) + '" data-sa-slot="' + escapeHtml(String(it.slot)) + '">🗑 Borrar esta</button></div>') + '</div>';
+        }).join('') + '</div>').join('') || '<div class="st-help">Sin datos.</div>';
+    } catch (_) { box.innerHTML = '<div class="st-help">Error de conexión</div>'; }
+}
+async function _saPost(path, body) {
+    try {
+        const r = await authFetch('/api/admin/stories-autopilot/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { showToast(j.error || 'No se pudo hacer', 'error'); return null; }
+        return j;
+    } catch (_) { showToast('Error de conexión', 'error'); return null; }
+}
+async function storiesAutoToggle() {
+    const on = !_storiesAutoEnabled;
+    if (!confirm(on ? 'Vas a ENCENDER las historias automáticas: se publican 5 por día en la app de todos los clientes (sin bonos ni notificaciones).\n\n¿Encender?' : 'Vas a APAGAR las historias automáticas. Las que estén publicadas salen de la app.\n\n¿Apagar?')) return;
+    const j = await _saPost('enabled', { on });
+    if (j) { showToast(on ? 'Historias automáticas encendidas' : 'Historias automáticas apagadas', 'success'); setTimeout(loadStoriesAuto, on ? 1500 : 100); }
+}
+async function storiesAutoRemove(day, slot) {
+    if (!confirm('¿Borrar esta historia automática? Si ya salió, se quita de la app.')) return;
+    if (await _saPost('remove', { day, slot: Number(slot) })) { showToast('Borrada', 'success'); loadStoriesAuto(); }
+}
+async function storiesAutoRepublish() {
+    if (!confirm('Se borran las historias automáticas de hoy y de ayer (con sus vistas) y se publican de nuevo las de hoy. Las historias que publicaste a mano no se tocan.\n\n¿Seguir?')) return;
+    const j = await _saPost('republish-today', {});
+    if (j) { showToast('Publicadas: ' + (j.published || 0) + ((j.errors || []).length ? ' · con errores' : ''), 'success'); loadStoriesAuto(); }
+}
+document.addEventListener('click', function (ev) {
+    const t = ev.target && ev.target.closest ? ev.target.closest('[data-st-act],[data-sa-day]') : null; if (!t) return;
+    if (t.dataset.saDay) { storiesAutoRemove(t.dataset.saDay, t.dataset.saSlot); return; }
+    const id = t.dataset.stId; if (!id) return;
+    if (t.dataset.stAct === 'extend') extendAppStory(id);
+    else if (t.dataset.stAct === 'toggle') toggleAppStory(id, t.dataset.stOn === '1', t.dataset.stBonus === '1');
+    else if (t.dataset.stAct === 'delete') deleteAppStory(id, t.dataset.stBonus === '1');
+});
+document.addEventListener('change', function (ev) { if (ev.target && ev.target.id === 'stNotify') { const b = document.getElementById('stPushBox'); if (b) b.style.display = ev.target.checked ? '' : 'none'; } });
+window.loadAppStories = loadAppStories; window.publishAppStory = publishAppStory; window.publishQuickBonusStory = publishQuickBonusStory; window.saveAppStoriesConfig = saveAppStoriesConfig;
+window.loadStoriesAuto = loadStoriesAuto; window.storiesAutoToggle = storiesAutoToggle; window.storiesAutoRepublish = storiesAutoRepublish;
+// ====== fin #237 HISTORIAS ======

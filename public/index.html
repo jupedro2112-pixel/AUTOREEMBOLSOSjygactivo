@@ -207,13 +207,14 @@
     <noscript><img height="1" width="1" style="display:none"
         src="https://www.facebook.com/tr?id=__META_PIXEL_ID_PLACEHOLDER__&ev=PageView&noscript=1"/></noscript>
 
-    <link rel="stylesheet" href="/css/base.css?v=84">
-    <link rel="stylesheet" href="/css/login.css?v=84">
-    <link rel="stylesheet" href="/css/header.css?v=84">
-    <link rel="stylesheet" href="/css/chat.css?v=84">
-    <link rel="stylesheet" href="/css/modals.css?v=84">
-    <link rel="stylesheet" href="/css/responsive.css?v=84">
-    <link rel="stylesheet" href="/css/sorteos.css?v=84"> <!-- #225 Sorteos -->
+    <link rel="stylesheet" href="/css/base.css?v=85">
+    <link rel="stylesheet" href="/css/login.css?v=85">
+    <link rel="stylesheet" href="/css/header.css?v=85">
+    <link rel="stylesheet" href="/css/chat.css?v=85">
+    <link rel="stylesheet" href="/css/modals.css?v=85">
+    <link rel="stylesheet" href="/css/responsive.css?v=85">
+    <link rel="stylesheet" href="/css/sorteos.css?v=85"> <!-- #225 Sorteos -->
+    <link rel="stylesheet" href="/css/stories.css?v=85"> <!-- #237 Historias -->
     <style>
         /* In-app notification banner (foreground PWA) */
         .in-app-notification-banner {
@@ -320,6 +321,8 @@
                     <span style="font-size:9px;font-weight:800;letter-spacing:.3px;">Regalos</span>
                 </button>
             </div>
+            <!-- #237 Historias en el ingreso: oculto salvo función prendida y con historias (js/stories.js) -->
+            <button type="button" class="lg-ring" id="lgStoriesRing" title="Historias" aria-label="Ver historias" style="display:none;"><span class="lg-ring-av"><img src="icons/icon-96x96.png" alt="" width="44" height="44"></span><span class="lg-ring-n" id="lgStoriesCount" style="display:none;">0</span></button>
             <p style="margin-top:0;margin-bottom:6px;">Sala de juegos VIP</p>
             <!-- Ticker en vivo de lo que reclama la gente (se llena desde app.js). -->
             <div id="loginClaimsTicker" style="display:none;align-items:center;gap:8px;background:linear-gradient(135deg,rgba(157,78,221,0.16),rgba(212,175,55,0.10));border:1px solid rgba(157,78,221,0.4);border-radius:10px;padding:6px 10px;margin-bottom:8px;overflow:hidden;">
@@ -445,6 +448,23 @@
         </div>
     </div>
 
+    <!-- #237 Historias: visor a pantalla completa (lo maneja js/stories.js; los textos se pintan como texto, nunca como HTML) -->
+    <div id="storyViewer" class="story-viewer" aria-hidden="true">
+        <div class="st-bars" id="storyBars"></div>
+        <div class="st-head">
+            <span class="st-logo"><img src="icons/icon-96x96.png" alt="" width="32" height="32"></span>
+            <span class="st-who"><span class="st-brand">AUTOREEMBOLSOS</span><span id="storyWhen"></span></span>
+            <button type="button" class="st-close" id="storyClose" aria-label="Cerrar">✕</button>
+        </div>
+        <div class="st-media" id="storyMedia"></div>
+        <div class="st-tap" id="storyTap"></div>
+        <div class="st-foot">
+            <div class="st-caption" id="storyCaption" style="display:none;"></div>
+            <div class="st-react" id="storyReact" style="display:none;"></div>
+            <a class="st-link" id="storyLink" href="#" rel="noopener noreferrer" style="display:none;"></a>
+        </div>
+    </div>
+
     <!-- Chat Screen -->
     <div id="chatScreen" class="chat-screen hidden">
         <!-- Barra superior: referidos · info · herramientas -->
@@ -455,6 +475,8 @@
                 <span class="tb-info-icon">ℹ️</span>
                 <span class="tb-info-text">Información de nuestro servicio</span>
             </button>
+            <!-- #237 Historias: oculto salvo que la función esté prendida en el panel (lo muestra js/stories.js) -->
+            <button type="button" class="tb-stories" id="navHistorias" title="Historias" style="display:none;"><span class="st-ring"><span class="st-core">▶</span></span><span class="tb-stories-text">Historias</span><span class="st-badge" id="storiesBadge" style="display:none;">0</span></button>
             <div class="tb-right">
                 <button class="tb-btn settings-btn" id="settingsBtn" title="Configuración">⚙️</button>
                 <button class="tb-btn notification-btn" id="notificationBtn" title="Activar Notificaciones">🔔</button>
@@ -2009,27 +2031,28 @@
          /css/, así que sin la query un deploy corre UNA carga con HTML nuevo + JS
          viejo cacheado (TypeError si el HTML cambió el DOM). Al cambiar HTML y JS
          JUNTOS, bumpear ?v acá y CACHE_VERSION del SW al mismo número. -->
-    <script src="/js/config.js?v=84"></script>
-    <script src="/js/campaign.js?v=84"></script>
-    <script src="/js/meta-pixel.js?v=84"></script>
-    <script src="/js/auth.js?v=84"></script>
-    <script src="/js/socket.js?v=84"></script>
-    <script src="/js/chat.js?v=84"></script>
-    <script src="/js/refunds.js?v=84"></script>
-    <script src="/js/fire.js?v=84"></script>
-    <script src="/js/roulette.js?v=84"></script>
-    <script src="/js/reviews.js?v=84"></script>
-    <script src="/js/promobonus.js?v=84"></script>
-    <script src="/js/notifications.js?v=84"></script>
-    <script src="/js/ui.js?v=84"></script>
-    <script src="/js/withdraw.js?v=84"></script>
-    <script src="/js/installbonus.js?v=84"></script>
-    <script src="/js/notifsurvey.js?v=84"></script>
-    <script src="/js/publisherwelcome.js?v=84"></script>
-    <script src="/js/apptest.js?v=84"></script>
-    <script src="/js/sorteos.js?v=84"></script> <!-- #225 Sorteos -->
-    <script src="/js/activity.js?v=84"></script> <!-- #233 medidor de uso: no llama a nada si Datos IA y Alertas de estafa están apagadas -->
-    <script src="/js/app.js?v=84"></script>
+    <script src="/js/config.js?v=85"></script>
+    <script src="/js/campaign.js?v=85"></script>
+    <script src="/js/meta-pixel.js?v=85"></script>
+    <script src="/js/auth.js?v=85"></script>
+    <script src="/js/socket.js?v=85"></script>
+    <script src="/js/chat.js?v=85"></script>
+    <script src="/js/refunds.js?v=85"></script>
+    <script src="/js/fire.js?v=85"></script>
+    <script src="/js/roulette.js?v=85"></script>
+    <script src="/js/reviews.js?v=85"></script>
+    <script src="/js/promobonus.js?v=85"></script>
+    <script src="/js/notifications.js?v=85"></script>
+    <script src="/js/ui.js?v=85"></script>
+    <script src="/js/withdraw.js?v=85"></script>
+    <script src="/js/installbonus.js?v=85"></script>
+    <script src="/js/notifsurvey.js?v=85"></script>
+    <script src="/js/publisherwelcome.js?v=85"></script>
+    <script src="/js/apptest.js?v=85"></script>
+    <script src="/js/sorteos.js?v=85"></script> <!-- #225 Sorteos -->
+    <script src="/js/stories.js?v=85"></script> <!-- #237 Historias: no pide ni muestra nada con la función apagada en el panel -->
+    <script src="/js/activity.js?v=85"></script> <!-- #233 medidor de uso: no llama a nada si Datos IA y Alertas de estafa están apagadas -->
+    <script src="/js/app.js?v=85"></script>
     
     <!-- ============================================
          FIREBASE CLOUD MESSAGING & PWA

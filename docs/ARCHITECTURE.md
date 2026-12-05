@@ -1484,3 +1484,64 @@ La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
 - Un bono automático NUEVO de la carga tiene que sumarse a `_diaPromoConfig` si se quiere que el panorama lo considere.
 - Los comentarios marcadores de los dos bloques y el orden (Funciones → #232 → #233 → Sorteos) los usan los tests: no renombrarlos.
 - Test: `node scripts/test-datos-ia.js`.
+
+## 15. Historias (#237, réplica adaptada del #117 de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica
+
+**Llave:** `featureFlags.stories`. Bloque de `server.js` entre `// ===== #237 HISTORIAS` y `// ===== fin #237 HISTORIAS =====`
+(después de Datos IA, antes de Sorteos; `scripts/test-stories.js` lo recorta por esos comentarios: no renombrarlos).
+
+### 15.1 Modelos
+- `Story` (`stories`): documento liviano. `id`, `title`, `text`, `mediaType` (`image`|`none`), `mediaUrl` (ruta propia o `https:`),
+  `linkUrl` (`https:` o `app:<sección>`), `hours`, `publishedAt`, `expiresAt`, `isActive`, `repeatWeekly`, `bonusPct` (≤ 30),
+  `bonusHours`, `bonusUntil`, `bonusClaims`, `views`, `clicks`, `reactions`, `notifyAll`, `pushStats`, y para las automáticas
+  `autoKey` (único, `sa-<día>-<horario>`), `autoKind`, `autoImg` (datos de la foto, `select:false`).
+- `StoryMedia` (`storymedias`): los bytes de una imagen subida (`storyId` único, `mime` de lista cerrada, `data` Buffer).
+- `StoryView` (`storyviews`): `key` única `<storyId>:<userId>`, `clicked`, `reaction`, TTL 45 días en `createdAt`.
+- Config: `storiesConfig` (horas / segundos por defecto), `storyAuto` (`enabled`, llave propia de las automáticas), `storyAutoDiag`.
+
+### 15.2 Rutas (todas con `_storiesGate` → 404 `FEATURE_OFF`)
+- App: `GET /api/stories/public` (sin sesión, lista corta), `GET /api/stories/active` (+ `claimed`), `POST /api/stories/:id/view|click|react`
+  (solo `role:'user'`, límite 90/min por cliente), `POST /api/stories/:id/claim-bonus`, `GET /api/stories/:id/media`, `GET /api/stories/:id/auto.svg`.
+- Panel (`_storiesAdminMw` = sesión → rol de panel → llave → solo admin general): `GET|POST /api/admin/stories`, `POST …/config`,
+  `PATCH|DELETE /api/admin/stories/:id`, `GET /api/admin/stories-autopilot`, `POST …/enabled`, `…/remove`, `…/republish-today`.
+
+### 15.3 Bono de una historia (PLATA)
+El bloque no acredita nada. `claim-bonus` crea un `PromoBonus` con `sourceRuleCode:'historia'`, `sourceRuleId:<story.id>`,
+`autoApply:true`, `applyScope:'first'`, `expiresAt = story.bonusUntil`, `id = 'st-<storyId>-<userId>'` (único ⇒ una vez por cliente
+por historia, también después de usarlo). Desde ahí es un bono de lote: lo toma `claimAutoPromoPercent` en `hgcashAutoCarga` y en
+`/api/admin/deposit` (ver §"Bonos automáticos en la carga"), con `_generalBonusDecide` / `_peekLoteBonusAmount`, `_genGo`,
+anti-multicuenta y tope global de lotes. Consecuencias que hay que conocer:
+- En las notas de la carga y en la Transaction figura como "bono de lote automático … Historia "<título>"" (fuente `notif_batch_auto`).
+- La carga manual acredita el bono de lote SIN `reference` (ya era así en `main`); la del banco con `vip-hglote-<chargeKey>`.
+- Un bono AMBIGUO queda `used` con alerta `_alertMoneyAmbiguous` y no se reintenta solo; uno RECHAZADO vuelve a `active`.
+- Reclamo rechazado si el cliente tiene un regalo de fichas pendiente (`HAS_GIFT`), un bono "todas las cargas" o un % ≥ (`HAS_BONUS`);
+  un % menor de una sola carga se reemplaza DESPUÉS de guardar el nuevo.
+- `_storyBonusCancel(storyId|null)` da de baja los `active` con `usesCount` 0: al pausar, al borrar y al apagar la llave
+  (`onFeaturesChanged`). Extender una historia NO extiende su bono.
+- Las métricas del bono en el panel se LEEN de los PromoBonus (`usesCount`, `usesTotalBonus`, `cargaMonto`).
+
+### 15.4 Archivos e imágenes
+Nada en disco. Subida: data URL → `_storyDecodeImage` (tipo por primeros bytes, ≤ 4 MB) → `StoryMedia`; se sirve con
+`Content-Security-Policy: default-src 'none'; sandbox` y memoria de las últimas 6 por instancia. URL: `_storyMediaUrlOk` (solo
+`https://…` o `/img|/icons/…` con extensión de imagen); el server nunca la pide. Automáticas / "bono en 1 toque":
+`storyImage.renderSvg(autoImg)` a pedido (`auto.svg`, CSP cerrada). Sin video (la CSP de la app tampoco deja `media-src` externo).
+
+### 15.5 Motores (los dos salen sin consultar nada con la llave apagada)
+- `_storyAutoTick` (cada 5 min, arranca a los 2 min): exige además `Config['storyAuto'].enabled`. Publica las del día según
+  `storyAutopilot.planDay(día ART)` (5 horarios 00:05–00:09; "soporte" fijo + 4 que rotan sin repetir el día anterior), apaga las
+  de días anteriores y borra las vencidas hace más de 30 días. `autoKey` único ⇒ una sola por horario con varias instancias.
+- `_storiesRepeatTick` (cada hora): republica las manuales con `repeatWeekly` a los 7 días (escritura condicional a `publishedAt`).
+
+### 15.6 Front
+- PWA `public/js/stories.js` (`VIP.stories`): no pide nada salvo `features.stories === true`; `init()` lo llama `ui.js` al entrar,
+  `onAccess()` lo llama `auth.js` cuando llega `/api/config/access`, `reset()` al salir. Todo se pinta con `textContent`; el link
+  externo solo si es `https:`; la imagen solo de rutas propias o `https:`. Notificación → `/?story=<id>` (el SW ya reenvía `vip-open`).
+- Panel: secciones `stories` y `cronohist` (`data-feature="stories" data-admin-only="1"`), funciones `loadAppStories`,
+  `publishAppStory`, `publishQuickBonusStory`, `loadStoriesAuto`, … Botones de fila con `data-*` y un solo listener.
+
+### 15.7 Trampas
+- No agregar un hook del bono de historia en las cargas ni un `User.storyBonus`: se sumaría con el PromoBonus.
+- Subir el tope de 30% exige cambiar `STORY_BONUS_MAX_PCT`, el `max` del modelo, el `max` del campo del panel y sumar `'historia'`
+  a la excepción de `_getActivePromoBonus` — y es decisión del owner.
+- `StoryView.createdAt` no lleva `index:true` (anularía el TTL). No guardar bytes de imagen dentro de `Story`.
+- Test: `node scripts/test-stories.js`.

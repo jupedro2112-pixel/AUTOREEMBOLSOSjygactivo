@@ -45,6 +45,7 @@ VIP.auth = (function () {
                 if (!j) return;
                 _accessConfig = j;
                 _applyRegistrationMode(j);
+                try { if (VIP.stories && VIP.stories.onAccess) VIP.stories.onAccess(); } catch (_) {} // #237: historias solo con la función prendida
                 // El link de referido guardado y la atribución de publicidad se terminan de leer un instante después
                 // de cargar la página: se vuelve a mirar para no esconderle el registro a un invitado.
                 if (_registrationMode === 'invite') {
@@ -671,6 +672,7 @@ VIP.auth = (function () {
         localStorage.removeItem('fcmTokenUserId');
         sessionStorage.removeItem('sessionPassword');
         VIP.ui.showLoginScreen();
+        try { if (VIP.stories && VIP.stories.reset) VIP.stories.reset(); } catch (_) {} // #237
     }
 
     async function ensureUserLoaded(retries = 3) {

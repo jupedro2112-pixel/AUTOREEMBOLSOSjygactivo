@@ -117,6 +117,15 @@
                     <span>🧠</span>
                     <span>Datos IA 🔒</span>
                 </a>
+                <!-- #237: Historias, APAGADA de fábrica (COMANDOS → 🧩 Funciones nuevas) y solo para el admin general -->
+                <a href="#" class="nav-item" data-section="stories" data-feature="stories" data-admin-only="1" style="display:none" title="Historias que ven los clientes en la app (se prende en COMANDOS → Funciones nuevas)">
+                    <span>📽️</span>
+                    <span>Historias</span>
+                </a>
+                <a href="#" class="nav-item" data-section="cronohist" data-feature="stories" data-admin-only="1" style="display:none" title="Historias automáticas de servicio: qué sale cada día (tiene su propia llave)">
+                    <span>📖</span>
+                    <span>Cronograma historias</span>
+                </a>
                 <a href="#" class="nav-item" data-section="datos">
                     <span class="icon icon-chart"></span>
                     <span>Datos</span>
@@ -1419,6 +1428,93 @@
 
             <!-- SECCIÓN DATOS: métricas de adquisición, actividad y recurrencia -->
             <!-- #232 ALERTAS DE ESTAFA (réplica del #116 de VIPCARGAS, adaptada) — reglas + puntaje (src/services/fraudRadar.js). Solo MUESTRA: bloquear usa /api/admin/users/:id/block de siempre -->
+            <!-- ===== #237 HISTORIAS (apagada de fábrica; solo admin general) ===== -->
+            <section id="storiesSection" class="section">
+                <div class="panel-header">
+                    <h2>📽️ Historias</h2>
+                    <button class="refresh-btn" onclick="loadAppStories()" title="Refrescar">🔄</button>
+                </div>
+                <div class="st-card">
+                    <p class="st-help">Lo que publiques acá lo ven tus clientes en la app, como las historias de Instagram: botón <b>Historias</b> arriba y un anillo en la pantalla de ingreso. Se va sola cuando pasan las horas que elijas. No guarda archivos en el servidor: la imagen queda en la base de datos.</p>
+                    <div class="st-grid">
+                        <label>Título (opcional)<input type="text" id="stTitle" class="form-input" maxlength="60" placeholder="Ej: Novedad"></label>
+                        <label>Horas visible<input type="number" id="stHours" class="form-input" min="1" max="720" placeholder="24"></label>
+                        <label>Segundos en pantalla<input type="number" id="stDur" class="form-input" min="2" max="60" placeholder="6"></label>
+                        <label>Color de fondo (sin imagen)<input type="color" id="stBg" class="form-input" value="#06070d" style="height:38px;padding:2px;"></label>
+                    </div>
+                    <label class="st-full">Texto<textarea id="stText" class="form-input" maxlength="300" rows="3" placeholder="Hasta 300 letras. Se muestra tal cual lo escribís."></textarea></label>
+                    <div class="st-grid">
+                        <label>Imagen: subir archivo (png, jpg, webp o gif · máx. 4 MB)<input type="file" id="stFile" class="form-input" accept="image/png,image/jpeg,image/webp,image/gif"></label>
+                        <label>…o dirección de la imagen (https://…)<input type="text" id="stMediaUrl" class="form-input" maxlength="500" placeholder="https://…/foto.jpg"></label>
+                    </div>
+                    <div class="st-grid">
+                        <label>Botón: a dónde lleva
+                            <select id="stLinkKind" class="form-input">
+                                <option value="">Sin botón</option>
+                                <option value="app:cargar">Cargar (pedir CBU)</option>
+                                <option value="app:retirar">Retirar</option>
+                                <option value="app:ruleta">Ruleta</option>
+                                <option value="app:reembolso">Reembolso</option>
+                                <option value="app:referidos">Referidos</option>
+                                <option value="app:sorteos">Sorteos</option>
+                                <option value="app:verificar">Verificar celular</option>
+                                <option value="app:instalar">Instalar la app</option>
+                                <option value="app:casino">Abrir el casino</option>
+                                <option value="app:soporte">Escribir al chat</option>
+                                <option value="https">Una página (https://…)</option>
+                            </select>
+                        </label>
+                        <label>Página (solo si elegiste "Una página")<input type="text" id="stLinkUrl" class="form-input" maxlength="500" placeholder="https://…"></label>
+                        <label>Texto del botón<input type="text" id="stLinkLabel" class="form-input" maxlength="40" placeholder="Ver ›"></label>
+                    </div>
+                    <div class="st-bonus-box">
+                        <b>🎁 Bono (opcional)</b>
+                        <p class="st-help" style="margin:4px 0 8px;">El cliente toca <b>Reclamar</b> en la historia y su <b>próxima carga</b> lleva ese % extra, una sola vez. Se aplica solo al cargar, igual que el bono de un lote: <b>no se suma</b> con otro bono (va el mayor) y no se da si la carga viene de un titular bancario repetido. Máximo <b>30%</b> (tope de los bonos automáticos).</p>
+                        <div class="st-grid">
+                            <label>% de bono (1 a 30; vacío = sin bono)<input type="number" id="stBonusPct" class="form-input" min="1" max="30" placeholder="Sin bono"></label>
+                            <label>Horas para reclamarlo y usarlo (1 a 72)<input type="number" id="stBonusHours" class="form-input" min="1" max="72" placeholder="1"></label>
+                        </div>
+                    </div>
+                    <label class="st-check"><input type="checkbox" id="stRepeat"> Repetir cada semana (se vuelve a publicar sola a los 7 días; no vale para historias con bono)</label>
+                    <label class="st-check"><input type="checkbox" id="stNotify"> Avisar a TODOS los clientes con una notificación</label>
+                    <div class="st-grid" id="stPushBox" style="display:none;">
+                        <label>Título del aviso (opcional)<input type="text" id="stPushTitle" class="form-input" maxlength="80"></label>
+                        <label>Texto del aviso (opcional)<input type="text" id="stPushBody" class="form-input" maxlength="160"></label>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                        <button class="btn btn-primary" id="stPublishBtn" onclick="publishAppStory()">📽️ Publicar historia</button>
+                        <button class="btn btn-secondary" id="stQuickBtn" onclick="publishQuickBonusStory()" title="Arma sola la imagen con el % y las horas que pusiste en Bono">🎁 Historia de bono en 1 toque</button>
+                    </div>
+                    <div id="stMsg" class="st-help" style="margin-top:8px;"></div>
+                </div>
+                <div class="st-card">
+                    <b>Valores por defecto</b>
+                    <div class="st-grid" style="margin-top:6px;">
+                        <label>Horas visible<input type="number" id="stCfgHours" class="form-input" min="1" max="720"></label>
+                        <label>Segundos en pantalla<input type="number" id="stCfgDur" class="form-input" min="2" max="60"></label>
+                        <label>&nbsp;<button class="btn btn-secondary" onclick="saveAppStoriesConfig()">Guardar</button></label>
+                    </div>
+                </div>
+                <h3 style="margin:14px 0 8px;font-size:14px;">Publicadas</h3>
+                <div id="stList"><div class="st-help">Cargando…</div></div>
+            </section>
+            <section id="cronohistSection" class="section">
+                <div class="panel-header">
+                    <h2>📖 Cronograma historias</h2>
+                    <button class="refresh-btn" onclick="loadStoriesAuto()" title="Refrescar">🔄</button>
+                </div>
+                <div class="st-card">
+                    <p class="st-help">Historias <b>automáticas de servicio</b>: 5 por día (00:05 a 00:09, hora argentina) que explican cómo se usa la app: cargar, retirar, reembolsos, soporte, referidos. Duran 24 h. <b>No dan bonos, no mandan notificaciones y no prometen nada</b>. Tienen su propia llave, apagada de fábrica.</p>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                        <span id="saState" style="font-weight:800;">…</span>
+                        <button class="btn btn-primary" id="saToggleBtn" onclick="storiesAutoToggle()">…</button>
+                        <button class="btn btn-secondary" id="saRepubBtn" onclick="storiesAutoRepublish()">↻ Volver a publicar las de hoy</button>
+                    </div>
+                    <div id="saDiag" class="st-help" style="margin-top:8px;"></div>
+                </div>
+                <div id="saDays"><div class="st-help">Cargando…</div></div>
+            </section>
+            <!-- ===== fin #237 HISTORIAS ===== -->
             <section id="fraudSection" class="section">
                 <div class="panel-header">
                     <h2>🚨 Alertas de estafa</h2>

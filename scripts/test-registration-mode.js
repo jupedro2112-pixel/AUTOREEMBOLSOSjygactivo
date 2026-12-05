@@ -34,7 +34,7 @@ const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
   const F = require(path.join(root, 'src', 'services', 'featureFlags'));
   t('flags: legacyNotifs existe y nace PRENDIDO', F.DEFAULTS.legacyNotifs === true && typeof F.LABELS.legacyNotifs === 'string' && F.LABELS.legacyNotifs.length > 20);
   t('flags: sorteos sigue naciendo APAGADO', F.DEFAULTS.sorteos === false);
-  t('flags: solo las llaves de funciones que existen en esta app, y legacyNotifs es la ÚNICA que nace prendida (#232/#233 sumaron fraudRadar y datosIa, apagadas)', JSON.stringify(Object.keys(F.DEFAULTS)) === JSON.stringify(['sorteos', 'legacyNotifs', 'fraudRadar', 'datosIa', 'accessLinkStaff']) && Object.keys(F.DEFAULTS).filter((k) => F.DEFAULTS[k] === true).join() === 'legacyNotifs');
+  t('flags: solo las llaves de funciones que existen en esta app, y legacyNotifs es la ÚNICA que nace prendida (#232/#233 sumaron fraudRadar y datosIa, apagadas)', JSON.stringify(Object.keys(F.DEFAULTS)) === JSON.stringify(['sorteos', 'legacyNotifs', 'fraudRadar', 'datosIa', 'accessLinkStaff', 'stories']) && Object.keys(F.DEFAULTS).filter((k) => F.DEFAULTS[k] === true).join() === 'legacyNotifs');
   t('flags: base sin nada guardado ⇒ legacyNotifs prendido (desplegar no cambia nada)', (await F.isOn('legacyNotifs')) === true && (await F.isOn('sorteos')) === false);
   db.features = { sorteos: true }; F.invalidate();
   t('flags: base con lo guardado ANTES de este cambio ({sorteos:true}) ⇒ legacyNotifs prendido y sorteos como estaba', (await F.isOn('legacyNotifs')) === true && (await F.isOn('sorteos')) === true);

@@ -8,6 +8,47 @@
 
 ## Sesión 2026-12-05
 
+### 237. 📽️ Historias + 📖 Cronograma historias (réplica ADAPTADA del #117 de VIPCARGASANTINOagostonuevo) — APAGADA de fábrica · PWA v85 · admin-sw v103
+**Estado: rama `fase2-t5`, SIN commitear, pendiente de auditoría. No toca `platform.js` ni `jugaygana.js` ni ningún flujo de carga.**
+- **Qué es:** historias estilo Instagram en la app (botón "Historias" del header + anillo en el ingreso + visor a pantalla completa
+  con reacciones). Las publica el admin general desde **📽️ Historias**; **📖 Cronograma historias** publica solas 5 historias de
+  SERVICIO por día (cómo cargar, retirar, reembolsos, soporte…), con llave PROPIA también apagada.
+- **Llave:** `featureFlags.stories` (COMANDOS → 🧩 Funciones nuevas, solo admin general), apagada de fábrica. Apagada: las 17 rutas
+  contestan 404 `FEATURE_OFF` antes de mirar sesión o base (las del panel: sesión → rol → llave), los 2 motores salen sin consultar,
+  la PWA no hace ni un pedido (`/api/config/access` → `features.stories:false`) y las cargas son idénticas a `main` (e2e comparado).
+  Lo único que existe apagada: las colecciones vacías `stories` / `storymedias` / `storyviews` con sus índices (las crea el arranque).
+- **Bono de una historia = un PromoBonus más (decisión de diseño, distinta del origen):** el bloque NO acredita plata ni engancha
+  nada en las cargas. "Reclamar" crea un `PromoBonus` (`sourceRuleCode:'historia'`, `autoApply`, una sola carga, id fijo
+  `st-<historia>-<usuario>`) y lo aplica el camino de los lotes que ya existía, en los dos caminos de carga (manual, hgcash, Finpro,
+  bandeja) con todas sus reglas: va el mayor contra bono app y bono general, anti-multicuenta, `plat.creditUserBalance`
+  (`rolloverFlow:'bonoAuto'`), ambiguo = frenar + alerta, Transaction `notif_batch_auto` (la que ya leen Sorteos / Datos IA / Alertas).
+  En el origen era `User.storyBonus` + un hook propio en cada carga, se podía reclamar sin límite de veces y llegaba a 200%.
+- **Tope 30%:** `bonusPct` 1–30. El WORKLOG del origen (#117) no registra una decisión del owner que exceptúe a las historias del
+  tope de los bonos automáticos (solo describe el bono semanal de +100%; las excepciones escritas son para lotes y bono general).
+  Además rige el tope global de los lotes de esta app (hoy: el % hasta $5.000 de carga y el resto al 20% ⇒ 30% sobre $10.000 = $2.500).
+- **Reglas del reclamo:** solo clientes no bloqueados; una vez por cliente por historia; se rechaza si tiene un regalo de fichas
+  pendiente, un bono "todas las cargas" o un % igual o mayor; reemplaza un % menor de una sola carga. Pausar o borrar la historia,
+  o apagar la llave, da de baja los bonos reclamados SIN usar.
+- **Archivos:** nada en disco. Imagen subida → `StoryMedia` en la base (png / jpeg / webp / gif validados por sus primeros bytes,
+  ≤ 4 MB; nunca SVG ni HTML), servida con CSP cerrada. Imagen por URL: solo `https://` o `/img|/icons` del sitio, la carga el teléfono
+  (el server no baja nada: sin SSRF). Fotos automáticas: SVG armado por `storyImage.js` con todo escapado. **Sin video.**
+- **Métricas:** `StoryView` (fila única por historia + cliente, TTL 45 días): una vista / toque / reacción por cliente; límite propio
+  de 90 pedidos por minuto por cliente; el equipo no suma.
+- **NO se trajo (y por qué):** partidos de ESPN (el server salía a internet y esta app no tiene deportes); slot de la semana y fotos
+  de juegos (no están en este repo); **historia automática semanal de +100%** (bono automático: apagados por decisión del owner y
+  fuera del tope); tema "100% en tu primera carga" del cronograma; video (subirlo a la base no sirve en iPhone y un mp4 externo lo
+  bloquea la CSP); historias personales por usuario; Centro de avisos (#118) y Piloto automático (no existen acá).
+- **Archivos:** `server.js` (bloque `// ===== #237 HISTORIAS` … `// ===== fin #237 HISTORIAS =====` + `features.stories` en
+  `/api/config/access`), `src/services/featureFlags.js`, `src/models/Story.js` · `StoryMedia.js` · `StoryView.js`,
+  `src/services/storyAutopilot.js` · `storyImage.js`, PWA `public/js/stories.js` · `public/css/stories.css` · `index.html` ·
+  `ui.js` · `auth.js` · SW v85, panel `index.html` · `admin.js` · `admin.css` · `admin-sw.js` v103, `scripts/test-stories.js`
+  (124 verificaciones, con control de mutación) y las listas de llaves / versiones de 3 tests existentes.
+- **Verificado:** `node --check`, `check-tdz`, sin funciones duplicadas, los 24 tests en frío, y e2e con server real + mongod en
+  memoria + plataformas falsas (87 verificaciones: llave apagada = `main`; bono por carga manual / hgcash / Finpro / bandeja, vieja y
+  mudado, acreditado / ambiguo / rechazado, contra bono general, lote y bono app; plata movida UNA vez).
+- **No verificado:** el visor en un navegador / teléfono real (se ejecutó `stories.js` con un DOM de mentira, no se vio en pantalla);
+  dos instancias reales publicando a la vez (está el índice único `autoKey`); entrega real de la notificación (Firebase falso).
+
 ### 236. 🔐 Seguridad: el rol `comunidad` podía cambiarle la contraseña a CUALQUIER cuenta (incluido el admin general) — cerrado
 - **Qué pasaba (comprobado ejecutando la ruta real, en frío y en e2e; igual en `main`):** `POST /api/admin/change-password` decidía
   con una lista de PROHIBIDOS (`withdrawer` no puede; `depositor` solo clientes). El rol `comunidad` entra por `adminMiddleware`

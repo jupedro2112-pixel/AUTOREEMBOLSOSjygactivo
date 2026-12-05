@@ -2624,6 +2624,17 @@
                 <div style="background:linear-gradient(135deg,rgba(0,255,136,0.10),rgba(0,212,255,0.06));border:1.5px solid rgba(0,255,136,0.50);border-radius:11px;padding:13px 14px;margin-bottom:14px;">
                     <div style="color:#00ff88;font-weight:900;font-size:12px;letter-spacing:0.6px;margin-bottom:6px;">🎯 QUIÉN PUEDE GIRAR — cargas mínimas</div>
                     <div style="color:#bbb;font-size:11px;margin-bottom:9px;line-height:1.5;">La ruleta queda activa sólo para los clientes que tengan <strong>al menos X cargas reales</strong> (sin regalos ni bonos) en los <strong>últimos N días</strong>. Los que no llegan ven la ruleta bloqueada con "te faltan N cargas" (incentivo para cargar). Si lo apagás, gira todo el que tenga la app instalada con notificaciones.</div>
+                    <!-- #235 Interruptor de la ruleta + exigir app (nacen tildados = lo de siempre). Se guardan con el mismo GUARDAR. -->
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:9px;padding-bottom:9px;border-bottom:1px dashed rgba(0,255,136,0.25);">
+                        <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#fff;cursor:pointer;" title="Destildado: nadie puede girar y la tarjeta de la ruleta desaparece de la app.">
+                            <input type="checkbox" id="rouletteOnChk" checked style="accent-color:#00ff88;">
+                            <span><strong>Ruleta diaria ACTIVADA</strong></span>
+                        </label>
+                        <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#fff;cursor:pointer;" title="Destildado: también gira quien NO tiene la app instalada (siguen valiendo las cargas mínimas y el tope del día).">
+                            <input type="checkbox" id="rouletteRequireAppChk" checked style="accent-color:#00ff88;">
+                            <span>Exigir la app instalada con notificaciones</span>
+                        </label>
+                    </div>
                     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:9px;">
                         <label style="display:flex;align-items:center;gap:5px;font-size:12px;color:#fff;cursor:pointer;">
                             <input type="checkbox" id="rouletteGateEnabled" style="accent-color:#00ff88;">
@@ -2663,6 +2674,17 @@
                     </label>
                     <button onclick="resetRouletteDaily()" style="background:linear-gradient(135deg,#ff4040,#c20000);color:#fff;border:none;padding:8px 16px;border-radius:7px;font-weight:900;font-size:12.5px;cursor:pointer;letter-spacing:0.4px;">🔄 REINICIAR LA RULETA DE HOY</button>
                     <div id="rouletteResetStatus" style="font-size:11.5px;color:#aaa;margin-top:9px;"></div>
+                </div>
+
+                <!-- #235 Reiniciar la ruleta de HOY para UN usuario (solo admin general). -->
+                <div style="background:linear-gradient(135deg,rgba(255,170,0,0.10),rgba(255,107,53,0.05));border:1.5px solid rgba(255,170,0,0.50);border-radius:11px;padding:13px 14px;margin-bottom:14px;">
+                    <div style="color:#ffb400;font-weight:900;font-size:12px;letter-spacing:0.6px;margin-bottom:6px;">🧪 REINICIAR RULETA PARA UN USUARIO</div>
+                    <div style="color:#bbb;font-size:11px;margin-bottom:9px;line-height:1.5;">Borra el giro de HOY de ese usuario para que pueda girar de nuevo (sirve para probar). Si había ganado un bono % y todavía no lo usó, se da de baja. <strong>No reinicia un giro que ya pagó plata</strong> (ese premio cuenta en el tope del día) ni uno que quedó para verificar. Solo el administrador general.</div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                        <input id="rouletteResetUserName" type="text" maxlength="60" placeholder="Username (ej: atojuan)" style="flex:1;min-width:160px;background:rgba(0,0,0,0.45);border:1px solid rgba(255,170,0,0.40);color:#fff;padding:8px 11px;border-radius:7px;font-size:13px;box-sizing:border-box;">
+                        <button onclick="resetRouletteUser()" style="background:linear-gradient(135deg,#ffb400,#ff8800);color:#000;border:none;padding:8px 16px;border-radius:7px;font-weight:900;font-size:12.5px;cursor:pointer;letter-spacing:0.4px;">🔄 REINICIAR SU GIRO DE HOY</button>
+                    </div>
+                    <div id="rouletteResetUserStatus" style="font-size:11.5px;color:#aaa;margin-top:9px;"></div>
                 </div>
                 <div id="rouletteAdminBody">
                     <div style="color:#aaa;text-align:center;padding:24px;">⏳ Cargando…</div>

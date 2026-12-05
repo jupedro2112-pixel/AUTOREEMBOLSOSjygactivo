@@ -162,7 +162,8 @@ modelos); sus migraciones corren únicamente si algo llamara a ese connectDB.
   programador `_schedTick` (60 s) la dispara vía `_createNotifBatchFromBody`; la audiencia de
   las tandas se resuelve una vez y se reparte sin repetir. Rutas `/api/admin/cronograma*`.
 - **DailyRouletteSpin** — 1 giro/día (índices únicos userId+dateKey y
-  username+dateKey). Auto-crédito en JUGAYGANA; `credit_failed` → retry desde panel.
+  username+dateKey). Auto-crédito por `plat.creditUserBalance`; `credit_failed` → retry desde panel (uno a la vez:
+  `retryLockAt`, #235). Desde el #235 el premio EN PLATA deja además una Transaction `bonus` `daily_roulette` (id `rlt-<giro>`).
 - **Review** (1 por user, moderada), **OtpCode** (TTL 5 min, hash bcrypt, 3 intentos),
   **FbAdsWebhookQueue** (cola de reintentos al sistema externo fb-ads),
   **RefundClaim** (índice único userId+type+periodKey contra doble cobro),
@@ -281,6 +282,14 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   (`findOneAndUpdate` con `autologinUsedAt:null` en el filtro). En la PWA lo consume
   `VIP.auth.consumeAutologinFromUrl()` (auth.js), llamado desde `app.js` ANTES de
   `verifyToken`; limpia el token de la URL con `replaceState` antes de canjearlo.
+  **Para el equipo (#234, llave `accessLinkStaff`, APAGADA de fábrica):** prendida, la misma ruta acepta al `depositor` (solo
+  cuentas `role:'user'`; `autologinCreatedBy` = `depositor:<nombre>`) y existe
+  `POST /api/admin/publisher-admin/users/:userId/autologin-link` para el publicista, SOLO sobre usuarios con
+  `createdByEmployeeId` = él y `role:'user'` (ajeno = inexistente = 404; apagada = 404 `FEATURE_OFF`). Las dos usan
+  `_issueAutologinLink(req, user, createdBy)`: el token solo sale en la respuesta a quien lo pidió, nunca en el log. El front del
+  publicista se entera por `accessLinkEnabled` (lista `…/publisher-admin/users` y respuesta de `create-user`), porque su lockdown no
+  lo deja leer `/api/admin/features`; el del depositor, por `_featuresCache.accessLinkStaff`. No hay segundo sistema de links
+  (no existe `accessLinkHash` ni `?acceso=`). Test: `node scripts/test-access-link-staff.js`.
 - **Traspaso de sesión a la PWA instalada (solo iOS)**: en iOS la web app de la pantalla de
   inicio tiene su PROPIO storage, separado de Safari → no hereda `userToken` y abre pidiendo
   login (en Android/escritorio sí lo hereda: mismo origen). Fix: `POST /api/auth/pwa-session-token`
@@ -504,7 +513,7 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
 - **Lotes con regalo (% automático):** el monto del bono sale de `_loteBonusAmount` con el tope
   del bono app (`Config['hgcashAppBonus'].firstCapARS/firstExcessPct`, #172): % del lote hasta el
   tope + excedente al % menor. Franja horaria diaria en hora ART con minuto final inclusive.
-- **Ruleta diaria**: requiere PWA instalada (token FCM standalone). **Premios editables
+- **Ruleta diaria**: requiere PWA instalada (token FCM standalone) — salvo que se destilde "Exigir la app" (#235). **Premios editables
   (#164, `Config['roulettePrizes']`)**: `money` (fichas, auto-crédito, cuenta contra el tope),
   `bonus_pct` (% en la próxima carga → PromoBonus `sourceRuleCode:'ruleta'` autoApply, se
   aplica solo al cargar; no consume tope) o `none`; sin config rige la tabla por defecto. **Gate
@@ -523,6 +532,26 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   ante error de DB en el pacing → TODOS los giros salen SIN PREMIO (con la ruleta
   abierta a toda la base, un descuido de config no puede regalar sin límite).
   Auto-crédito.
+  **#235 (lo que faltaba del #113 de VIPCARGAS):**
+  · **Transaction del premio en plata:** después de anotar el giro `credited`, `_rouletteRecordPrizeTx` crea UNA Transaction
+    `type:'bonus'`, `metadata.source:'daily_roulette'` + `spinId` + `platform` + `_giftMetaFields(credit)`, id fijo `rlt-<giro>`
+    (también en el reintento del panel, con `retry:true` y quién lo hizo). Es SOLO registro: si no se puede guardar, el pago no
+    cambia (queda en el log). **Los que suman regalos siguen leyendo el premio desde los giros y EXCLUYEN esa source**
+    (`_sorteoLocalGifts`, Datos IA `PROMO_TX`, `fraudRadar`): así cuentan igual los premios viejos (sin Transaction) y ninguno
+    se cuenta doble. La devolución de un retiro rechazado (`lastCredit`) también la ignora (reparte bonus / fichas como antes).
+    Sí la ven: el listado y el total "bonos" de Transacciones, las tarjetas del #222 (regalos anotados como Carga / bonos
+    unificados) y `summary.transacciones.bonus` del cierre diario (informativo, nadie lo cruza).
+  · **Pago:** una excepción de `plat.creditUserBalance` solo es fallo limpio si trae `platformNotSent`; cualquier otra queda
+    `VERIFICAR:` + `_alertMoneyAmbiguous`. `retry-credit`: un reintento a la vez (`retryLockAt`, 2 min; se suelta en un fallo
+    limpio), y un giro `won` (sin resultado anotado) o `VERIFICAR` exige `force:true`.
+  · **Interruptor y "exigir app":** dos campos más en `Config['rouletteGate']` — `on` y `requireApp`, los dos nacen `true` (un
+    valor que falta = `true`). `on:false` ⇒ status `eligible:false` sin `needsAppNotifs` / `needsActive` (la PWA esconde la tarjeta
+    sin cambios de front) y el giro contesta 403 `rouletteOff` antes de escribir nada. El PUT solo los cambia si vienen como
+    booleano (un panel viejo en caché no los pisa); el panel no los manda si la config no se pudo leer.
+  · **`POST /api/admin/roulette/reset-user`** (solo admin general): borra el giro de HOY de un usuario (borrado condicional al
+    estado leído) y da de baja su PromoBonus `ruleta` sin usar. NO borra un giro con premio en plata `credited` (cuenta en el tope
+    del día y en los informes), `won` (en curso) ni `VERIFICAR`. No mueve plata.
+  Test: `node scripts/test-roulette-prize-tx.js`.
 - **Fueguito**: reclamo diario sin requisitos; premios de hitos (editables en panel,
   Config['fireMilestones']) exigen actividad de cargas y expiran el mismo día.
 - **Bono instalación** (desde 2026-07-28 = **cupón 100% EXTRA en la próxima carga**,
@@ -887,8 +916,8 @@ según `Config['bonusRolloverGlobal'].fallback` (`girox.setGiftFallbackResolver`
 - **Descripciones:** `opts.description` de `plat.creditUserBalance/makeBonus` solo viaja a jugaygana.io (la vieja no la recibe; en
   `makeBonus` la vieja usa el argumento posicional). Formato: TIPO en mayúsculas + detalle (`REEMBOLSO …`, `REGALO — …`, `BONO …`,
   `COMISIÓN de referidos — …`, `DEVOLUCIÓN …`).
-- Trampas: el bono unificado queda entero con el rollover del regalo NUEVO; la ruleta no crea Transaction (sus casos no salen en las
-  tarjetas); `POST /api/admin/platform/rollover` conserva `fallback` (todo el que escriba `bonusRolloverGlobal` tiene que conservarlo).
+- Trampas: el bono unificado queda entero con el rollover del regalo NUEVO; desde el #235 el premio en plata de la ruleta SÍ deja Transaction
+  (`daily_roulette`, con `_giftMetaFields`), así que sus casos ya salen en las tarjetas; `POST /api/admin/platform/rollover` conserva `fallback` (todo el que escriba `bonusRolloverGlobal` tiene que conservarlo).
   Test: `node scripts/test-gift-fallback.js`.
 
 ### 10.3f Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX)
@@ -1245,7 +1274,8 @@ oldEmptyC, oldFinal, newWag, noId, final }`:
   `_sorteoPendingFinal` > 0**, salvo que hayan pasado 3 días del cierre (`_sorteoFinalBlock`).
 - `bonusGranted` = máx(lo que informa jugaygana.io − Σ `metadata.mergedBonus` de los regalos locales [lo que UNIFICAR contó de más,
   #222], regalos locales del período). `_sorteoLocalGifts` suma las Transactions de regalo **y los premios de ruleta acreditados**
-  (`DailyRouletteSpin` `status:'credited'`, que no dejan Transaction).
+  (`DailyRouletteSpin` `status:'credited'`). Desde el #235 ese premio también deja una Transaction `daily_roulette`: el `$match` la
+  EXCLUYE (se cuenta una sola vez, desde el giro; `mergedBonus` de esa Transaction tampoco se suma — igual que antes del #235).
 - Lo apostado POR DÍA es la diferencia entre acumulados guardados (`cum`).
 - Diagnóstico (`Config['sorteodiag'].runs[...].stats`): `oldDue / oldOk / oldFail / oldNet / oldEmpty / oldLeft / oldBackoff /
   oldFailing / noId / oldErr / pendingFinal`; el panel lo muestra.
@@ -1361,7 +1391,7 @@ reales recortados del código), `node scripts/test-sorteos-front.js` (módulo de
 ### 13.4 Trampas
 - **No hay datos de juego.** La regla `no_play_withdraw` solo corre si alguien inyecta `deps.stats` (hoy nadie): la JUGAYGANA vieja
   no tiene consulta por lote y jugaygana.io comparte el cupo con las operaciones de plata. No inyectarla sin medir ese cupo.
-- Si algún día la ruleta en plata deja Transaction (`metadata.source:'daily_roulette'`), ya está excluida de los regalos (se cuenta
+- Desde el #235 la ruleta en plata deja Transaction (`metadata.source:'daily_roulette'`): está excluida de los regalos (se cuenta
   desde los giros): no sacar esa exclusión o se cuenta doble.
 - Una regla nueva va en `RULES` + `evaluate` (pura, con su caso en `scripts/test-fraud-radar.js`). Si necesita un cruce nuevo,
   agruparlo en Mongo como los demás (`_sharedBy`), no traer colecciones enteras.
@@ -1409,8 +1439,8 @@ La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
 - Bonos vigentes del informe: `_diaPromoConfig()` (bono app hgcash, bono general #224 "va el mayor", reembolsos, ruleta).
 
 ### 14.5 Trampas
-- La ruleta en plata se cuenta desde `DailyRouletteSpin` (`status:'credited'`), no desde Transaction (acá no deja); `PROMO_TX`
-  excluye `metadata.source:'daily_roulette'`. Si se replica algo que haga dejar Transaction a la ruleta, no sacar esa exclusión.
+- La ruleta en plata se cuenta desde `DailyRouletteSpin` (`status:'credited'`), no desde su Transaction (que existe desde el #235);
+  `PROMO_TX` excluye `metadata.source:'daily_roulette'`. No sacar esa exclusión: se contaría doble.
 - **Fechas:** toda fecha que llega de afuera (panel o config guardada) pasa por `_diaDay` (= `datosIa.parseDay`): `YYYY-MM-DD` =
   mediodía ARGENTINO de ese día. **Nunca `new Date('YYYY-MM-DD')`** (medianoche UTC = 21:00 del día anterior en Argentina: la
   primera versión calculaba el día anterior). `dateKeyART('YYYY-MM-DD')` devuelve el texto tal cual.

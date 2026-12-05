@@ -8,6 +8,97 @@
 
 ## Sesión 2026-12-05
 
+### 235. 🎰 Ruleta diaria: el premio en PLATA ahora queda en Transacciones + interruptor "Ruleta ACTIVADA" + "Exigir la app" + reiniciar la ruleta de UN usuario — lo que faltaba del #113 de VIPCARGASANTINOagostonuevo, adaptado — admin-sw v101
+- **Qué pidió el inventario (FASE 2, tanda 4):** del #113 de VIPCARGAS acá faltaba (1) la Transaction del premio en saldo, (2) el
+  interruptor de la ruleta y el "exigir app", (3) reiniciar la ruleta para un usuario. Lo demás del #113 (premios configurables
+  en % / saldo / sin premio, cargas mínimas en N días, estadísticas del % extra) esta app YA lo tenía con su propio diseño
+  (#164, #179, #180: el % vive en un `PromoBonus`, no en campos del `User`) → **no se tocó ni se reemplazó**.
+- **Transaction del premio (sin llave: es solo registro).** Cuando el premio en plata se acredita (en el giro o en el reintento
+  del panel), `_rouletteRecordPrizeTx` deja UNA Transaction `type:'bonus'` · `metadata.source:'daily_roulette'` · `spinId` ·
+  `platform` · `_giftMetaFields(credit)` (#222) · id fijo `rlt-<giro>` (un giro nunca deja dos). Descripción: "Ruleta diaria —
+  premio en saldo ($X)" (+ " · reintento" y quién lo hizo). Si no se puede guardar, el pago NO cambia (queda en el log).
+  Los premios de antes del despliegue siguen sin Transaction (no se rellenan hacia atrás).
+- **Nadie la confunde con una carga ni la cuenta dos veces** (revisados los 69 lectores de `Transaction` de server.js y src/):
+  - Todo lo que mira **cargas** filtra `type:'deposit'` → no la ve: guardas de carga duplicada, "primera carga" / bonos
+    automáticos, analítica de clientes y publicistas, estadísticas, cierre diario del banco (vínculo carga↔transferencia),
+    referidos y niveles, inactividad, gate de la ruleta, `SORTEO_REAL_DEP`, `DIA_REAL_DEP`, radar (cargas).
+  - Los que suman **regalos** ya contaban el premio desde `DailyRouletteSpin` (`credited`) y siguen igual, EXCLUYENDO la source
+    nueva: Datos IA (`PROMO_TX`, ya la excluía desde el #233), Alertas de estafa (`fraudRadar`, ya la excluía desde el #232) y
+    **Sorteos (`_sorteoLocalGifts`: se agregó la exclusión; sin ella el premio contaba doble)**.
+  - **Devolución de un retiro rechazado** (`lastCredit`, decide qué parte vuelve como bonus): se agregó la exclusión, para que
+    reparta exactamente como antes (sin esto, un premio de ruleta reciente hacía volver esa parte como bonus).
+  - `getRefundNonDepositCredits` (suma `bonus` por usuario) es código muerto: nadie la llama (el test lo vigila).
+  - **Sí cambia, a propósito:** el listado y el total "Bonos" de la sección Transacciones (ahora incluyen los premios de
+    ruleta: es el pedido), las tarjetas del #222 ("regalos que jugaygana.io muestra como Carga" / "bonos unificados") si un
+    premio salió por esa vía, y el renglón informativo `summary.transacciones.bonus` del cierre diario (nadie lo cruza con nada).
+- **Reglas de plata que la ruleta NO cumplía y se corrigieron (sin cambiar lo que funcionaba):**
+  - Excepción al acreditar (regla #226): antes CUALQUIER excepción quedaba como fallo limpio (reintentable sin preguntar). Ahora
+    solo `platformNotSent`; cualquier otra queda `VERIFICAR:` + `_alertMoneyAmbiguous` (giro y reintento).
+  - **Doble clic en "🔁 Reintentar" pagaba dos veces en la JUGAYGANA vieja** (medido en la prueba local sobre `main`: saldo
+    1000 → 2000 con un premio de $500). Ahora hay una reserva condicional por giro (`retryLockAt`, 2 min; se suelta sola en
+    un fallo limpio): el segundo pedido contesta 409 "ya hay un reintento en curso".
+  - Un giro en `won` (sin resultado anotado: el pago original puede estar en curso) se reenviaba sin preguntar; ahora exige
+    `force:true`, igual que un `VERIFICAR`.
+  - Los errores de la plataforma pasan por `errToString` (antes podía guardarse `[object Object]`).
+- **Interruptor + "Exigir la app" (config que NACE en el valor actual):** dos campos más en `Config['rouletteGate']`: `on` y
+  `requireApp`, los dos `true` de fábrica y con cualquier config guardada antes. Panel → 🎰 Ruleta diaria → "Quién puede girar":
+  tildes "Ruleta diaria ACTIVADA" y "Exigir la app instalada con notificaciones" (se guardan con el mismo GUARDAR, piden
+  confirmación al destildar; solo admin general). Apagada: nadie gira (403 antes de escribir nada) y la tarjeta desaparece de la
+  app sin tocar la PWA (el status ya no dice ni "elegible" ni "te falta algo"). Un panel viejo en caché que guarde sin esos
+  campos NO los pisa, y el panel no los manda si no pudo leer la config (un fallo de carga no apaga la ruleta).
+- **Reiniciar la ruleta para UN usuario** (`POST /api/admin/roulette/reset-user`, caja nueva en el panel, solo admin general):
+  borra su giro de HOY y, si había ganado un bono % sin usar, da de baja ese PromoBonus. **Diferencia deliberada con VIPCARGAS:**
+  NO borra un giro que ya pagó plata (ese premio cuenta contra el tope del día — "el total del día jamás supera el tope" — y es
+  el que leen Sorteos / Datos IA / Alertas), ni uno en curso, ni uno para VERIFICAR. No mueve plata.
+- **No se hizo (y por qué):** (a) la nota interna en el chat por cada premio en plata que tiene VIPCARGAS (ruido nuevo que nadie
+  pidió; el premio ya se ve en Transacciones); (b) el modelo de % pendiente en el `User` + vencimiento a 24 h de VIPCARGAS
+  (acá el % es un PromoBonus con días configurables: es otra función, ya resuelta); (c) apagar la ruleta de fábrica como en
+  VIPCARGAS (acá está funcionando: nace prendida); (d) sumar `mergedBonus` de la Transaction de ruleta al descuento de Sorteos
+  (hoy tampoco se descuenta: se dejó IGUAL que `main` para no mover puntajes; solo importa si el rollover de la ruleta es > 0).
+- **PENDIENTES que quedaron a la vista (NO son de esta tanda; decidir con el owner):**
+  1. **`jugaygana.js` reenvía un crédito cuando la JUGAYGANA vieja contesta HTML** (`isSessionError` trata el HTML de Cloudflare
+     como "sesión vencida" ⇒ renueva y REENVÍA sin verificar por saldo). En la prueba local, si la vieja acredita y contesta
+     HTML, el premio entra DOS veces (1000 → 2000 con $500) — igual en `main`. Afecta a todo lo que acredita por
+     `creditUserBalance` en la vieja (reembolsos, fueguito, bonos…), no solo a la ruleta. No se tocó: es el cliente de plata
+     compartido y pide su propia auditoría.
+  2. El botón "🔁 Reintentar" del panel no sabe mandar `force`: un premio `VERIFICAR` solo se destraba por API. Tampoco hay un
+     "ya entró" (marcar acreditado sin pagar) como en Sorteos / fueguito.
+  3. `reset-daily` (el botón de siempre, toda la base) sí borra giros pagados: esos premios dejan de contar en el tope y en los
+     informes. Ahora al menos quedan en Transacciones.
+- **Tests:** `node scripts/test-roulette-prize-tx.js` (91 verificaciones: ejecuta las rutas REALES recortadas de server.js con un
+  Mongo mínimo en memoria; 7 controles de mutación). E2E local con el server real, mongod en memoria y plataformas falsas
+  (`scratchpad/f2t4/e2e/t4.js`): premio acreditado / ambiguo / rechazado / excepción antes de enviar, en la vieja y en un mudado;
+  comparación contra `main` con los mismos pasos: Sorteos, Datos IA y Alertas dan EXACTAMENTE lo mismo.
+- **Desplegar:** no toca `platform.js` ni el motor de mudanza. Back + panel (admin-sw v101). La PWA no cambió (sigue en v84).
+  El campo nuevo `retryLockAt` no necesita migración.
+
+### 234. 🔗 Link de acceso también para CARGAS (depositor) y PUBLICISTAS — lo que faltaba del #112 de VIPCARGASANTINOagostonuevo, sobre el link que esta app ya tenía — APAGADO de fábrica — admin-sw v101
+- **Qué faltaba:** esta app ya tenía su link de acceso (`autologin*`, `?al=`, "alta por agente", ver #107): un solo uso, 72 h, token de
+  256 bits, en la base solo el SHA-256, canje por POST con reserva atómica, y el panel ya lo genera solo al crear un cliente.
+  Del #112 de VIPCARGAS faltaba que lo puedan generar el **depositor** y el **publicista** (ruta propia + botón). NO se portó
+  `accessLinkHash` / `?acceso=`: habría sido un segundo sistema de links.
+- **Llave nueva `accessLinkStaff`** (COMANDOS → 🧩 Funciones nuevas → "Link de acceso para el equipo", solo admin general,
+  **APAGADA de fábrica**). Apagada = todo como antes (solo el admin general). Prendida:
+  - **Depositor:** la ruta de siempre `POST /api/admin/users/:id/autologin-link` lo acepta, SOLO sobre cuentas `role:'user'`.
+    En el panel ve el 🔗 en Usuarios y el modal con el link al crear un cliente. (Ya podía cambiarle la contraseña a un cliente:
+    el link no le da un poder nuevo.)
+  - **Publicista:** `POST /api/admin/publisher-admin/users/:userId/autologin-link`, SOLO sobre usuarios que ÉL creó
+    (`createdByEmployeeId` + `role:'user'`, el mismo doble chequeo de su cambio de contraseña). Un usuario ajeno, inexistente,
+    orgánico o del panel contesta el MISMO 404 (no confirma que la cuenta existe). Cae bajo el prefijo ya permitido de su
+    lockdown (`PUBLISHER_ADMIN_ALLOWED_PATHS` no se tocó). En "Mis usuarios" aparece "🔗 Link" y al crear un usuario se abre el
+    modal con el link ya copiado. Su panel se entera de la llave por `accessLinkEnabled` (no puede leer `/api/admin/features`).
+  - El `withdrawer` sigue sin poder. Nunca sobre cuentas del panel.
+- **Seguridad:** las dos rutas emiten con `_issueAutologinLink` (mismo token / hash / vencimiento que siempre). El token solo
+  viaja en la respuesta a quien lo pidió; no se escribe en el log ni en la base. Queda auditado quién lo generó
+  (`autologinCreatedBy` = `depositor:<nombre>` / `publisher_admin:<nombre>`). Sin base ⇒ la llave vale apagada.
+  Ojo (igual que siempre): generar el link deja al cliente con cambio de contraseña obligatorio aunque no lo abra.
+- **Diferencias deliberadas con VIPCARGAS:** allá el depositor y el publicista lo tienen siempre → acá detrás de una llave
+  (desplegar no cambia quién puede entrar a una cuenta); allá el alta devuelve el link en la misma respuesta → acá el panel lo
+  pide con una segunda llamada (así ya funcionaba el alta del admin); allá un usuario ajeno contesta 403 → acá 404.
+- **Tests:** `node scripts/test-access-link-staff.js` (60 verificaciones; 6 controles de mutación). E2E local: un uso, dos
+  aperturas a la vez (entra una), reutilizado, vencido, regenerado, cuenta bloqueada, de otro publicista, lockdown, log sin tokens.
+- **Desplegar:** back + panel (admin-sw v101). Nada cambia hasta prender la llave.
+
 ### 233. 🧠 Datos IA + medidor de uso de la app — réplica del #116b de VIPCARGASANTINOagostonuevo, adaptada — APAGADO de fábrica — PWA v84 · admin-sw v99 (v98 antes de las correcciones de la auditoría)
 - **2ª pasada del auditor (visto bueno para `main`), admin-sw v100:** re-marcar "legítimo" desde el filtro "Marcados legítimos"
   conserva lo visto (panel + server; si no, ese cliente no reaparecía nunca), y el "día al azar" de la comparativa cae dentro del

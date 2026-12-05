@@ -2,8 +2,8 @@
 // partir de los datos recolectados. NO USA INTELIGENCIA ARTIFICIAL ni ningún servicio externo: son agregaciones de Mongo + reglas.
 // SOLO LECTURA: este archivo no escribe nada (el historial lo guarda server.js en `DatosIaSnapshot`).
 // Diferencias con el archivo de VIPCARGAS (a propósito): (1) los premios EN PLATA de la ruleta se leen de `DailyRouletteSpin`
-// (acá no dejan Transaction) y entran en los regalos como tipo `roulette`; una Transaction con `metadata.source:'daily_roulette'`
-// se excluye de los regalos para que nunca se cuenten dos veces si algún día la ruleta empieza a dejar Transaction; (2) en el
+// (así cuentan también los premios viejos, sin Transaction) y entran en los regalos como tipo `roulette`; la Transaction
+// `metadata.source:'daily_roulette'` que el premio deja desde el #235 se excluye de los regalos para no contarlo dos veces; (2) en el
 // panorama, ese `roulette` (plata fija) va con los regalos "fijos" y el % de la ruleta (`roulettePct`) son solo sus premios de
 // "% en la próxima carga"; (3) se sacó `dayTotals` (cierre automático: allá tampoco lo usaba nadie).
 // #459/#461/#477 (owner 2026-10-18): DATOS IA — análisis del negocio a partir de los datos recolectados (sin IA externa).

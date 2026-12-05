@@ -796,10 +796,15 @@ async function loadPaUsers(page = 1, search = '') {
             const infBadge = u.acquisitionInfluencer
                 ? `<span style="color:#6cf;font-size:10px;background:rgba(108,170,255,0.12);padding:1px 6px;border-radius:4px;margin-left:6px;white-space:nowrap;">🎬 ${_paSafe(u.acquisitionInfluencer)}</span>`
                 : '';
-            return `<div style="display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:10px 12px;background:#1a1a2e;border-radius:6px;font-size:13px;">
+            // #234: "🔗 Link" solo si el server dice que la llave `accessLinkStaff` está prendida.
+            const linkBtn = data.accessLinkEnabled === true
+                ? `<button type="button" data-uid="${_paSafe(u.id)}" data-un="${_paSafe(u.username)}" onclick="paAutologinLink(this)" title="Generar link de acceso (entra sin contraseña, un solo uso)" style="padding:6px 12px;background:rgba(0,212,255,0.12);border:1px solid #00d4ff;color:#00d4ff;border-radius:5px;cursor:pointer;font-size:11px;white-space:nowrap;">🔗 Link</button>`
+                : '';
+            return `<div style="display:grid;grid-template-columns:1fr auto auto${linkBtn ? ' auto' : ''};gap:10px;align-items:center;padding:10px 12px;background:#1a1a2e;border-radius:6px;font-size:13px;">
                 <span style="color:#fff;font-weight:600;">${_paSafe(u.username)}${infBadge}</span>
                 <span style="color:#888;font-size:11px;white-space:nowrap;">${_paSafe(dateStr)}</span>
                 <button onclick="openPaChangePwdModal('${_paSafe(u.id)}','${_paSafe(u.username)}')" style="padding:6px 12px;background:rgba(212,175,55,0.15);border:1px solid #d4af37;color:#d4af37;border-radius:5px;cursor:pointer;font-size:11px;white-space:nowrap;">🔑 Contraseña</button>
+                ${linkBtn}
             </div>`;
         }).join('');
 
@@ -980,6 +985,10 @@ async function paCreateUser() {
         loadPaUsers(1, '');
         const searchInput = document.getElementById('paUsersSearch');
         if (searchInput) searchInput.value = '';
+        // #234: con la llave `accessLinkStaff` prendida, el paso siguiente del alta es el link de acceso (ya copiado).
+        if (data.accessLinkEnabled === true && data.user && data.user.id) {
+            await generateAutologinLink(data.user.id, data.user.username || username, { skipConfirm: true, publisher: true });
+        }
     } catch (e) {
         if (errBox) {
             errBox.textContent = 'Error de conexión';
@@ -4302,7 +4311,8 @@ function renderUsers(users) {
         // Link de autologin: para clientes que ya existen en JUGAYGANA pero
         // nunca entraron acá. Solo admin general y nunca sobre cuentas de staff
         // (el backend lo vuelve a validar).
-        const autologinBtn = (adminRole === 'admin' && !isAdminUser)
+        // #234: con la llave `accessLinkStaff` prendida también lo ve el rol de cargas (depositor).
+        const autologinBtn = ((adminRole === 'admin' || (adminRole === 'depositor' && _accessLinkStaffUi())) && !isAdminUser)
             ? `<button class="action-btn-small" title="Generar link de acceso (WhatsApp)" onclick='generateAutologinLink(${JSON.stringify(user.id)}, ${JSON.stringify(user.username)})'>🔗</button>`
             : '';
 
@@ -4478,10 +4488,11 @@ async function handleUnblockUser(userId, username) {
 // directo y le salta el cambio de contraseña obligatorio.
 // `skipConfirm` lo usa el alta de usuario: ahí el link es la continuación
 // natural de crear la cuenta, así que no tiene sentido volver a preguntar.
-async function generateAutologinLink(userId, username, { skipConfirm = false } = {}) {
+// #234: `publisher:true` usa la ruta del publicista (solo SUS usuarios; existe con la llave `accessLinkStaff` prendida).
+async function generateAutologinLink(userId, username, { skipConfirm = false, publisher = false } = {}) {
     if (!skipConfirm && !confirm(`¿Generar un link de acceso para ${username}?\n\nEl link entra a la cuenta SIN contraseña, sirve UNA sola vez y vence.\nMandáselo solo a esa persona.\n\nSi ya le habías generado uno, el anterior deja de funcionar.`)) return;
     try {
-        const response = await fetch(`${API_URL}/api/admin/users/${encodeURIComponent(userId)}/autologin-link`, {
+        const response = await fetch(`${API_URL}/api/admin/${publisher ? 'publisher-admin/' : ''}users/${encodeURIComponent(userId)}/autologin-link`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -4653,6 +4664,14 @@ window.handleUnblockUser = handleUnblockUser;
 window.handleToggleVerifyPhone = handleToggleVerifyPhone;
 window.handleToggleLoginNoPwd = handleToggleLoginNoPwd;
 window.generateAutologinLink = generateAutologinLink;
+// #234 ¿La llave `accessLinkStaff` está prendida? (la trae /api/admin/features; con try porque `_featuresCache` se declara más abajo).
+function _accessLinkStaffUi() { try { return !!(_featuresCache && _featuresCache.accessLinkStaff === true); } catch (_) { return false; } }
+// #234 Botón "🔗 Link" de "Mis usuarios" del publicista: los datos van en data-*, nunca dentro del onclick.
+function paAutologinLink(btn) {
+    if (!btn || !btn.dataset || !btn.dataset.uid) return;
+    generateAutologinLink(btn.dataset.uid, btn.dataset.un || '', { publisher: true });
+}
+window.paAutologinLink = paAutologinLink;
 window.showAutologinLinkModal = showAutologinLinkModal;
 window.copyAutologinLink = copyAutologinLink;
 
@@ -6004,7 +6023,8 @@ async function handleCreateUser() {
             // mostramos ya copiado, que es el paso siguiente del alta (el agente
             // se lo manda por WhatsApp). Solo admin general puede generarlo, y
             // nunca para cuentas de staff — el backend lo revalida igual.
-            if (role === 'user' && currentAdmin?.role === 'admin' && data.user?.id) {
+            // #234: con la llave `accessLinkStaff` prendida, también cuando lo crea el rol de cargas (depositor).
+            if (role === 'user' && (currentAdmin?.role === 'admin' || (currentAdmin?.role === 'depositor' && _accessLinkStaffUi())) && data.user?.id) {
                 await generateAutologinLink(data.user.id, data.user.username || username, { skipConfirm: true });
             }
         } else {
@@ -11078,11 +11098,23 @@ async function loadRouletteGate() {
         if (en) en.checked = !!d.enabled;
         if (mn) mn.value = d.minDeposits || '';
         if (dy) dy.value = d.days || '';
-        if (statusEl) statusEl.innerHTML = d.enabled
-            ? '✅ Activo: gira el que tenga <strong>' + d.minDeposits + '</strong> carga' + (d.minDeposits === 1 ? '' : 's') + ' o más en los últimos <strong>' + d.days + '</strong> días.'
-            : '⏸ Apagado: gira todo cliente con la app instalada y notificaciones.';
+        // #235 interruptor de la ruleta + exigir app (un valor que falta = prendido, lo de siempre)
+        const onChk = document.getElementById('rouletteOnChk'), appChk = document.getElementById('rouletteRequireAppChk');
+        const rOn = d.on !== false, rApp = d.requireApp !== false;
+        if (onChk) onChk.checked = rOn;
+        if (appChk) appChk.checked = rApp;
+        _rouletteGateLoaded = true;
+        const quien = rApp ? 'con la app instalada y notificaciones' : 'tenga o no la app instalada';
+        if (statusEl) statusEl.innerHTML = !rOn
+            ? '🔴 <strong>Ruleta APAGADA</strong>: nadie puede girar y la tarjeta no aparece en la app.'
+            : (d.enabled
+                ? '✅ Activo: gira el que tenga <strong>' + Number(d.minDeposits) + '</strong> carga' + (d.minDeposits === 1 ? '' : 's') + ' o más en los últimos <strong>' + Number(d.days) + '</strong> días' + (rApp ? '' : ' (<strong>sin exigir la app</strong>)') + '.'
+                : '⏸ Sin mínimo de cargas: gira todo cliente ' + quien + '.');
     } catch (_) {}
 }
+// #235: hasta que la config no se leyó bien, GUARDAR no manda `on` / `requireApp` (el server conserva lo guardado): un fallo de
+// carga no puede apagar la ruleta ni sacar el requisito de la app sin querer.
+let _rouletteGateLoaded = false;
 
 async function saveRouletteGate() {
     const enabled = !!document.getElementById('rouletteGateEnabled')?.checked;
@@ -11090,14 +11122,22 @@ async function saveRouletteGate() {
     const days = parseInt(document.getElementById('rouletteGateDays')?.value || '0', 10) || 0;
     if (minDeposits < 1 || minDeposits > 1000) { showToast('Las cargas mínimas van de 1 a 1000', 'error'); return; }
     if (days < 1 || days > 365) { showToast('Los días van de 1 a 365', 'error'); return; }
+    // #235 interruptor + exigir app: solo se mandan si la config se leyó bien (ver _rouletteGateLoaded).
+    const extra = {};
+    const onChk = document.getElementById('rouletteOnChk'), appChk = document.getElementById('rouletteRequireAppChk');
+    if (_rouletteGateLoaded && onChk && appChk) {
+        extra.on = !!onChk.checked; extra.requireApp = !!appChk.checked;
+        if (!extra.on && !confirm('¿APAGAR la ruleta diaria?\n\nNadie va a poder girar y la tarjeta de la ruleta desaparece de la app hasta que la vuelvas a activar.')) return;
+        if (extra.on && !extra.requireApp && !confirm('¿Dejar girar también a quien NO tiene la app instalada?\n\nSiguen valiendo las cargas mínimas y el tope del día.')) return;
+    }
     try {
         const r = await rouletteAuthFetch('/api/admin/roulette/gate', {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled, minDeposits, days })
+            body: JSON.stringify(Object.assign({ enabled, minDeposits, days }, extra))
         });
         const d = await r.json();
         if (!r.ok || !d.success) { showToast(d.error || 'Error al guardar', 'error'); return; }
-        showToast(enabled ? '✅ Guardado: ' + minDeposits + ' cargas en ' + days + ' días' : '✅ Guardado: sin mínimo de cargas', 'success');
+        showToast((extra.on === false ? '🔴 Ruleta APAGADA · ' : '') + (enabled ? '✅ Guardado: ' + minDeposits + ' cargas en ' + days + ' días' : '✅ Guardado: sin mínimo de cargas') + (extra.requireApp === false ? ' · sin exigir la app' : ''), 'success');
         loadRouletteGate();
     } catch (e) { showToast('Error al guardar', 'error'); }
 }
@@ -11126,6 +11166,30 @@ async function resetRouletteDaily() {
         if (box) { box.style.color = '#ff8080'; box.textContent = '❌ ' + (e.message || e); }
     }
 }
+
+// #235 Reinicia la ruleta de HOY para UN usuario (solo admin general; el server no borra un giro que ya pagó plata).
+async function resetRouletteUser() {
+    const input = document.getElementById('rouletteResetUserName');
+    const box = document.getElementById('rouletteResetUserStatus');
+    const username = ((input && input.value) || '').trim();
+    const say = (color, text) => { if (box) { box.style.color = color; box.textContent = text; } };
+    if (!username) { say('#ff8080', 'Escribí el usuario.'); return; }
+    if (!confirm('¿Reiniciar la ruleta de HOY para ' + username + '?\n\nSe borra su giro de hoy y va a poder girar de nuevo. Si ganó un bono % y no lo usó, se da de baja.')) return;
+    say('#aaa', '⏳ Reiniciando…');
+    try {
+        const r = await rouletteAuthFetch('/api/admin/roulette/reset-user', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: username })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.success) { say('#ff8080', '❌ ' + (d.error || 'No se pudo reiniciar')); return; }
+        say('#66ff99', d.deleted
+            ? '✅ Listo: ' + (d.username || username) + ' puede girar de nuevo.' + (d.bonusCancelled ? ' Se dio de baja el bono % que no había usado.' : '')
+            : 'ℹ️ ' + (d.message || 'Ese usuario todavía no giró hoy.'));
+        if (typeof loadRouletteAdmin === 'function') loadRouletteAdmin();
+    } catch (e) { say('#ff8080', '❌ Error de conexión'); }
+}
+window.resetRouletteUser = resetRouletteUser;
 
 // Probar el giro de la ruleta a nombre de un user (simulación) — no
 // afecta el spin real ni acredita plata. Solo muestra qué premio le
@@ -16622,7 +16686,7 @@ async function loadFeaturesCard() {
             </label>`).join('');
         const st = document.getElementById('featuresState');
         const on = Object.keys(f).filter((k) => f[k]);
-        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA' }[k] || k)).join(', ')) : 'Todas apagadas.';
+        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo' }[k] || k)).join(', ')) : 'Todas apagadas.';
     } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
 }
 async function saveFeatures() {

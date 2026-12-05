@@ -13,7 +13,7 @@
  *    titular normalizado) y los mismos estados (`deps.bankStates`): allá era solo el CBU, que hgcash casi nunca manda.
  *  - El teléfono se cruza por `phoneKey` (indexado), no bajando todos los usuarios con teléfono.
  *  - Las cargas / regalos se leen por `Transaction.timestamp` (indexado) y sin las fallidas / canceladas.
- *  - Los premios en plata de la ruleta se leen de `DailyRouletteSpin` (acá no dejan Transaction).
+ *  - Los premios en plata de la ruleta se leen de `DailyRouletteSpin`; su Transaction (`daily_roulette`, #235) se excluye para no contar doble.
  *  - No existe `fraudFlags` (allá nadie lo escribía): no hay regla "ya marcado".
  *  - `evaluate()` es pura (sin base) para poder probar las reglas en frío.
  */

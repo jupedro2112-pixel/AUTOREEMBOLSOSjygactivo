@@ -49,7 +49,9 @@ const spinSchema = new mongoose.Schema({
   creditTxId: { type: String, default: null, index: true },
   creditError: { type: String, default: null },
   creditedAt: { type: Date, default: null },
-  creditAttempts: { type: Number, default: 0 }
+  creditAttempts: { type: Number, default: 0 },
+  // #235: reserva del reintento manual del panel (un reintento a la vez por premio; vence sola a los 2 min).
+  retryLockAt: { type: Date, default: null }
 }, { timestamps: true });
 
 // Garantiza 1 spin/día por user — incluso con race / reinstall.

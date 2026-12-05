@@ -1,10 +1,11 @@
 // #225 INTERRUPTORES de funciones nuevas (modelo: `featureFlags.js` de BUFFALOGIROX #208).
 // Cada función nueva arranca APAGADA y se prende/apaga desde el panel → COMANDOS → "🧩 Funciones nuevas —
-// prender / apagar" (solo admin general). Viven en Config['features'] = { sorteos, legacyNotifs, fraudRadar, datosIa }.
+// prender / apagar" (solo admin general). Viven en Config['features'] = { sorteos, legacyNotifs, fraudRadar, datosIa, accessLinkStaff }.
 // Cache de 30 s por proceso: en AWS EB cada instancia refresca sola leyendo la base (apagar algo tarda como
 // mucho 30 s en todas). Sin base ⇒ todo apagado (el lado seguro).
 // Para sumar una función: agregarla a DEFAULTS (false) y a LABELS; sus rutas/motores consultan `isOn(nombre)`.
 // #232/#233: `fraudRadar` (Alertas de estafa) y `datosIa` (Datos IA + medidor de uso), las dos APAGADAS de fábrica.
+// #234: `accessLinkStaff` (link de acceso de un solo uso también para `depositor` y publicistas), APAGADA de fábrica.
 //
 // #231 (réplica del #115 de VIPCARGASANTINOagostonuevo) — `legacyNotifs`: el sistema de notificaciones AUTOMÁTICAS anterior
 // (estrategia programada `ScheduledNotif`, reglas `NotificationRule` y motor de encuesta). ES LA ÚNICA LLAVE QUE NACE PRENDIDA:
@@ -20,14 +21,16 @@ const DEFAULTS = Object.freeze({
   sorteos: false, // #225 (réplica #271 de BUFFALOGIROX): sorteos con ranking, tickets y premios (app + panel + motor + aviso semanal)
   legacyNotifs: true, // #231: sistema de notificaciones automáticas ANTERIOR (ScheduledNotif + reglas + encuesta). PRENDIDO de fábrica (ya corría).
   fraudRadar: false, // #232 (réplica #116 de VIPCARGAS): 🚨 Alertas de estafa (reglas + puntaje + caso; SOLO lectura, nada se bloquea solo)
-  datosIa: false // #233 (réplica #116 de VIPCARGAS): 🧠 Datos IA (análisis del negocio por agregaciones, SIN IA externa) + medidor de uso de la app
+  datosIa: false, // #233 (réplica #116 de VIPCARGAS): 🧠 Datos IA (análisis del negocio por agregaciones, SIN IA externa) + medidor de uso de la app
+  accessLinkStaff: false // #234 (lo que faltaba del #112 de VIPCARGAS): el link de acceso (`autologin*`, `?al=`) también lo generan `depositor` y cada publicista para SUS usuarios
 });
 
 const LABELS = Object.freeze({
   sorteos: 'Sorteos (mensual + Gran Sorteo: ranking por puntos, tickets numerados, sorteo verificable, SORTEO EXTRA en plata, aviso semanal y explicación en Soporte)',
   legacyNotifs: 'Notificaciones automáticas de SIEMPRE (plantillas programadas + reglas automáticas + encuesta). Viene PRENDIDO: es lo que ya funcionaba. Apagarlo frena esos envíos automáticos; lo que mandás a mano (redactar, lotes, cronograma) sigue igual',
   fraudRadar: 'Alertas de estafa (sección 🚨 del panel, solo admin general: reglas que cruzan banco, celular, teléfono, regalos y retiros, y suman un puntaje con la evidencia). Solo MUESTRA: no bloquea a nadie ni frena cargas, retiros o bonos. Prendida, la app del cliente además avisa qué celular usa (para cruzar cuentas)',
-  datosIa: 'Datos IA (sección 🧠 del panel, solo admin general, con clave propia opcional: análisis del negocio, panorama de inversión, cierre de ayer, comparativa e historial). No usa inteligencia artificial ni gasta nada: son cuentas sobre los datos de la base. Prendida, la app del cliente mide cuánto tiempo se usa (un aviso por minuto con la app abierta)'
+  datosIa: 'Datos IA (sección 🧠 del panel, solo admin general, con clave propia opcional: análisis del negocio, panorama de inversión, cierre de ayer, comparativa e historial). No usa inteligencia artificial ni gasta nada: son cuentas sobre los datos de la base. Prendida, la app del cliente mide cuánto tiempo se usa (un aviso por minuto con la app abierta)',
+  accessLinkStaff: 'Link de acceso para el equipo: además del admin general, el rol de CARGAS (depositor) puede generar el link de acceso de un cliente (botón 🔗 en Usuarios y al crear un cliente) y cada PUBLICISTA el de los usuarios que él mismo creó ("🔗 Link" en Mis usuarios y al crear). El link entra a la cuenta SIN contraseña, sirve UNA sola vez, vence a las 72 h y obliga a poner contraseña nueva. Apagado: solo el admin general puede generarlo, como siempre'
 });
 
 let _cache = { at: 0, v: null };

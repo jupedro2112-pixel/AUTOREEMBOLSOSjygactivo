@@ -32,9 +32,11 @@ const R_SPIN = cut("app.post('/api/roulette/spin', authMiddleware");
 const R_RETRY = cut("app.post('/api/admin/roulette/:id/retry-credit', authMiddleware");
 const R_RESET = cut("app.post('/api/admin/roulette/reset-user', authMiddleware");
 const R_GATE = cut("app.put('/api/admin/roulette/gate', authMiddleware");
+const F_MARK = cut('async function _rouletteMarkCredited(o) {', '\n}\n');
+const R_DAILY = cut("app.post('/api/admin/roulette/reset-daily', authMiddleware");
 const F_SORT = cut('async function _sorteoLocalGifts(ids, start, until) {', '\n}\n');
 const C_SRT = (/const SORTEO_GIFT_SOURCES = [^\n]+/.exec(srv) || [''])[0] + '\n' + (/const SORTEO_GIFT_TYPES = [^\n]+/.exec(srv) || [''])[0];
-for (const [n, s] of Object.entries({ F_TX, F_GIFT, F_NORM, C_DEF, C_LOCK, R_STATUS, R_SPIN, R_RETRY, R_RESET, R_GATE, F_SORT, C_SRT })) t('server: se encontró ' + n, s.length > 30);
+for (const [n, s] of Object.entries({ F_TX, F_GIFT, F_NORM, C_DEF, C_LOCK, R_STATUS, R_SPIN, R_RETRY, R_RESET, R_GATE, F_SORT, C_SRT, F_MARK, R_DAILY })) t('server: se encontró ' + n, s.length > 30);
 
 // ---------- mini Mongo en memoria (lo justo para estas rutas) ----------
 const get = (o, k) => k.split('.').reduce((a, p) => (a == null ? undefined : a[p]), o);
@@ -42,6 +44,7 @@ function matches(doc, f) {
   return Object.keys(f || {}).every((k) => {
     const c = f[k];
     if (k === '$or') return c.some((x) => matches(doc, x));
+    if (k === '$nor') return !c.some((x) => matches(doc, x));
     const v = get(doc, k);
     if (c instanceof RegExp) return c.test(String(v == null ? '' : v));
     if (c && typeof c === 'object' && !(c instanceof Date)) {
@@ -55,6 +58,7 @@ function matches(doc, f) {
         if (op === '$lt') return v != null && v < a;
         if (op === '$lte') return v != null && v <= a;
         if (op === '$exists') return (v !== undefined) === a;
+        if (op === '$regex') return new RegExp(a).test(String(v == null ? '' : v));
         if (op === '$not') return !(a instanceof RegExp ? a.test(String(v == null ? '' : v)) : matches(doc, { [k]: a }));
         throw new Error('operador no soportado en el doble: ' + op);
       });
@@ -68,10 +72,12 @@ function coll(rows, opt) {
   const apply = (d, u) => { for (const k of Object.keys(u.$set || {})) d[k] = u.$set[k]; for (const k of Object.keys(u.$inc || {})) d[k] = (d[k] || 0) + u.$inc[k]; };
   return {
     rows,
-    findOne: (f) => q(() => { const d = rows.find((x) => matches(x, f)); return d ? Object.assign({}, d) : null; }),
+    findOne: (f) => q(() => { if (opt.failFind && opt.failFind()) throw new Error('base caída (lectura)'); const d = rows.find((x) => matches(x, f)); return d ? Object.assign({}, d) : null; }),
+    deleteMany: async (f) => { let n = 0; for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i], f)) { rows.splice(i, 1); n++; } return { deletedCount: n }; },
+    countDocuments: (f) => q(() => rows.filter((x) => matches(x, f)).length),
     find: (f) => q(() => rows.filter((x) => matches(x, f)).map((x) => Object.assign({}, x))),
     create: async (d) => { if (opt.failCreate) throw new Error(opt.failCreate); if (opt.unique && rows.some((x) => opt.unique.every((k) => x[k] === d[k]))) { const e = new Error('E11000 duplicate key'); e.code = 11000; throw e; } if (rows.some((x) => x.id === d.id)) { const e = new Error('E11000 duplicate key error collection: id'); e.code = 11000; throw e; } rows.push(Object.assign({}, d)); return d; },
-    updateOne: (f, u) => q(() => { const d = rows.find((x) => matches(x, f)); if (!d) return { matchedCount: 0, modifiedCount: 0 }; apply(d, u); return { matchedCount: 1, modifiedCount: 1 }; }),
+    updateOne: (f, u) => q(() => { if (opt.failUpdate && opt.failUpdate(f, u)) throw new Error('base caída (escritura)'); const d = rows.find((x) => matches(x, f)); if (!d) return { matchedCount: 0, modifiedCount: 0 }; apply(d, u); return { matchedCount: 1, modifiedCount: 1 }; }),
     updateMany: (f, u) => q(() => { const ds = rows.filter((x) => matches(x, f)); ds.forEach((d) => apply(d, u)); return { modifiedCount: ds.length }; }),
     findOneAndUpdate: (f, u) => q(() => { const d = rows.find((x) => matches(x, f)); if (!d) return null; apply(d, u); return Object.assign({}, d); }),
     deleteOne: async (f) => { const i = rows.findIndex((x) => matches(x, f)); if (i < 0) return { deletedCount: 0 }; rows.splice(i, 1); return { deletedCount: 1 }; },
@@ -104,15 +110,16 @@ function build(W, src) {
   const reg = (m) => (p, ...h) => { routes[m + ' ' + p] = h[h.length - 1]; };
   const app = { get: reg('GET'), post: reg('POST'), put: reg('PUT') };
   const log = (m) => W.logs.push(String(m));
-  const Spin = coll(W.spins, { unique: ['userId', 'dateKey'] });
+  const Spin = coll(W.spins, { unique: ['userId', 'dateKey'], failUpdate: (f, u) => !!(W.spinUpdFail && W.spinUpdFail(f, u)) });
   const deps = {
     app, authMiddleware: () => {}, adminMiddleware: () => {},
-    User: coll(W.users), DailyRouletteSpin: Spin, Transaction: coll(W.txs, { failCreate: W.txFail }), PromoBonus: coll(W.promos),
+    User: coll(W.users), DailyRouletteSpin: Spin, Transaction: coll(W.txs, { failCreate: W.txFail, failFind: () => !!W.txFindFail }), PromoBonus: coll(W.promos),
     logger: { info: log, warn: log, error: log }, uuidv4: () => 'id-' + (++W.n),
     jugaygana: { errToString: (e) => (e && typeof e === 'object' ? (e.message || JSON.stringify(e)) : String(e)) },
     plat: { creditUserBalance: async (username, amount, id, opts) => { W.creditCalls.push({ username, amount, opts }); return W.credit(username, amount, opts); } },
     _alertMoneyAmbiguous: async (...a) => { W.alerts.push(a); },
     _emitAdminOnlyChatNote: async (...a) => { W.notes.push(a); },
+    sendNotificationToAllUsers: async () => ({ successCount: 0 }),
     _activateRoulettePromoBonus: async (user, pct, days, spinId) => { const pb = { id: 'pb-' + (++W.n), username: String(user.username).toLowerCase(), percent: pct, sourceRuleCode: 'ruleta', sourceRuleId: spinId, status: 'active', usesCount: 0 }; W.promos.push(pb); return pb; },
     _rouletteDateKeyART: () => '2026-12-05',
     _rouletteHasAppInstalled: (u) => !!(u && u.fcmTokenContext === 'standalone'),
@@ -123,13 +130,13 @@ function build(W, src) {
     _isGeneralAdminReq: (req) => !!(req && req.user && req.user.role === 'admin'),
     findUserByUsernameCI: async (name) => W.users.find((u) => u.username.toLowerCase() === String(name).toLowerCase()) || null
   };
-  const pre = C_DEF + '\n' + C_LOCK + '\nlet _rouletteGateCache = { at: 0, cfg: null };\n' + F_NORM + '\n' + F_GIFT + '\n' + (src.tx || F_TX) + `
+  const pre = C_DEF + '\n' + (src.lock || C_LOCK) + '\n' + (src.mark || F_MARK) + '\nlet _rouletteGateCache = { at: 0, cfg: null };\n' + F_NORM + '\n' + F_GIFT + '\n' + (src.tx || F_TX) + `
 async function getRouletteGateConfig() { return _rouletteNormalizeGate(await getConfig('rouletteGate', null)); }
 async function _rouletteIsActiveClient() { const cfg = await getRouletteGateConfig(); return { active: true, count: null, cfg }; }
 `;
   const names = Object.keys(deps);
   // eslint-disable-next-line no-new-func
-  const api = new Function(...names, pre + (src.status || R_STATUS) + '\n' + (src.spin || R_SPIN) + '\n' + (src.retry || R_RETRY) + '\n' + (src.reset || R_RESET) + '\n' + (src.gate || R_GATE) + '\nreturn { _rouletteRecordPrizeTx, _rouletteNormalizeGate };')(...names.map((n) => deps[n]));
+  const api = new Function(...names, pre + (src.status || R_STATUS) + '\n' + (src.spin || R_SPIN) + '\n' + (src.retry || R_RETRY) + '\n' + (src.reset || R_RESET) + '\n' + (src.gate || R_GATE) + '\n' + (src.daily || R_DAILY) + '\nreturn { _rouletteRecordPrizeTx, _rouletteNormalizeGate };')(...names.map((n) => deps[n]));
   const call = async (key, user, o) => {
     o = o || {}; const res = { code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
     await routes[key]({ user, params: o.params || {}, body: o.body || {}, headers: {}, ip: '1.1.1.1', query: {} }, res); return res;
@@ -140,6 +147,7 @@ async function _rouletteIsActiveClient() { const cfg = await getRouletteGateConf
     status: (id) => call('GET /api/roulette/status', U(id)), spin: (id) => call('POST /api/roulette/spin', U(id)),
     retry: (spinId, force, who) => call('POST /api/admin/roulette/:id/retry-credit', who || ADMIN, { params: { id: spinId }, body: force ? { force: true } : {} }),
     reset: (body, who) => call('POST /api/admin/roulette/reset-user', who || ADMIN, { body }),
+    daily: (who) => call('POST /api/admin/roulette/reset-daily', who || ADMIN, { body: {} }),
     gatePut: (body, who) => call('PUT /api/admin/roulette/gate', who || ADMIN, { body }), ADMIN, CAJA
   });
 }
@@ -243,6 +251,7 @@ process.on('exit', (c) => { if (!finished && c === 0) { console.log('✗ el test
   r = await S.reset({ username: 'pepe' }); t('reset-user de un premio rechazado limpio: se borra (no entró nada)', r.code === 200 && r.body.deleted === 1 && W.spins.length === 0);
   W = makeWorld({ credit: async () => ({ success: false, error: 'rechazo' }) }); S = build(W); await S.spin('u1'); W.spins[0].retryLockAt = new Date();
   r = await S.reset({ username: 'pepe' }); t('reset-user con un reintento en curso: 409, no se borra', r.code === 409 && r.body.code === 'SPIN_CHANGED' && W.spins.length === 1);
+  W.spins[0].retryLockAt = new Date(Date.now() - 20 * 60 * 1000); r = await S.reset({ username: 'pepe' }); t('reset-user: una reserva de hace 20 min todavía frena (30 min)', r.code === 409 && W.spins.length === 1);
   t('reset-user nunca llama a la plataforma', W.creditCalls.length === 1);
 
   // ================= Sorteos: no contar dos veces =================
@@ -267,7 +276,7 @@ process.on('exit', (c) => { if (!finished && c === 0) { console.log('✗ el test
   const mut = async (label, src, over, fn) => { const Wm = makeWorld(over); const Sm = build(Wm, src); t('mutación detectada — ' + label, await fn(Sm, Wm)); };
   const mA = R_SPIN.replace('(e && e.platformNotSent === true)', '(true)'); t('mutación A aplicada', mA !== R_SPIN);
   await mut('si toda excepción fuera "limpia", un envío dudoso quedaría reintentable sin force', { spin: mA }, { credit: async () => { throw new Error('socket hang up'); } }, async (Sm, Wm) => { await Sm.spin('u1'); return !/^VERIFICAR/.test(Wm.spins[0].creditError) && Wm.alerts.length === 0; });
-  const mB = R_RETRY.replace("{ id: spin.id, status: { $ne: 'credited' }, $or: [{ retryLockAt: null }, { retryLockAt: { $lt: new Date(_rNow.getTime() - ROULETTE_RETRY_LOCK_MS) } }] }", '{ id: spin.id }'); t('mutación B aplicada', mB !== R_RETRY);
+  const mB = R_RETRY.replace("{ id: spin.id, status: { $ne: 'credited' }, $or: [{ retryLockAt: null }, { retryLockAt: { $lt: new Date(_rMine.getTime() - ROULETTE_RETRY_LOCK_MS) } }] }", '{ id: spin.id }'); t('mutación B aplicada', mB !== R_RETRY);
   await mut('sin la reserva, dos reintentos a la vez mandan DOS créditos', { retry: mB }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => {
     await Sm.spin('u1'); const pend = []; Wm.credit = () => new Promise((res) => { pend.push(() => res({ success: true })); });
     const a = Sm.retry(Wm.spins[0].id); await new Promise((x) => setTimeout(x, 20)); const b = Sm.retry(Wm.spins[0].id); await new Promise((x) => setTimeout(x, 20)); pend.forEach((f) => f()); await Promise.all([a, b]); return Wm.creditCalls.length === 3; });
@@ -279,6 +288,81 @@ process.on('exit', (c) => { if (!finished && c === 0) { console.log('✗ el test
   await mut('sin el interruptor en el giro, la ruleta apagada pagaría igual', { spin: mE }, { gate: { enabled: false, minDeposits: 1, days: 1, on: false } }, async (Sm, Wm) => { await Sm.spin('u1'); return Wm.creditCalls.length === 1; });
   const mF = R_SPIN.replace("    await _rouletteRecordPrizeTx({ spinId: spinDoc.id, userId, username, amount: prizeARS, label: pick.label, credit, txId });\n", ''); t('mutación F aplicada', mF !== R_SPIN);
   await mut('sin la llamada, el premio no deja Transaction', { spin: mF }, {}, async (Sm, Wm) => { await Sm.spin('u1'); return Wm.txs.length === 0; });
+
+  // ================= #235b (auditoría) — M1: reserva de 30 min, se suelta solo la propia =================
+  const failedSpin = async (over) => { const Wx = makeWorld(Object.assign({ credit: async () => ({ success: false, error: 'rechazo' }) }, over || {})); const Sx = build(Wx); await Sx.spin('u1'); return [Wx, Sx]; };
+  t('M1: la reserva dura 30 minutos', /const ROULETTE_RETRY_LOCK_MS = 30 \* 60 \* 1000;/.test(C_LOCK));
+  [W, S] = await failedSpin(); W.credit = async () => ({ success: true, transferId: 'T-5' });
+  W.spins[0].retryLockAt = new Date(Date.now() - 3 * 60 * 1000); r = await S.retry(W.spins[0].id);
+  t('M1: una reserva de hace 3 minutos (crédito lento a la vieja) sigue valiendo: 409 y NADA enviado', r.code === 409 && r.body.retryInProgress === true && W.creditCalls.length === 1);
+  W.spins[0].retryLockAt = new Date(Date.now() - 29 * 60 * 1000); r = await S.retry(W.spins[0].id); t('M1: a los 29 minutos todavía vale', r.code === 409 && W.creditCalls.length === 1);
+  W.spins[0].retryLockAt = new Date(Date.now() - 31 * 60 * 1000); r = await S.retry(W.spins[0].id); t('M1: vencida (31 min) se puede reintentar', r.code === 200 && W.creditCalls.length === 2);
+  // A falla limpio DESPUÉS de que otro pedido (B) tomó la reserva: A no puede soltar la de B
+  [W, S] = await failedSpin(); let goA; W.credit = () => new Promise((res) => { goA = () => res({ success: false, error: 'rechazo' }); });
+  let pA = S.retry(W.spins[0].id); await new Promise((x) => setTimeout(x, 20)); const lockB = new Date(Date.now() + 5000); W.spins[0].retryLockAt = lockB; goA(); r = await pA;
+  t('M1: un fallo limpio NO suelta la reserva de OTRO pedido', r.code === 503 && r.body.ambiguous === false && W.spins[0].retryLockAt === lockB);
+  [W, S] = await failedSpin(); W.credit = async () => ({ success: false, ambiguous: true, error: 'no confirmó', platform: 'partner' }); r = await S.retry(W.spins[0].id);
+  t('M1: resultado AMBIGUO ⇒ VERIFICAR y la reserva NO se suelta (vence sola)', r.code === 503 && r.body.ambiguous === true && /^VERIFICAR/.test(W.spins[0].creditError) && W.spins[0].retryLockAt instanceof Date);
+  t('M2: la alerta de la ruleta nombra la plataforma (6º parámetro)', W.alerts.length === 1 && W.alerts[0][5] === 'partner');
+  W.credit = async () => ({ success: true }); r = await S.retry(W.spins[0].id, true); t('M1: …y ni con force se reenvía mientras la reserva del ambiguo está viva', r.code === 409 && r.body.retryInProgress === true && W.creditCalls.length === 2);
+  [W, S] = await failedSpin(); W.credit = async () => { throw new Error('socket hang up'); }; r = await S.retry(W.spins[0].id);
+  t('M1: excepción sin marca en el reintento ⇒ ambigua: VERIFICAR, alerta y reserva puesta', r.code === 503 && /^VERIFICAR/.test(W.spins[0].creditError) && W.alerts.length === 1 && W.spins[0].retryLockAt instanceof Date);
+  [W, S] = await failedSpin(); W.credit = async () => { const e = new Error('ruteo'); e.platformNotSent = true; throw e; }; r = await S.retry(W.spins[0].id);
+  t('M1: platformNotSent en el reintento ⇒ fallo limpio: reserva suelta, sin VERIFICAR ni alerta', r.code === 503 && W.spins[0].retryLockAt === null && !/^VERIFICAR/.test(W.spins[0].creditError) && W.alerts.length === 0);
+  [W, S] = await failedSpin(); W.txFindFail = true; r = await S.retry(W.spins[0].id);
+  t('M1: la base no contesta al mirar la Transaction ⇒ 500, nada enviado, sin reserva colgada', r.code === 500 && W.creditCalls.length === 1 && W.spins[0].retryLockAt == null);
+  [W, S] = await failedSpin(); let nFind = 0; Object.defineProperty(W, 'txFindFail', { get: () => (++nFind) >= 2 }); r = await S.retry(W.spins[0].id);
+  t('M1: excepción con la reserva YA tomada pero ANTES de enviar ⇒ 500, nada enviado y la reserva propia se suelta', r.code === 500 && nFind === 2 && W.creditCalls.length === 1 && W.spins[0].retryLockAt === null);
+  [W, S] = await failedSpin({ credit: async () => ({ success: true, platform: 'partner' }) });
+
+  // ================= #235b — M2: premio acreditado que no se pudo anotar =================
+  // (a) la Transaction del premio existe ⇒ el reintento anota y NO paga
+  [W, S] = await failedSpin(); W.txs.push({ id: 'rlt-' + W.spins[0].id, type: 'bonus', amount: 500, transactionId: 'T-OLD', metadata: { source: 'daily_roulette', spinId: W.spins[0].id } });
+  W.credit = async () => ({ success: true }); r = await S.retry(W.spins[0].id);
+  t('M2a: si existe la Transaction rlt-<giro>, el reintento marca credited y NO paga de nuevo', r.code === 200 && r.body.alreadyCredited === true && r.body.recovered === true && W.creditCalls.length === 1 && W.spins[0].status === 'credited' && W.spins[0].creditTxId === 'T-OLD' && rltTx(W).length === 1);
+  W = makeWorld(); S = build(W); W.spins.push({ id: 'sw2', userId: 'u1', username: 'pepe', dateKey: '2026-12-05', prizeARS: 500, prizeKind: 'money', status: 'won', creditError: null });
+  W.txs.push({ id: 'rlt-sw2', type: 'bonus', amount: 500, metadata: { source: 'daily_roulette' } }); r = await S.retry('sw2', true);
+  t('M2a: lo mismo con force sobre un giro en "won": no paga', r.code === 200 && r.body.recovered === true && W.creditCalls.length === 0 && W.spins[0].status === 'credited');
+  // (b) el giro original acredita pero no puede anotar `credited`
+  const failCredited = (f, u) => !!(u && u.$set && u.$set.status === 'credited');
+  W = makeWorld({ credit: async () => ({ success: true, transferId: 'T-7', platform: 'partner' }) }); W.spinUpdFail = failCredited; S = build(W); r = await S.spin('u1');
+  t('M2b giro: acreditó y no pudo anotar ⇒ VERIFICAR (nunca fallado-reintentable) + alerta con la plataforma', W.creditCalls.length === 1 && W.spins[0].status === 'credit_failed' && /^VERIFICAR: el premio SE ACREDITÓ/.test(W.spins[0].creditError) && W.alerts.length === 1 && W.alerts[0][5] === 'partner' && /no repetir/.test(W.alerts[0][0]));
+  t('M2b giro: al cliente se le dice que ganó (la plata entró) y la Transaction queda', r.code === 200 && r.body.prize.status === 'credited' && rltTx(W).length === 1);
+  r = await S.retry(W.spins[0].id); t('M2b giro: el reintento sin force se frena', r.code === 409 && r.body.needsForce === true && W.creditCalls.length === 1);
+  W.spinUpdFail = null; r = await S.retry(W.spins[0].id, true);
+  t('M2b giro: y con force NO paga de nuevo (encuentra la Transaction) — queda credited', r.code === 200 && r.body.recovered === true && W.creditCalls.length === 1 && W.spins[0].status === 'credited' && W.spins[0].creditError === null);
+  // (b) lo mismo en el reintento
+  [W, S] = await failedSpin(); W.credit = async () => ({ success: true, transferId: 'T-8' }); W.spinUpdFail = failCredited; r = await S.retry(W.spins[0].id);
+  t('M2b reintento: acreditó y no pudo anotar ⇒ VERIFICAR + alerta, Transaction guardada', r.code === 200 && W.creditCalls.length === 2 && W.spins[0].status === 'credit_failed' && /^VERIFICAR: el premio SE ACREDITÓ/.test(W.spins[0].creditError) && W.alerts.length === 1 && rltTx(W).length === 1);
+  W.spinUpdFail = null; r = await S.retry(W.spins[0].id); const r5 = await S.retry(W.spins[0].id, true);
+  t('M2b reintento: los siguientes no pagan (sin force 409; con force recupera)', r.code === 409 && r5.code === 200 && r5.body.recovered === true && W.creditCalls.length === 2 && W.spins[0].status === 'credited');
+  // (b) ni la Transaction ni el giro se pueden escribir (base caída del todo): al menos la alerta
+  W = makeWorld({ txFail: 'mongo caído' }); W.spinUpdFail = () => true; S = build(W); r = await S.spin('u1');
+  t('M2b: base caída del todo tras acreditar ⇒ igual sale la alerta "acreditado sin anotar"', W.creditCalls.length === 1 && W.alerts.length === 1 && /ACREDITADO pero sin anotar/.test(W.alerts[0][0]));
+
+  // mutaciones M1 / M2
+  const mG = C_LOCK.replace('30 * 60 * 1000', '2 * 60 * 1000'); t('mutación G aplicada', mG !== C_LOCK);
+  await mut('con la reserva de 2 minutos, un clic a los 3 minutos reenvía un crédito que sigue en curso', { lock: mG }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => { await Sm.spin('u1'); Wm.credit = async () => ({ success: true }); Wm.spins[0].retryLockAt = new Date(Date.now() - 3 * 60 * 1000); await Sm.retry(Wm.spins[0].id); return Wm.creditCalls.length === 2; });
+  const mH = R_RETRY.replace('updateOne({ id: spin.id, retryLockAt: _rMine }, { $set: { creditError: _errTxt, retryLockAt: null }', 'updateOne({ id: spin.id }, { $set: { creditError: _errTxt, retryLockAt: null }'); t('mutación H aplicada', mH !== R_RETRY);
+  await mut('si el fallo limpio soltara sin condición, pisaría la reserva de otro pedido', { retry: mH }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => { await Sm.spin('u1'); let go; Wm.credit = () => new Promise((res) => { go = () => res({ success: false, error: 'rechazo' }); });
+    const a = Sm.retry(Wm.spins[0].id); await new Promise((x) => setTimeout(x, 20)); Wm.spins[0].retryLockAt = new Date(Date.now() + 5000); go(); await a; return Wm.spins[0].retryLockAt === null; });
+  const mI = R_RETRY.replace('      if (!_rTx) return false;', '      if (true) return false;'); t('mutación I aplicada', mI !== R_RETRY);
+  await mut('sin mirar la Transaction, el reintento paga DOS veces un premio que ya entró', { retry: mI }, { credit: async () => ({ success: false, error: 'rechazo' }) }, async (Sm, Wm) => { await Sm.spin('u1'); Wm.txs.push({ id: 'rlt-' + Wm.spins[0].id, type: 'bonus', amount: 500, metadata: { source: 'daily_roulette' } }); Wm.credit = async () => ({ success: true }); await Sm.retry(Wm.spins[0].id); return Wm.creditCalls.length === 2; });
+  const mJ = F_MARK.replace("creditError: ('VERIFICAR: ' + why)", 'creditError: (why)'); t('mutación J aplicada', mJ !== F_MARK);
+  await mut('sin el VERIFICAR, un premio acreditado-sin-anotar quedaría reintentable sin force', { mark: mJ }, { credit: async () => ({ success: true }) }, async (Sm, Wm) => { Wm.spinUpdFail = failCredited; await Sm.spin('u1'); return !/^VERIFICAR/.test(Wm.spins[0].creditError || ''); });
+  const mK = R_SPIN.replace("    await _rouletteMarkCredited({ spinId: spinDoc.id, userId, username, amount: prizeARS, txId, platform: credit.platform, ctx: 'Premio ruleta diaria' });", "    await DailyRouletteSpin.updateOne({ id: spinDoc.id }, { $set: { status: 'credited' } }).catch(() => {});"); t('mutación K aplicada', mK !== R_SPIN);
+  await mut('con el `.catch(() => {})` de antes, el giro acreditado quedaba en "won" sin aviso', { spin: mK }, { credit: async () => ({ success: true }) }, async (Sm, Wm) => { Wm.spinUpdFail = failCredited; await Sm.spin('u1'); return Wm.spins[0].status === 'won' && Wm.alerts.length === 0; });
+
+  // ================= #235b — reset-daily: solo admin general y sin borrar giros pagados / en curso / verificar =================
+  const dayWorld = () => { const Wd = makeWorld(); const mk = (id, o) => Wd.spins.push(Object.assign({ id, userId: id, username: id, dateKey: '2026-12-05', prizeARS: 0, prizeKind: 'none', status: 'no_prize', creditError: null, retryLockAt: null }, o));
+    mk('nada'); mk('bono', { prizeKind: 'bonus_pct', prizePct: 20, status: 'credited' }); mk('rech', { prizeARS: 500, prizeKind: 'money', status: 'credit_failed', creditError: 'rechazo' });
+    mk('pagado', { prizeARS: 500, prizeKind: 'money', status: 'credited' }); mk('curso', { prizeARS: 500, prizeKind: 'money', status: 'won' }); mk('verif', { prizeARS: 500, prizeKind: 'money', status: 'credit_failed', creditError: 'VERIFICAR: x' });
+    mk('reint', { prizeARS: 500, prizeKind: 'money', status: 'credit_failed', creditError: 'rechazo', retryLockAt: new Date() }); mk('ayer', { dateKey: '2026-12-04' }); return Wd; };
+  W = dayWorld(); S = build(W); r = await S.daily(S.CAJA); const left = W.spins.map((x) => x.id).sort().join(',');
+  t('reset-daily: lo sigue pudiendo usar cualquier rol del panel; borra sin-premio / bono % / rechazado limpio / PAGADO (todos vuelven a girar) y CONSERVA en curso, verificar, con reintento reservado (y otros días)', r.code === 200 && r.body.deleted === 4 && r.body.kept === 3 && left === 'ayer,curso,reint,verif');
+  const mL = R_DAILY.replace(/, status: \{ \$ne: 'won' \},\s*\n\s*\$nor: \[[^\n]*\] \}\);/, ' });'); t('mutación L aplicada', mL !== R_DAILY);
+  await mut('sin el filtro, reset-daily borra los giros para VERIFICAR / en curso', { daily: mL }, {}, async (Sm, Wm) => { const Wd = dayWorld(); Wm.spins.push(...Wd.spins); await Sm.daily(); return !Wm.spins.some((x) => x.id === 'verif'); });
+  t('panel: reset-daily avisa cuántos giros se conservaron', /d\.kept \? ' Se conservaron '/.test(read('public/adminprivado2026/admin.js')));
 
   // ================= lectores de Transaction (texto) =================
   const fr = read('src/services/fraudRadar.js'), dia = read('src/services/datosIaService.js');
@@ -311,6 +395,7 @@ process.on('exit', (c) => { if (!finished && c === 0) { console.log('✗ el test
   t('panel: el handler nuevo está en window y nada del usuario va dentro de un onclick', /window\.resetRouletteUser = resetRouletteUser;/.test(adm) && /onclick="resetRouletteUser\(\)"/.test(html));
   t('panel: GUARDAR no manda on / requireApp si la config no se leyó (no apaga la ruleta por un fallo de carga)', /if \(_rouletteGateLoaded && onChk && appChk\) \{/.test(adm) && /_rouletteGateLoaded = true;/.test(adm));
   t('panel: sin funciones duplicadas nuevas', (adm.match(/^async function resetRouletteUser\(/gm) || []).length === 1);
+  t('#235b: _rouletteMarkCredited existe UNA vez y las dos rutas de pago la usan', (srv.match(/^async function _rouletteMarkCredited\(/gm) || []).length === 1 && /_rouletteMarkCredited\(/.test(R_SPIN) && R_RETRY.split('_rouletteMarkCredited(').length === 3 && !/\.catch\(\(\) => \{\}\);\s*\n\s*\/\/ #235: el premio en plata/.test(R_SPIN));
 
   finished = true;
   console.log(bad ? `\n${bad} FALLARON (${ok} OK)` : `RULETA: Transaction del premio + interruptor + reset por usuario (#235) OK · ${ok} verificaciones`);

@@ -408,6 +408,23 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+  // #234b: ¿el link VIVO lo generó alguien que NO es el admin general (depositor / publicista, llave `accessLinkStaff`)?
+  // Describe al token actual: lo escribe la generación (true/false) y lo baja el token de instalación de la PWA.
+  // Con la llave apagada, un link así deja de canjearse.
+  autologinStaffIssued: {
+    type: Boolean,
+    default: false
+  },
+  // #234b: RASTRO de la última generación de un link de acceso desde el panel ("rol:usuario" + cuándo). Lo escribe SOLO
+  // `_issueAutologinLink`; el token de instalación de la PWA (que pisa `autologinCreatedBy`) NO lo toca.
+  accessLinkBy: {
+    type: String,
+    default: null
+  },
+  accessLinkAt: {
+    type: Date,
+    default: null
+  },
 
   // Bono one-time por instalar la app (PWA). Se reclama una sola vez desde la
   // app instalada (standalone). Hasta 2026-07-28 acreditaba $5.000; ahora el

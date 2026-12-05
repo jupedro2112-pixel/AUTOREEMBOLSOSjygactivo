@@ -9555,19 +9555,49 @@ async function _accessLinkStaffOn() { try { return await featureFlags.isOn('acce
 
 // Emite el link sobre un `user` (documento Mongoose) YA validado por la ruta. El token en claro sale SOLO en el valor devuelto
 // (va en la respuesta a quien lo pidió); en la base queda el SHA-256 y en el log nunca se escribe ni el token ni el link.
-async function _issueAutologinLink(req, user, createdBy) {
+// #234b (auditoría) — cuando lo genera alguien que NO es el admin general (`staff` = { id, username, role }):
+//  · queda marcado en el token (`autologinStaffIssued`): con la llave apagada ese link deja de canjearse;
+//  · queda un rastro que nada más pisa (`accessLinkBy` / `accessLinkAt`: el token de instalación de la PWA no los toca),
+//    una nota interna en el chat del cliente (solo la ve el panel) y un `logger.warn`.
+async function _issueAutologinLink(req, user, createdBy, staff) {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + AUTOLOGIN_TTL_HOURS * 60 * 60 * 1000);
   user.autologinTokenHash = _hashAutologinToken(rawToken);
   user.autologinExpiresAt = expiresAt;
   user.autologinUsedAt = null;          // link nuevo ⇒ se re-arma el de un solo uso
   user.autologinCreatedBy = createdBy;
+  user.autologinStaffIssued = !!staff;
+  user.accessLinkBy = staff ? `${staff.role}:${staff.username}` : `admin:${createdBy}`;
+  user.accessLinkAt = new Date();
   // El objetivo del link es que el usuario cree su contraseña: si entra por
   // acá, no tiene una propia (o no la sabe).
   user.mustChangePassword = true;
   await user.save();
+  if (staff) {
+    logger.warn(`[autologin] LINK DE ACCESO generado por ${staff.username} (${staff.role}, NO admin general) para ${user.username} — vence ${expiresAt.toISOString()}`);
+    try { await _emitAdminOnlyChatNote(user.id, user.username, `🔗 Link de acceso generado por ${staff.username} (${staff.role}). Sirve una sola vez, vence en ${AUTOLOGIN_TTL_HOURS} h y entra a la cuenta de este cliente sin contraseña.`); } catch (_) {}
+  }
   return { link: `${_publicBaseUrlFromRequest(req)}/?al=${rawToken}`, expiresAt };
 }
+
+// #234b: tope de generación para quien NO es el admin general: 20 links por hora de reloj POR PERSONA (cuenta cada generación,
+// también las repetidas sobre el mismo cliente). El contador vive en la base (`Config['alrate_<id>']`) ⇒ vale entre instancias.
+// Es por hora de reloj (no ventana móvil): en el cambio de hora pueden entrar hasta 2 tandas seguidas. Sin base ⇒ NO se emite.
+const ACCESS_LINK_STAFF_MAX_PER_HOUR = 20;
+async function _accessLinkRateTake(staffId) {
+  const key = ('alrate_' + String(staffId || '')).toLowerCase();
+  const hour = Math.floor(Date.now() / 3600000);
+  try {
+    const r = await Config.findOneAndUpdate({ key, 'value.hour': hour }, { $inc: { 'value.n': 1 } }, { new: true }).lean();
+    if (r) return Number(r.value && r.value.n) <= ACCESS_LINK_STAFF_MAX_PER_HOUR;
+    await Config.updateOne({ key }, { $set: { value: { hour, n: 1 } } }, { upsert: true });
+    return true;
+  } catch (e) {
+    logger.warn(`[autologin] no se pudo contar el tope de links de ${staffId}: ${e.message}`);
+    return false;
+  }
+}
+const ACCESS_LINK_RATE_MSG = `Llegaste al tope de ${ACCESS_LINK_STAFF_MAX_PER_HOUR} links de acceso por hora. Probá de nuevo más tarde o pedíselo al administrador.`;
 
 app.post('/api/admin/users/:id/autologin-link', authMiddleware, adminMiddleware, async (req, res) => {
   try {
@@ -9601,7 +9631,14 @@ app.post('/api/admin/users/:id/autologin-link', authMiddleware, adminMiddleware,
       return res.status(403).json({ error: 'Solo podés generar links de acceso para clientes' });
     }
 
-    const { link, expiresAt } = await _issueAutologinLink(req, user, req.user.role === 'admin' ? req.user.username : `${req.user.role}:${req.user.username}`);
+    // #234b: tope por persona para quien no es el admin general.
+    if (_alDepositor && !(await _accessLinkRateTake(req.user.userId))) {
+      logger.warn(`[autologin] ${req.user.username} (${req.user.role}) llegó al tope de links de acceso por hora`);
+      return res.status(429).json({ error: ACCESS_LINK_RATE_MSG, code: 'ACCESS_LINK_RATE' });
+    }
+
+    const { link, expiresAt } = await _issueAutologinLink(req, user, req.user.role === 'admin' ? req.user.username : `${req.user.role}:${req.user.username}`,
+      _alDepositor ? { id: req.user.userId, username: req.user.username, role: req.user.role } : null);
 
     logger.info(`[autologin] ${req.user.username} (${req.user.role}) generó link para ${user.username} (vence ${expiresAt.toISOString()})`);
 
@@ -9655,6 +9692,7 @@ app.post('/api/auth/pwa-session-token', authMiddleware, authLimiter, async (req,
     user.autologinExpiresAt = expiresAt;
     user.autologinUsedAt = null;
     user.autologinCreatedBy = `pwa-install:${user.username}`;
+    user.autologinStaffIssued = false; // #234b: token nuevo y propio (el rastro `accessLinkBy` / `accessLinkAt` NO se toca)
     await user.save();
 
     logger.info(`[pwa-session] token de instalación generado para ${user.username}`);
@@ -9712,6 +9750,12 @@ app.post('/api/auth/autologin', authLimiter, async (req, res) => {
     if (isAdminRole(user.role)) {
       // Defensa en profundidad: el generador ya lo impide.
       return res.status(403).json({ error: 'Acceso no permitido' });
+    }
+    // #234b: un link generado por alguien que NO es el admin general vale solo mientras la llave `accessLinkStaff` esté
+    // prendida. Apagarla corta también los links ya emitidos (el token queda quemado: mismo mensaje que "vencido").
+    if (user.autologinStaffIssued === true && !(await _accessLinkStaffOn())) {
+      logger.warn(`[autologin] link de ${user.username} generado por ${user.accessLinkBy || user.autologinCreatedBy || 'n/a'} RECHAZADO: la llave accessLinkStaff está apagada`);
+      return res.status(401).json({ error: 'Este link de acceso ya fue usado o venció. Pedile uno nuevo al soporte.', code: 'AUTOLOGIN_INVALID' });
     }
 
     user.lastLogin = now;
@@ -16624,7 +16668,11 @@ app.post('/api/admin/publisher-admin/users/:userId/autologin-link', authMiddlewa
     if (target.isBlocked === true) return res.status(400).json({ error: 'El usuario está bloqueado. Pedile al administrador que lo desbloquee.' });
     if (target.isActive === false) return res.status(400).json({ error: 'El usuario está desactivado' });
 
-    const { link, expiresAt } = await _issueAutologinLink(req, target, `publisher_admin:${employee.username}`);
+    if (!(await _accessLinkRateTake(employee.id))) { // #234b: tope por persona
+      logger.warn(`[autologin] publisher_admin ${employee.username} llegó al tope de links de acceso por hora`);
+      return res.status(429).json({ error: ACCESS_LINK_RATE_MSG, code: 'ACCESS_LINK_RATE' });
+    }
+    const { link, expiresAt } = await _issueAutologinLink(req, target, `publisher_admin:${employee.username}`, { id: employee.id, username: employee.username, role: 'publisher_admin' });
     logger.info(`[autologin] publisher_admin ${employee.username} generó link para ${target.username} (vence ${expiresAt.toISOString()})`);
     res.json({ success: true, link, username: target.username, expiresAt, expiresInHours: AUTOLOGIN_TTL_HOURS });
   } catch (err) {
@@ -18218,12 +18266,15 @@ app.post('/api/admin/change-password', authMiddleware, adminMiddleware, async (r
     // - Admin general: puede cambiar contraseña de TODOS incluyendo admins
     // - Admin depositor: puede cambiar contraseña de usuarios pero NO de admins
     // - Admin withdrawer: NO puede cambiar contraseñas
-    
-    if (adminRole === 'withdrawer') {
+    // #236: la regla era una lista de PROHIBIDOS (withdrawer / depositor) y el rol `comunidad` (que entra por adminMiddleware)
+    // no estaba: podía cambiarle la contraseña a CUALQUIER cuenta, incluida la del admin general, y entrar con ella.
+    // Ahora es una lista de PERMITIDOS: `comunidad` queda igual que `depositor` ("funciona como un depositor": solo clientes)
+    // y la contraseña de una cuenta que no es `role:'user'` la cambia SOLO el admin general. Un rol nuevo nace sin permiso.
+    if (adminRole !== 'admin' && adminRole !== 'depositor' && adminRole !== 'comunidad') {
       return res.status(403).json({ error: 'No tienes permiso para cambiar contraseñas' });
     }
-    
-    if (adminRole === 'depositor' && user.role !== 'user') {
+
+    if (adminRole !== 'admin' && user.role !== 'user') {
       return res.status(403).json({ error: 'Solo puedes cambiar contraseñas de usuarios, no de administradores' });
     }
     
@@ -22746,7 +22797,33 @@ async function _rouletteRecordPrizeTx(o) {
   }
 }
 // #235: un reintento a la vez por premio (dos clics seguidos en "Reintentar" mandaban dos créditos; la JUGAYGANA vieja no deduplica).
-const ROULETTE_RETRY_LOCK_MS = 2 * 60 * 1000;
+// #235b (auditoría): la reserva dura 30 MINUTOS (como el pago de Sorteos): un crédito a la vieja con la plataforma degradada puede
+// tardar varios minutos (3 intentos × espera + verificación por saldo) y con 2 min otro clic tomaba la reserva y enviaba de nuevo.
+// La reserva se suelta SOLO si es la propia (`{ id, retryLockAt: <mi valor> }`) y SOLO en un fallo limpio; en un resultado ambiguo
+// queda puesta hasta vencer (además del `VERIFICAR`). No acortar.
+const ROULETTE_RETRY_LOCK_MS = 30 * 60 * 1000;
+// #235b: anota `credited` un giro cuyo premio YA entró. Insiste (3 escrituras cortas); si no se puede anotar, el giro NO puede
+// quedar "fallado y reintentable": se deja `VERIFICAR:` (mejor esfuerzo) + `_alertMoneyAmbiguous`. Nunca tira. Devuelve true si anotó.
+// o = { spinId, userId, username, amount, txId, platform, ctx }
+async function _rouletteMarkCredited(o) {
+  let lastErr = null;
+  for (const wait of [0, 300, 900]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const r = await DailyRouletteSpin.updateOne({ id: o.spinId }, { $set: { status: 'credited', creditTxId: o.txId || null, creditedAt: new Date(), creditError: null, retryLockAt: null }, $inc: { creditAttempts: 1 } });
+      if (r && r.matchedCount === 0) { lastErr = new Error('el giro ya no existe (¿se reinició la ruleta?)'); break; }
+      return true;
+    } catch (e) { lastErr = e; }
+  }
+  const why = `el premio SE ACREDITÓ${o.txId ? ' (operación ' + o.txId + ')' : ''} pero no se pudo anotar en el giro (${String((lastErr && lastErr.message) || lastErr).slice(0, 120)}). NO volver a pagarlo.`;
+  logger.error(`[ROULETTE] giro ${o.spinId} (${o.username} $${o.amount}): ${why}`);
+  for (const wait of [0, 600]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try { await DailyRouletteSpin.updateOne({ id: o.spinId, status: { $ne: 'credited' } }, { $set: { status: 'credit_failed', creditError: ('VERIFICAR: ' + why).slice(0, 290) } }); break; } catch (_) {}
+  }
+  try { await _alertMoneyAmbiguous((o.ctx || 'Premio ruleta diaria') + ' — ACREDITADO pero sin anotar (no repetir)', o.userId, o.username, o.amount, why, o.platform); } catch (_) {}
+  return false;
+}
 
 // GET /api/roulette/status — estado del giro de HOY del user actual.
 app.get('/api/roulette/status', authMiddleware, async (req, res) => {
@@ -22897,12 +22974,18 @@ app.put('/api/admin/roulette/prizes', authMiddleware, adminMiddleware, async (re
 // todos los que ya giraron puedan volver a girar. Lo usa el owner cuando
 // quiere reabrir la ruleta en el día. Los premios ya acreditados quedan
 // (la plata ya está en JUGAYGANA); solo se borran los registros de hoy.
+// #235b (auditoría): NO se borran los giros con plata EN TRÁNSITO — en curso (`won`), para VERIFICAR o con un reintento
+// reservado — porque borrarlos pierde el rastro de un premio que pudo haber entrado. Los giros YA PAGADOS sí se borran, como
+// siempre (es el sentido del botón: todos vuelven a girar), y lo sigue pudiendo usar cualquier rol del panel: restringirlo al
+// admin general o conservar los pagados cambia una herramienta del owner ⇒ decisión suya (WORKLOG #235b).
 app.post('/api/admin/roulette/reset-daily', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const dateKey = _rouletteDateKeyART();
-    const r = await DailyRouletteSpin.deleteMany({ dateKey });
+    const r = await DailyRouletteSpin.deleteMany({ dateKey, status: { $ne: 'won' },
+      $nor: [{ creditError: { $regex: '^VERIFICAR' } }, { retryLockAt: { $gte: new Date(Date.now() - ROULETTE_RETRY_LOCK_MS) } }] });
     const deleted = (r && r.deletedCount) || 0;
-    logger.warn(`[roulette] RESET diario por ${(req.user && req.user.username) || '?'} — dateKey=${dateKey} giros borrados=${deleted}`);
+    const kept = await DailyRouletteSpin.countDocuments({ dateKey }).catch(() => null);
+    logger.warn(`[roulette] RESET diario por ${(req.user && req.user.username) || '?'} — dateKey=${dateKey} giros borrados=${deleted} · conservados (en curso / verificar)=${kept}`);
 
     // Aviso opcional por push a todos: "ruleta actualizada, volvé a girar".
     let notified = null;
@@ -22922,7 +23005,7 @@ app.post('/api/admin/roulette/reset-daily', authMiddleware, adminMiddleware, asy
       }
     }
 
-    res.json({ success: true, deleted, dateKey, notified });
+    res.json({ success: true, deleted, kept, dateKey, notified });
   } catch (err) {
     logger.error(`POST /api/admin/roulette/reset-daily: ${err.message}`);
     res.status(500).json({ error: 'Error del servidor' });
@@ -23332,7 +23415,7 @@ app.post('/api/roulette/spin', authMiddleware, async (req, res) => {
     if (credit && credit.ambiguous) {
       // #151: el premio puede haber entrado. creditError con prefijo VERIFICAR: el
       // retry del panel lo bloquea salvo force.
-      await _alertMoneyAmbiguous('Premio ruleta diaria', spinDoc.userId, username, prizeARS, credit.error);
+      await _alertMoneyAmbiguous('Premio ruleta diaria', spinDoc.userId, username, prizeARS, credit.error, credit.platform); // #235b: 6º parámetro = plataforma (si la fachada la informó)
     }
     if (!credit || !credit.success) {
       // Marcamos credit_failed para retry manual desde panel admin.
@@ -23355,13 +23438,9 @@ app.post('/api/roulette/spin', authMiddleware, async (req, res) => {
     }
 
     const txId = credit.transactionId || credit.transferId || null;
-    await DailyRouletteSpin.updateOne(
-      { id: spinDoc.id },
-      {
-        $set: { status: 'credited', creditTxId: txId, creditedAt: new Date() },
-        $inc: { creditAttempts: 1 }
-      }
-    ).catch(() => {});
+    // #235b: si el giro no se puede anotar `credited`, queda `VERIFICAR` + alerta (antes un `.catch(() => {})` lo dejaba en `won`
+    // sin avisar). La Transaction se intenta IGUAL: es la marca que frena un reintento posterior (ver retry-credit).
+    await _rouletteMarkCredited({ spinId: spinDoc.id, userId, username, amount: prizeARS, txId, platform: credit.platform, ctx: 'Premio ruleta diaria' });
     // #235: el premio en plata deja su renglón en Transacciones (solo registro; un giro = una Transaction).
     await _rouletteRecordPrizeTx({ spinId: spinDoc.id, userId, username, amount: prizeARS, label: pick.label, credit, txId });
     logger.info(`[ROULETTE] ${username} → $${prizeARS} acreditado tx=${txId}`);
@@ -23517,6 +23596,7 @@ app.get('/api/admin/roulette/history', authMiddleware, adminMiddleware, async (r
 // POST /api/admin/roulette/:id/retry-credit — reintentar acreditar un
 // spin que quedó en credit_failed.
 app.post('/api/admin/roulette/:id/retry-credit', authMiddleware, adminMiddleware, async (req, res) => {
+  let _rHeld = null, _rSent = false; // #235b: mi reserva (para soltarla solo si es mía) · ¿ya salió el envío?
   try {
     const spin = await DailyRouletteSpin.findOne({ id: req.params.id });
     if (!spin) return res.status(404).json({ error: 'Spin no encontrado' });
@@ -23540,19 +23620,37 @@ app.post('/api/admin/roulette/:id/retry-credit', authMiddleware, adminMiddleware
     if (spin.status === 'won' && !_rForce) {
       return res.status(409).json({ error: 'Ese giro quedó SIN resultado anotado: el pago original puede estar en curso o haber entrado. Verificá en el historial del usuario si el premio YA entró; si NO entró, reintentá con force.', needsForce: true });
     }
+    // #235b: ¿el premio YA entró y solo faltó anotarlo? La Transaction `rlt-<giro>` se crea únicamente después de un crédito
+    // exitoso ⇒ si existe, se anota `credited` y NO se paga de nuevo (ni siquiera con force). Se mira ANTES de la reserva (anotar
+    // algo que ya entró no necesita esperar los 30 min) y otra vez con la reserva tomada.
+    const _rAlreadyPaid = async () => {
+      const _rTx = await Transaction.findOne({ id: 'rlt-' + spin.id }).select('id transactionId').lean();
+      if (!_rTx) return false;
+      const okMark = await _rouletteMarkCredited({ spinId: spin.id, userId: spin.userId, username: spin.username, amount: spin.prizeARS, txId: _rTx.transactionId || spin.creditTxId || null, ctx: 'Premio ruleta diaria (reintento)' });
+      logger.warn(`[ROULETTE] reintento del giro ${spin.id} (${spin.username} $${spin.prizeARS}) por ${req.user.username}: el premio YA estaba acreditado (Transaction ${_rTx.id}) — no se pagó de nuevo${okMark ? '' : ' (y no se pudo anotar)'}`);
+      res.json({ success: true, alreadyCredited: true, recovered: true, transactionId: _rTx.transactionId || null });
+      return true;
+    };
+    if (await _rAlreadyPaid()) return;
     // #235: un reintento a la vez (reserva condicional). Dos clics seguidos ya no mandan dos créditos.
-    const _rNow = new Date();
+    // #235b: la reserva dura 30 min y `_rMine` es MI valor: solo se suelta con `{ id, retryLockAt: _rMine }`.
+    const _rMine = new Date();
     const _rLock = await DailyRouletteSpin.findOneAndUpdate(
-      { id: spin.id, status: { $ne: 'credited' }, $or: [{ retryLockAt: null }, { retryLockAt: { $lt: new Date(_rNow.getTime() - ROULETTE_RETRY_LOCK_MS) } }] },
-      { $set: { retryLockAt: _rNow } }, { new: true }
+      { id: spin.id, status: { $ne: 'credited' }, $or: [{ retryLockAt: null }, { retryLockAt: { $lt: new Date(_rMine.getTime() - ROULETTE_RETRY_LOCK_MS) } }] },
+      { $set: { retryLockAt: _rMine } }, { new: true }
     ).lean();
     if (!_rLock) {
       const again = await DailyRouletteSpin.findOne({ id: spin.id }).select('status').lean();
       if (again && again.status === 'credited') return res.json({ success: true, alreadyCredited: true });
-      return res.status(409).json({ error: 'Ya hay un reintento en curso para este premio. Esperá 2 minutos y recargá antes de volver a intentar.', retryInProgress: true });
+      return res.status(409).json({ error: 'Ese premio tiene un intento de pago en curso o reciente (menos de 30 minutos). Esperá, recargá y verificá en el historial del usuario antes de volver a intentar.', retryInProgress: true });
     }
+    _rHeld = _rMine;
+
+    // Segunda mirada, ya con la reserva tomada (otro pedido pudo terminar de pagar entre la primera mirada y la reserva).
+    if (await _rAlreadyPaid()) return;
 
     let credit;
+    _rSent = true; // desde acá, una excepción ya no permite soltar la reserva
     try {
       credit = await plat.creditUserBalance(spin.username, spin.prizeARS, null, { reference: `vip-roulette-${spin.id}`, description: `REGALO — Premio de la ruleta diaria: ${spin.prizeLabel || ''}`, rolloverFlow: 'roulette' }); // #197: misma reference que el giro original → el reintento no duplica
     } catch (e) {
@@ -23561,21 +23659,23 @@ app.post('/api/admin/roulette/:id/retry-credit', authMiddleware, adminMiddleware
         ? { success: false, error: e.message }
         : { success: false, ambiguous: true, thrown: true, error: `excepción durante la acreditación (${String((e && e.message) || e).slice(0, 200)}). Puede haber entrado o no: verificar antes de repetir.` };
     }
-    if (credit && credit.ambiguous) await _alertMoneyAmbiguous('Premio ruleta diaria (reintento)', spin.userId, spin.username, spin.prizeARS, credit.error);
+    if (credit && credit.ambiguous) await _alertMoneyAmbiguous('Premio ruleta diaria (reintento)', spin.userId, spin.username, spin.prizeARS, credit.error, credit.platform);
     if (!credit || !credit.success) {
       const _amb = !!(credit && credit.ambiguous);
-      await DailyRouletteSpin.updateOne(
-        { id: spin.id },
-        // Fallo limpio ⇒ se suelta la reserva (se puede reintentar ya). Ambiguo ⇒ queda VERIFICAR (el próximo exige force).
-        { $set: Object.assign({ creditError: (_amb ? 'VERIFICAR: ' : '') + jugaygana.errToString((credit && credit.error) || 'unknown').slice(0, 280) }, _amb ? {} : { retryLockAt: null }), $inc: { creditAttempts: 1 } }
-      );
+      const _errTxt = jugaygana.errToString((credit && credit.error) || 'unknown').slice(0, 280);
+      if (_amb) {
+        // AMBIGUO ⇒ `VERIFICAR` (se escribe SIEMPRE: es información de seguridad) y la reserva NO se suelta: vence sola a los 30 min.
+        await DailyRouletteSpin.updateOne({ id: spin.id, status: { $ne: 'credited' } }, { $set: { creditError: 'VERIFICAR: ' + _errTxt }, $inc: { creditAttempts: 1 } });
+      } else {
+        // Fallo LIMPIO (rechazo explícito / no se envió) ⇒ se anota y se suelta la reserva SOLO si sigue siendo la mía.
+        const rr = await DailyRouletteSpin.updateOne({ id: spin.id, retryLockAt: _rMine }, { $set: { creditError: _errTxt, retryLockAt: null }, $inc: { creditAttempts: 1 } });
+        if (!rr || !rr.matchedCount) logger.warn(`[ROULETTE] reintento del giro ${spin.id}: fallo limpio pero la reserva ya no era de este pedido — no se toca`);
+      }
       return res.status(503).json({ error: jugaygana.errToString((credit && credit.error) || 'Error acreditando'), ambiguous: _amb });
     }
     const txId = credit.transactionId || credit.transferId || null;
-    await DailyRouletteSpin.updateOne(
-      { id: spin.id },
-      { $set: { status: 'credited', creditTxId: txId, creditedAt: new Date(), retryLockAt: null }, $inc: { creditAttempts: 1 } }
-    );
+    // #235b: si no se puede anotar ⇒ `VERIFICAR` + alerta (nunca `credit_failed` reintentable). La Transaction se intenta igual.
+    await _rouletteMarkCredited({ spinId: spin.id, userId: spin.userId, username: spin.username, amount: spin.prizeARS, txId, platform: credit.platform, ctx: 'Premio ruleta diaria (reintento)' });
     // #235: la Transaction del premio (si el giro original no la dejó). Con el nombre real del usuario (el giro lo guarda en minúsculas).
     let _rName = spin.username;
     try { const _ru = await User.findOne({ id: spin.userId }).select('username').lean(); if (_ru && _ru.username) _rName = _ru.username; } catch (_) {}
@@ -23583,6 +23683,8 @@ app.post('/api/admin/roulette/:id/retry-credit', authMiddleware, adminMiddleware
     res.json({ success: true, transactionId: txId });
   } catch (err) {
     logger.error(`/api/admin/roulette/:id/retry-credit: ${err.message}`);
+    // #235b: una excepción ANTES de enviar (base caída al mirar la Transaction, etc.) suelta la reserva propia; después de enviar, no.
+    if (_rHeld && !_rSent) { try { await DailyRouletteSpin.updateOne({ id: req.params.id, retryLockAt: _rHeld }, { $set: { retryLockAt: null } }); } catch (_) {} }
     res.status(500).json({ error: 'Error del servidor' });
   }
 });

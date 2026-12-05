@@ -8,6 +8,28 @@
 
 ## Sesión 2026-12-05
 
+### 236. 🔐 Seguridad: el rol `comunidad` podía cambiarle la contraseña a CUALQUIER cuenta (incluido el admin general) — cerrado
+- **Qué pasaba (comprobado ejecutando la ruta real, en frío y en e2e; igual en `main`):** `POST /api/admin/change-password` decidía
+  con una lista de PROHIBIDOS (`withdrawer` no puede; `depositor` solo clientes). El rol `comunidad` entra por `adminMiddleware`
+  y no estaba en la lista ⇒ podía poner la contraseña que quisiera en cualquier cuenta — otra del panel o el admin general — y
+  entrar con ella. En e2e sobre `main`: `comunidad` → cuenta `withdrawer` = 200 y la clave cambió.
+- **Arreglo (mínimo):** la regla pasa a lista de PERMITIDOS. Solo `admin`, `depositor` y `comunidad` llegan; y la contraseña de una
+  cuenta que NO es `role:'user'` la cambia SOLO el admin general. `comunidad` queda igual que `depositor` (solo clientes): el código
+  dice que "funciona como un depositor" (`depositorMiddleware`), y sacarle del todo el cambio de clave de clientes sería un cambio
+  visible que nadie pidió. Un rol nuevo nace sin permiso. Para el admin general, el depositor y el withdrawer no cambia nada.
+- **Lo que NO se tocó (queda listado para decidir):** no hay otra ruta con el mismo patrón (lista de prohibidos que se olvida de
+  `comunidad`). Sí hay rutas del panel SIN chequeo de rol (cualquier rol del panel, también `depositor` / `withdrawer` /
+  `comunidad`): `POST /api/admin/cbu` (el CBU que ve el cliente), `…/users/:id/login-without-password`, `…/users/:id/verify-phone`,
+  `PUT /api/admin/roulette/budget`, `POST /api/admin/roulette/test-spin`, `…/roulette/:id/retry-credit`, campañas de publicistas
+  (`POST/PUT/DELETE /api/admin/campaigns…`), `…/bonus-strategy` (+ `/activate`), `PATCH …/notification-rules/:id`,
+  `PUT …/encuesta/config`, `PUT …/inactividad/config`, `POST …/notif-batches`, `…/send-notification`, `…/promo-bonus/:id/use`,
+  `DELETE …/commands/:name`, `…/canal-url`, `…/community`, `…/soporte-vip`, reseñas. Es deuda anterior, no de esta tanda.
+- **VIPCARGASANTINOagostonuevo tiene el MISMO agujero** (misma ruta, misma lista de prohibidos; comprobado corriendo el test
+  contra su `server.js`). No se tocó: hay que replicar este arreglo allá.
+- **Test:** `node scripts/test-admin-change-password.js` (28 verificaciones: la matriz completa quién → a quién con el
+  `adminMiddleware` REAL, + 2 mutaciones: con la regla vieja el agujero vuelve). Pasándole otro `server.js` muestra su matriz.
+- **Despliegue:** no cambia nada visible salvo para una cuenta `comunidad` que intentara cambiar la clave de una cuenta del panel.
+
 ### 235. 🎰 Ruleta diaria: el premio en PLATA ahora queda en Transacciones + interruptor "Ruleta ACTIVADA" + "Exigir la app" + reiniciar la ruleta de UN usuario — lo que faltaba del #113 de VIPCARGASANTINOagostonuevo, adaptado — admin-sw v101
 - **Qué pidió el inventario (FASE 2, tanda 4):** del #113 de VIPCARGAS acá faltaba (1) la Transaction del premio en saldo, (2) el
   interruptor de la ruleta y el "exigir app", (3) reiniciar la ruleta para un usuario. Lo demás del #113 (premios configurables
@@ -35,7 +57,7 @@
   - Excepción al acreditar (regla #226): antes CUALQUIER excepción quedaba como fallo limpio (reintentable sin preguntar). Ahora
     solo `platformNotSent`; cualquier otra queda `VERIFICAR:` + `_alertMoneyAmbiguous` (giro y reintento).
   - **Doble clic en "🔁 Reintentar" pagaba dos veces en la JUGAYGANA vieja** (medido en la prueba local sobre `main`: saldo
-    1000 → 2000 con un premio de $500). Ahora hay una reserva condicional por giro (`retryLockAt`, 2 min; se suelta sola en
+    1000 → 2000 con un premio de $500). Ahora hay una reserva condicional por giro (`retryLockAt`, 2 min — desde el #235b son 30 min, ver abajo; se suelta sola en
     un fallo limpio): el segundo pedido contesta 409 "ya hay un reintento en curso".
   - Un giro en `won` (sin resultado anotado: el pago original puede estar en curso) se reenviaba sin preguntar; ahora exige
     `force:true`, igual que un `VERIFICAR`.
@@ -71,6 +93,24 @@
   comparación contra `main` con los mismos pasos: Sorteos, Datos IA y Alertas dan EXACTAMENTE lo mismo.
 - **Desplegar:** no toca `platform.js` ni el motor de mudanza. Back + panel (admin-sw v101). La PWA no cambió (sigue en v84).
   El campo nuevo `retryLockAt` no necesita migración.
+- **#235b — correcciones de la auditoría (misma tanda, antes de ir a main):**
+  · **Reserva del reintento: 30 minutos y solo se suelta la propia.** Con 2 min, un crédito lento a la JUGAYGANA vieja (3 intentos +
+    verificación por saldo) seguía en curso cuando otro clic tomaba la reserva y enviaba de nuevo; y el fallo limpio soltaba la
+    reserva sin condición (podía soltar la de otro pedido). Ahora `ROULETTE_RETRY_LOCK_MS` = 30 min (fijo, sin latido: el pedido
+    HTTP no vive tanto), el fallo limpio suelta con `{ id, retryLockAt: <mi valor> }`, y un resultado AMBIGUO no la suelta
+    (queda `VERIFICAR` + la reserva hasta vencer: ni con `force` se reenvía antes de 30 min). Una excepción antes de enviar la suelta.
+  · **Premio acreditado que no se pudo anotar.** (a) `retry-credit` mira la Transaction `rlt-<giro>` ANTES de pagar (antes y
+    después de reservar): si existe, anota `credited` y NO paga, ni con `force`. (b) `_rouletteMarkCredited`: si después de un
+    crédito exitoso el giro no se puede anotar (3 escrituras), queda `VERIFICAR: el premio SE ACREDITÓ…` + `_alertMoneyAmbiguous`
+    — antes el giro original tenía un `.catch(() => {})` (quedaba `won` sin aviso) y el reintento respondía 500 dejando el giro
+    `credit_failed` reintentable. La Transaction se intenta igual: es la marca que frena el reintento siguiente.
+    `_alertMoneyAmbiguous` de la ruleta ahora recibe la plataforma (6º parámetro).
+  · **"Reiniciar ruleta" (reset-daily):** sigue igual que siempre (cualquier rol del panel; todos vuelven a girar, también
+    los que ya cobraron) con UNA protección nueva: no borra los giros con plata en tránsito — en curso (`won`), para VERIFICAR o
+    con un reintento reservado — para no perder el rastro de un premio que pudo haber entrado. **Decisión del owner, pendiente:**
+    si quiere que el botón sea solo del admin general y/o que quien ya cobró plata hoy NO vuelva a girar (hoy sus giros borrados
+    dejan de contar en el tope del día y en Sorteos / Datos IA / Alertas).
+  · Test `test-roulette-prize-tx.js`: 132 verificaciones (+ mutaciones G–L). admin-sw v102.
 
 ### 234. 🔗 Link de acceso también para CARGAS (depositor) y PUBLICISTAS — lo que faltaba del #112 de VIPCARGASANTINOagostonuevo, sobre el link que esta app ya tenía — APAGADO de fábrica — admin-sw v101
 - **Qué faltaba:** esta app ya tenía su link de acceso (`autologin*`, `?al=`, "alta por agente", ver #107): un solo uso, 72 h, token de
@@ -98,6 +138,23 @@
 - **Tests:** `node scripts/test-access-link-staff.js` (60 verificaciones; 6 controles de mutación). E2E local: un uso, dos
   aperturas a la vez (entra una), reutilizado, vencido, regenerado, cuenta bloqueada, de otro publicista, lockdown, log sin tokens.
 - **Desplegar:** back + panel (admin-sw v101). Nada cambia hasta prender la llave.
+- **#234b — correcciones de la auditoría (misma tanda, antes de ir a main).** Con la llave prendida, un depositor o un publicista
+  puede ENTRAR a la cuenta de un cliente (el link obliga a cambiar la contraseña, y sin SMS si el cliente ya tiene celular
+  verificado). Por eso:
+  · **Rastro que no se pisa:** cada link generado por alguien que no es el admin general deja una nota interna en el chat del
+    cliente ("🔗 Link de acceso generado por <usuario> (<rol>)…", solo la ve el panel), un `logger.warn` y dos campos nuevos en la
+    cuenta (`accessLinkBy` / `accessLinkAt`) que SOLO escribe la generación. Antes el único rastro era `autologinCreatedBy`, y el
+    token de instalación de la PWA (`/api/auth/pwa-session-token`) lo pisaba con `pwa-install:<usuario>`.
+  · **Tope:** 20 links por hora de reloj POR PERSONA para depositor / publicista (cuenta cada generación; contador en la base,
+    `Config['alrate_<id>']`, vale entre instancias; sin base no se emite). El 21° da 429 `ACCESS_LINK_RATE`. El admin general no
+    tiene tope. Es hora de reloj, no ventana móvil: en el cambio de hora pueden entrar dos tandas seguidas.
+  · **Apagar la llave corta los links ya emitidos por el equipo:** el token lleva `autologinStaffIssued`; el canje lo rechaza
+    (mismo 401 genérico, el token queda quemado) si la llave está apagada. Los links del admin general y el token de instalación de
+    la PWA no dependen de la llave.
+  · **Texto de la llave** (🧩 Funciones nuevas): ahora dice en claro "con esta llave, un depositor o publicista puede entrar a la
+    cuenta de un cliente (cambio de clave obligatorio, sin SMS si ya tiene celular verificado) — prendela solo si confiás en ese equipo".
+  · Dato medido en e2e: la sesión que da el link no puede hacer NADA (403 `MUST_CHANGE_PASSWORD`) hasta poner una contraseña nueva.
+  · Test `test-access-link-staff.js`: 90 verificaciones (+ mutaciones 6–9).
 
 ### 233. 🧠 Datos IA + medidor de uso de la app — réplica del #116b de VIPCARGASANTINOagostonuevo, adaptada — APAGADO de fábrica — PWA v84 · admin-sw v99 (v98 antes de las correcciones de la auditoría)
 - **2ª pasada del auditor (visto bueno para `main`), admin-sw v100:** re-marcar "legítimo" desde el filtro "Marcados legítimos"

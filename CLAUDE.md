@@ -180,11 +180,19 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - **Premio de ruleta en plata = giro + Transaction (#235):** el premio se sigue contando desde `DailyRouletteSpin` (`credited`) y además
   deja una Transaction `type:'bonus'`, `metadata.source:'daily_roulette'`, id `rlt-<giro>`. Todo lector NUEVO que sume regalos
   (`type:'bonus'`) y también lea los giros tiene que excluir esa source (como `_sorteoLocalGifts`, Datos IA y Alertas), o cuenta
-  doble; y no sacar las exclusiones que ya están. `reset-user` no borra un giro que ya pagó (cuenta en el tope del día); el
-  reintento de un premio es uno a la vez y `won` / `VERIFICAR` exigen `force`. Test: `node scripts/test-roulette-prize-tx.js`.
+  doble; y no sacar las exclusiones que ya están. `reset-user` y `reset-daily` no borran un giro que ya pagó (cuenta en el tope del
+  día); el reintento de un premio es uno a la vez (reserva de 30 min, `ROULETTE_RETRY_LOCK_MS`: **no acortar**; se suelta solo la
+  propia y solo en un fallo limpio) y `won` / `VERIFICAR` exigen `force`. Todo camino que pague un premio de ruleta mira antes la
+  Transaction `rlt-<giro>` (si existe, ya entró: no pagar) y anota con `_rouletteMarkCredited` (#235b), nunca con un
+  `updateOne(...).catch(() => {})`. Test: `node scripts/test-roulette-prize-tx.js`.
 - **Link de acceso (`autologin*`, `?al=`) — un solo sistema (#234):** el admin general siempre; `depositor` y publicistas solo con la
   llave `accessLinkStaff` (apagada de fábrica), el publicista SOLO sobre usuarios con `createdByEmployeeId` = él. Todo emisor nuevo
-  usa `_issueAutologinLink`; el token nunca va al log ni a la base en claro. Test: `node scripts/test-access-link-staff.js`.
+  usa `_issueAutologinLink` (pasándole `staff` si no es el admin general: marca el token, deja nota en el chat y el rastro
+  `accessLinkBy`, #234b) y antes `_accessLinkRateTake` (20/hora por persona); el token nunca va al log ni a la base en claro. Nada
+  que no sea la generación escribe `accessLinkBy` / `accessLinkAt`. Test: `node scripts/test-access-link-staff.js`.
+- **Chequeos de rol = lista de PERMITIDOS (#236):** `adminMiddleware` deja pasar a `comunidad`; una ruta que decide "quién no puede"
+  se olvida del rol siguiente (así `comunidad` podía cambiarle la contraseña al admin general). En una ruta nueva o tocada:
+  `if (rol no está en la lista) → 403`. Test: `node scripts/test-admin-change-password.js`.
 - **Corte fijo 1-ene-2027 (#204):** desde esa fecha un usuario mudado NO suma lo jugado en la JUGAYGANA vieja (reembolsos / referidos):
   `OLD_NETWIN_CUTOFF_MS` en `platform.js`, hardcodeado a pedido del owner ("irremovible"). No convertirlo en config ni moverlo sin que lo pida.
 - **JWT_SECRET y otros secrets** se cargan desde AWS SSM en el bootstrap async, NO al

@@ -163,7 +163,7 @@ modelos); sus migraciones corren únicamente si algo llamara a ese connectDB.
   las tandas se resuelve una vez y se reparte sin repetir. Rutas `/api/admin/cronograma*`.
 - **DailyRouletteSpin** — 1 giro/día (índices únicos userId+dateKey y
   username+dateKey). Auto-crédito por `plat.creditUserBalance`; `credit_failed` → retry desde panel (uno a la vez:
-  `retryLockAt`, #235). Desde el #235 el premio EN PLATA deja además una Transaction `bonus` `daily_roulette` (id `rlt-<giro>`).
+  `retryLockAt`, reserva de 30 min, #235 / #235b). Desde el #235 el premio EN PLATA deja además una Transaction `bonus` `daily_roulette` (id `rlt-<giro>`).
 - **Review** (1 por user, moderada), **OtpCode** (TTL 5 min, hash bcrypt, 3 intentos),
   **FbAdsWebhookQueue** (cola de reintentos al sistema externo fb-ads),
   **RefundClaim** (índice único userId+type+periodKey contra doble cobro),
@@ -196,6 +196,12 @@ modelos); sus migraciones corren únicamente si algo llamara a ese connectDB.
   `depositorMiddleware` (admin/depositor/comunidad), `withdrawerMiddleware`
   (admin/withdrawer), `publisherAdminMiddleware`. Acciones sensibles re-chequean
   `req.user.role === 'admin'` explícito (patrón obligatorio — ver #80).
+  ⚠️ **Trampa (#236):** un chequeo de rol dentro de una ruta se escribe como lista de PERMITIDOS, nunca de prohibidos:
+  `POST /api/admin/change-password` prohibía `withdrawer` y limitaba `depositor`, y el rol `comunidad` (agregado después) quedó
+  pudiendo cambiar la contraseña de cualquier cuenta, admin general incluido. Hoy: solo admin / depositor / comunidad, y una
+  cuenta que no es `role:'user'` solo la cambia el admin general. Test: `node scripts/test-admin-change-password.js`. Rutas del
+  panel que hoy NO tienen chequeo de rol (deuda, listadas en WORKLOG #236): `/api/admin/cbu`, `login-without-password`,
+  `verify-phone`, presupuesto / test-spin / retry-credit de la ruleta, campañas, bonus-strategy, reglas de notificación, etc.
 - **`src/middlewares/auth.js` es OTRO sistema de auth** (access 15m + refresh 7d,
   blacklist EN MEMORIA no compartida entre instancias) usado SOLO por las rutas de
   referidos. Lazy getters de JWT_SECRET (SSM carga después del require).
@@ -290,6 +296,14 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   publicista se entera por `accessLinkEnabled` (lista `…/publisher-admin/users` y respuesta de `create-user`), porque su lockdown no
   lo deja leer `/api/admin/features`; el del depositor, por `_featuresCache.accessLinkStaff`. No hay segundo sistema de links
   (no existe `accessLinkHash` ni `?acceso=`). Test: `node scripts/test-access-link-staff.js`.
+  **#234b (auditoría):** `_issueAutologinLink(req, user, createdBy, staff)` — con `staff` (quien no es el admin general) marca el
+  token (`User.autologinStaffIssued`), deja el rastro `User.accessLinkBy` / `accessLinkAt` (solo lo escribe la generación; el
+  token de instalación de la PWA pisa `autologinCreatedBy` pero NO esos dos), una nota interna en el chat del cliente
+  (`_emitAdminOnlyChatNote`) y un `logger.warn`. Antes de emitir, `_accessLinkRateTake(id)`: 20 por hora de reloj por persona
+  (`Config['alrate_<id>']` = `{ hour, n }`, vale entre instancias; sin base ⇒ no se emite; 429 `ACCESS_LINK_RATE`). El canje
+  (`/api/auth/autologin`) rechaza un token con `autologinStaffIssued` si la llave está apagada (401 genérico, token quemado):
+  apagar la llave corta los links ya emitidos por el equipo. La sesión del link no puede hacer nada hasta cambiar la contraseña
+  (`MUST_CHANGE_PASSWORD`).
 - **Traspaso de sesión a la PWA instalada (solo iOS)**: en iOS la web app de la pantalla de
   inicio tiene su PROPIO storage, separado de Safari → no hereda `userToken` y abre pidiendo
   login (en Android/escritorio sí lo hereda: mismo origen). Fix: `POST /api/auth/pwa-session-token`
@@ -542,8 +556,20 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
     Sí la ven: el listado y el total "bonos" de Transacciones, las tarjetas del #222 (regalos anotados como Carga / bonos
     unificados) y `summary.transacciones.bonus` del cierre diario (informativo, nadie lo cruza).
   · **Pago:** una excepción de `plat.creditUserBalance` solo es fallo limpio si trae `platformNotSent`; cualquier otra queda
-    `VERIFICAR:` + `_alertMoneyAmbiguous`. `retry-credit`: un reintento a la vez (`retryLockAt`, 2 min; se suelta en un fallo
-    limpio), y un giro `won` (sin resultado anotado) o `VERIFICAR` exige `force:true`.
+    `VERIFICAR:` + `_alertMoneyAmbiguous` (con la plataforma como 6º parámetro). `retry-credit`: un reintento a la vez
+    (`retryLockAt`, **30 min** — `ROULETTE_RETRY_LOCK_MS`, no acortar: un crédito a la vieja puede tardar minutos), y un giro `won`
+    (sin resultado anotado) o `VERIFICAR` exige `force:true`.
+  · **#235b — quién suelta la reserva y qué pasa si el premio entró y no se anotó:** la reserva se suelta SOLO con
+    `{ id, retryLockAt: <mi valor> }` y SOLO en un fallo limpio (rechazo explícito / `platformNotSent`) o en una excepción anterior
+    al envío; un resultado ambiguo la deja puesta hasta vencer. Antes de pagar, `retry-credit` busca la Transaction `rlt-<giro>`
+    (antes y después de reservar): si existe, el premio YA entró ⇒ anota `credited` y no paga, ni con `force`. Después de un crédito
+    exitoso, el giro se anota con `_rouletteMarkCredited` (3 escrituras); si no se puede, queda `credit_failed` +
+    `VERIFICAR: el premio SE ACREDITÓ…` + `_alertMoneyAmbiguous` — **nunca** un `credit_failed` reintentable ni un `.catch` mudo.
+    La Transaction se intenta igual (es la marca que frena el reintento siguiente). ⚠️ Todo camino nuevo que pague un premio de
+    ruleta anota con `_rouletteMarkCredited` y deja la Transaction con `_rouletteRecordPrizeTx`.
+  · **`reset-daily` (#235b):** cualquier rol del panel, como siempre; borra los giros de hoy (también los ya pagados: todos
+    vuelven a girar) SALVO los que tienen plata en tránsito — en curso (`won`), para `VERIFICAR` o con un reintento reservado
+    (responde `deleted` y `kept`).
   · **Interruptor y "exigir app":** dos campos más en `Config['rouletteGate']` — `on` y `requireApp`, los dos nacen `true` (un
     valor que falta = `true`). `on:false` ⇒ status `eligible:false` sin `needsAppNotifs` / `needsActive` (la PWA esconde la tarjeta
     sin cambios de front) y el giro contesta 403 `rouletteOff` antes de escribir nada. El PUT solo los cambia si vienen como

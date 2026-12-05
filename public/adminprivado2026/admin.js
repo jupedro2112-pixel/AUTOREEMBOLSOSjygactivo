@@ -11146,7 +11146,7 @@ window.loadRouletteGate = loadRouletteGate; window.saveRouletteGate = saveRoulet
 // Reinicia la ruleta del día: borra los giros de HOY para que todos puedan
 // volver a girar. Confirmación obligatoria — es una acción destructiva.
 async function resetRouletteDaily() {
-    if (!confirm('¿Reiniciar la ruleta de HOY?\n\nTodos los que ya giraron hoy van a poder girar de nuevo. Los premios ya acreditados NO se tocan.')) return;
+    if (!confirm('¿Reiniciar la ruleta de HOY?\n\nLos que ya giraron hoy van a poder girar de nuevo, SALVO los que tienen un premio en curso o para verificar (esos giros se conservan hasta resolverlos). Los premios ya acreditados NO se tocan.')) return;
     const notify = !!(document.getElementById('rouletteResetNotify') || {}).checked;
     const box = document.getElementById('rouletteResetStatus');
     if (box) { box.style.color = '#aaa'; box.textContent = '⏳ Reiniciando…'; }
@@ -11158,7 +11158,7 @@ async function resetRouletteDaily() {
         });
         const d = await r.json();
         if (!r.ok || !d.success) throw new Error(d.error || 'No se pudo reiniciar');
-        let msg = '✅ Ruleta reiniciada — ' + (d.deleted || 0) + ' giro(s) borrado(s). Todos pueden girar de nuevo.';
+        let msg = '✅ Ruleta reiniciada — ' + (d.deleted || 0) + ' giro(s) borrado(s).' + (d.kept ? ' Se conservaron ' + Number(d.kept) + ' giro(s) con un premio en curso o para verificar (esos clientes no vuelven a girar hoy hasta que se resuelva).' : ' Todos pueden girar de nuevo.');
         if (d.notified != null) msg += ' 📲 Notif enviada a ' + d.notified + ' usuarios.';
         if (box) { box.style.color = '#66ff99'; box.textContent = msg; }
         if (typeof loadRouletteAdmin === 'function') loadRouletteAdmin();

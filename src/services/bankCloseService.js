@@ -28,6 +28,7 @@ const PendingPayout = require('../models/PendingPayout');
 const BankSweep = require('../models/BankSweep');
 const DailyClose = require('../models/DailyClose');
 const CashierSnapshot = require('../models/CashierSnapshot');
+const User = require('../models/User');
 const RefundClaim = require('../models/RefundClaim');
 const DailyRouletteSpin = require('../models/DailyRouletteSpin');
 const hgcashPay = require('./hgcashService');
@@ -199,14 +200,20 @@ async function computeDailyClose(dayKey, opts = {}) {
 
   // ── 3b. Operaciones AMBIGUAS (🛑 VERIFICAR) sin resolver ─────────────────
   const ambRefunds = await RefundClaim.find({ verifyPending: true, claimedAt: { $gte: start, $lt: end } }).lean().catch(() => []);
+  // #226 (auditoría): el aviso nombra la plataforma donde opera HOY el usuario (un mudado está en jugaygana.io). Es la de hoy, no
+  // necesariamente la del momento del envío: si se mudó después, mirar las dos.
+  const _ambIds = [...new Set(ambRefunds.map(r => r.userId).concat(inbound.filter(m => /AMBIGUO/i.test(String(m.chargeError || ''))).map(m => m.matchedUserId)).filter(Boolean))];
+  const _ambUsers = _ambIds.length ? await User.find({ id: { $in: _ambIds } }).select('id platform').lean().catch(() => []) : [];
+  const _ambPlat = new Map(_ambUsers.map(u => [u.id, u.platform === 'partner' ? 'jugaygana.io (usuario mudado: si se mudó hace poco, mirar también JUGAYGANA)' : 'JUGAYGANA']));
+  const _platOf = (uid) => _ambPlat.get(uid) || 'la plataforma del usuario';
   for (const r of ambRefunds) {
     push({ type: 'ambiguo', refType: 'refund', refId: r.id || String(r._id), amount: r.amount, userId: r.userId, username: r.username, at: r.claimedAt,
-      detail: `Reembolso ${r.type || ''} de $${Number(r.amount || 0).toLocaleString('es-AR')} a @${r.username} quedó en VERIFICAR (JUGAYGANA no confirmó)` });
+      detail: `Reembolso ${r.type || ''} de $${Number(r.amount || 0).toLocaleString('es-AR')} a @${r.username} quedó en VERIFICAR (${_platOf(r.userId)} no confirmó)` });
   }
   const ambMovs = inbound.filter(m => /AMBIGUO/i.test(String(m.chargeError || '')) && NOT_CHARGED_STATES.includes(m.matchStatus));
   for (const m of ambMovs) {
     push({ type: 'ambiguo', refType: 'movement', refId: m.movementId, amount: m.amount, userId: m.matchedUserId, username: m.matchedUsername, at: m.createdAt,
-      detail: `Carga automática de $${Number(m.amount || 0).toLocaleString('es-AR')} a @${m.matchedUsername || '?'} quedó AMBIGUA (verificar si entró en JUGAYGANA)` });
+      detail: `Carga automática de $${Number(m.amount || 0).toLocaleString('es-AR')} a @${m.matchedUsername || '?'} quedó AMBIGUA (verificar si entró en ${_platOf(m.matchedUserId)})` });
   }
   const ambSpins = await DailyRouletteSpin.find({ creditError: { $regex: '^VERIFICAR' }, spunAt: { $gte: start, $lt: end } }).lean().catch(() => []);
   for (const sp of ambSpins) {

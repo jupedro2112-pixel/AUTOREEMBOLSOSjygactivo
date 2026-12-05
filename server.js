@@ -3001,12 +3001,11 @@ async function _generalBonusDecide(user, amount, { others = 0, cfg = null } = {}
 // #226 (B6): rastro DURABLE del bono general en la Transaction de la carga (`metadata.generalBonus = { status, amount, reference, at }`).
 // Un bono general ambiguo o fallado en la carga por banco solo dejaba una nota de chat (los mensajes vencen a los 3 días) y el log.
 // En la carga automática la Transaction ya existe; en la manual todavía no (se crea al final del request y escribe el mismo
-// campo): ahí esto no matchea y no hace nada. `onlyIfSet` = solo si ya había un rastro.
-async function _generalBonusTrace(depositTxId, gb, onlyIfSet) {
+// campo): ahí esto no matchea y no hace nada.
+async function _generalBonusTrace(depositTxId, gb) {
   if (!depositTxId) return;
   try {
     const q = { id: depositTxId, type: 'deposit', metadata: { $type: 'object' } };
-    if (onlyIfSet) q['metadata.generalBonus'] = { $exists: true };
     await Transaction.updateOne(q, { $set: { 'metadata.generalBonus': Object.assign({ at: new Date() }, gb) } });
   } catch (e) { logger.warn(`[bono-general] no se pudo anotar el rastro en la carga ${depositTxId}: ${e.message}`); }
 }
@@ -7709,7 +7708,7 @@ app.post('/api/admin/platform/migrations/:userId/resolve', authMiddleware, admin
     if (w !== true && w !== false) return res.status(400).json({ error: 'Indicá si el retiro en JUGAYGANA se hizo o no' });
     const r = await plat.resolveReview(String(req.params.userId), { withdrawn: w, by: req.user.username, confirmDropped: !!(req.body && req.body.confirmDropped === true) });
     // #226: "NO se hizo" con el saldo de la vieja ya bajado ese monto ⇒ 409 `BALANCE_DROPPED`: el panel muestra los números y pide confirmar.
-    if (!r.ok) return res.status(r.code === 'BALANCE_DROPPED' ? 409 : 400).json(r.code ? { error: r.error, code: r.code, oldBalance: r.oldBalance, balance: r.balance, amount: r.amount } : { error: r.error });
+    if (!r.ok) return res.status(r.code === 'BALANCE_DROPPED' ? 409 : 400).json(r.code ? { error: r.error, code: r.code, oldBalance: r.oldBalance, balance: r.balance, amount: r.amount, healManual: !!r.healManual, confirmText: r.confirmText || null } : { error: r.error });
     logger.warn(`[mudanza] ${req.user.username} resolvió la revisión de ${req.params.userId}: retiro ${w ? 'SÍ' : 'NO'} hecho`);
     res.json({ success: true, result: r.result });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -15112,6 +15111,8 @@ app.get('/api/fire/status', authMiddleware, async (req, res) => {
       const rewardDate = fireStreak.pendingCashRewardDate || '';
       if (rewardDate !== todayArgentina) {
         // La recompensa expiró — limpiarla silenciosamente
+        // #226 (auditoría): el vencimiento deja registro en el log con su reference (un premio que volvió de FRENADO con "no entró" y no se reclamó ese día vence acá).
+        if (fireStreak.pendingCashRewardId) logger.info(`[FIRE_REWARD] VENCIÓ sin cobrarse un premio de fueguito (si venía de un FRENADO resuelto "no entró", no se pagó): userId=${userId} $${pendingCashReward} (día ${pendingCashRewardDay}, del ${rewardDate || '?'}) ref=vip-fire-${fireStreak.pendingCashRewardId}`);
         await FireStreak.updateOne(
           { userId },
           { pendingCashReward: 0, pendingCashRewardDay: 0, pendingCashRewardDesc: '', pendingCashRewardDate: '' }
@@ -15273,7 +15274,7 @@ app.post('/api/fire/claim', authMiddleware, async (req, res) => {
 //     a PENDIENTE con el mismo id. Es seguro: la reference es la misma del intento original, así que si aquel hubiera entrado la
 //     plataforma habría contestado "duplicate" (éxito), no un rechazo; y el próximo reclamo vuelve a mandar ESA reference.
 const FIRE_HOLD_RETRY_LOCK_MS = 2 * 60 * 1000;   // un reintento en curso tapa a los demás pedidos durante este rato
-const FIRE_HOLD_FRESH_MS = 20 * 60 * 1000;       // JUGAYGANA vieja (sin reference): "no entró" recién después de esto (igual que sorteos)
+const FIRE_HOLD_FRESH_MS = 20 * 60 * 1000;       // JUGAYGANA vieja (sin reference): "no entró" recién después de esto (20 minutos)
 async function _fireRetryHeldReward(userId, username, holds, hasPending) {
   const list = (Array.isArray(holds) ? holds : [holds]).filter(h => h && h.id);
   const first = list.find(h => h.platform === 'partner') || list[0] || null;
@@ -15352,6 +15353,7 @@ app.post('/api/fire/claim-reward', authMiddleware, async (req, res) => {
     const rewardDateStr = fireStreak.pendingCashRewardDate || '';
     if (rewardDateStr && rewardDateStr !== todayArg) {
       // Limpiar recompensa expirada
+      if (fireStreak.pendingCashRewardId) logger.info(`[FIRE_REWARD] VENCIÓ sin cobrarse un premio de fueguito (si venía de un FRENADO resuelto "no entró", no se pagó): userId=${userId} $${fireStreak.pendingCashReward} (día ${fireStreak.pendingCashRewardDay}, del ${rewardDateStr}) ref=vip-fire-${fireStreak.pendingCashRewardId}`); // #226 (auditoría)
       fireStreak.pendingCashReward = 0;
       fireStreak.pendingCashRewardDay = 0;
       fireStreak.pendingCashRewardDesc = '';
@@ -15422,6 +15424,15 @@ app.post('/api/fire/claim-reward', authMiddleware, async (req, res) => {
     //     plataforma) ⇒ fallo limpio: el premio vuelve a pendiente (rama de abajo);
     //   · cualquier otra excepción ⇒ pudo haberse enviado: se trata como AMBIGUO (frenado + alerta), nunca como "no entró".
     let bonusResult;
+    // #226 (auditoría): la plataforma del usuario se lee ANTES de enviar. Si el envío termina en excepción, solo se confía en ella cuando
+    // después del envío sigue siendo la misma y no hay mudanza en curso; si no, el frenado queda como 'unknown' (espera larga
+    // de la vieja y decisión de una persona). Antes se leía recién después: una mudanza terminada en el medio hacía creer que
+    // el envío había ido a jugaygana.io y el reintento "seguro" por reference podía pagar de nuevo lo que ya entró en la vieja.
+    let _firePlatBefore = 'unknown';
+    try {
+      const _pb = await User.findOne({ id: userId }).select('platform platformMigrating').lean();
+      if (_pb && _pb.platformMigrating !== true) _firePlatBefore = _pb.platform === 'partner' ? 'partner' : 'jugaygana';
+    } catch (_) { _firePlatBefore = 'unknown'; }
     try {
       bonusResult = await plat.makeBonus(username, rewardAmount, rewardDesc + ' - Sala de Juegos', { rolloverFlow: 'fire', description: `REGALO — Fueguito (racha diaria): ${rewardDesc}`, reference: fireRef }); // #205 · #222: `opts.description` solo viaja a jugaygana.io (la vieja recibe el texto de siempre)
     } catch (bonusErr) {
@@ -15440,8 +15451,13 @@ app.post('/api/fire/claim-reward', authMiddleware, async (req, res) => {
       // #226 (regla #151): la plataforma NO confirmó — pudo haber entrado o no. El premio NO vuelve a quedar reclamable a
       // ciegas: queda FRENADO (con su reference) + alerta. `code:'migrating'` no pasa por acá (no es ambiguous: no se movió nada).
       let holdPlatform = bonusResult.platform === 'partner' ? 'partner' : 'jugaygana';
-      if (bonusResult.thrown) { // #226 (F1): la excepción no dice a qué plataforma iba ⇒ se mira al usuario; si ni eso se puede, 'unknown' (lo resuelve una persona)
-        try { const _pu = await User.findOne({ id: userId }).select('platform').lean(); holdPlatform = _pu ? (_pu.platform === 'partner' ? 'partner' : 'jugaygana') : 'unknown'; } catch (_) { holdPlatform = 'unknown'; }
+      if (bonusResult.thrown) { // la excepción no dice a qué plataforma iba ⇒ la de ANTES del envío, y solo si después sigue igual y sin mudanza en curso
+        holdPlatform = 'unknown';
+        try {
+          const _pu = await User.findOne({ id: userId }).select('platform platformMigrating').lean();
+          const _after = (_pu && _pu.platformMigrating !== true) ? (_pu.platform === 'partner' ? 'partner' : 'jugaygana') : 'unknown';
+          if (_firePlatBefore !== 'unknown' && _after === _firePlatBefore) holdPlatform = _firePlatBefore;
+        } catch (_) { holdPlatform = 'unknown'; }
       }
       try {
         await FireStreak.updateOne({ userId }, { $push: { cashRewardHolds: {
@@ -22157,7 +22173,8 @@ app.post('/api/admin/users/:userId/notes', authMiddleware, adminMiddleware, asyn
 // Crear usuario o admin
 app.post('/api/admin/users', authMiddleware, adminMiddleware, async (req, res) => {
   try {
-    const { username, password, email, phone, role = 'user' } = req.body;
+    const { password, email, phone, role = 'user' } = req.body;
+    const username = typeof req.body.username === 'string' ? req.body.username.trim() : req.body.username; // #226: se guarda ya recortado
     const adminRole = req.user.role;
     
     if (!username || !password) {

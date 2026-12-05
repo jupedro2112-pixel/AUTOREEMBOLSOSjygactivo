@@ -53,6 +53,9 @@ const platformMigrationSchema = new mongoose.Schema({
   // #201 Robustez del motor:
   reviewAutoUntil: { type: Date, default: null },  // retiro dudoso: hasta cuándo se re-verifica solo (con candado) antes de pasarlo a una persona
   reviewIntactAt: { type: Date, default: null },   // #226: primera lectura "saldo intacto" de esa revisión (la cancelación sola exige una segunda, minutos después)
+  // #226 (H2/H3): la sanación mandó este libro a la revisión "RESOLVER A MANO" (o lo descartó por ya mudado). Con la marca no se
+  // vuelve a mandar y, ya terminado, no figura como sospechosa (una persona lo resolvió).
+  healSeenAt: { type: Date, default: null },
   wdFailBalance: { type: Number, default: 0 },     // saldo viejo y monto del último retiro que la vieja "rechazó": si al reintentar
   wdFailAmount: { type: Number, default: 0 },      //   el saldo bajó ese monto, el retiro en realidad se hizo → revisión (no se muda el resto)
   // #226 (N1-iii): se mudó con una memoria de retiro pendiente y el saldo era MENOR al esperado sin llegar a "bajó justo ese

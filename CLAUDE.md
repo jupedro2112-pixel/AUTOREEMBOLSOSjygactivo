@@ -106,6 +106,12 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   (`_lockIfTransit`); un libro `failed`/`held` con fase `withdrawing`/`withdrawn`/`depositing` nunca se arranca de cero (`_healInTransit`).
   Leer el comentario "INVARIANTE DEL MOTOR" antes de tocar el motor y correr el explorador de intercalados si se cambia algo
   (ARCHITECTURE §10.3g). No acortar `LOCK_STALE_MS`, `REVIEW_AUTO_MS` ni `REVIEW_INTACT_GAP_MS`.
+  La sanación de libros del motor anterior que no asegura el monto va a la revisión "RESOLVER A MANO" (`HEAL_MANUAL`, marca
+  `healSeenAt`): **nunca carga sola**, y sus textos (aviso + `BALANCE_DROPPED`) dicen lo mismo en el mismo orden — no tocar uno sin el otro.
+- **Desplegar un cambio del MOTOR de mudanza (#226):** pausar NO alcanza (el tick y "Mudar ahora" siguen). Orden: pausar → esperar a
+  que no haya libros `running`, revisiones con ventana ni residuos en movimiento (consulta en WORKLOG 226.10) → desplegar TODO DE UNA
+  (no por tandas: no pueden convivir dos motores) → no tocar botones de 🚚 Mudanza durante el despliegue → revisar → reanudar.
+  Decírselo al owner cada vez que un cambio toque `platform.js`.
 - **Toda operación de plata NUEVA hacia la plataforma VIEJA dentro de la fachada llama a `_memAdjust(route, delta, result)` (#226):**
   mantiene al día la memoria `wdFailBalance` de un retiro de mudanza dudoso/rechazado. Sin eso, una carga a la vieja tapa la baja de
   un retiro que aterriza tarde y esa plata no se traslada. Hoy lo hacen `depositToUser`, `withdrawFromUser`, `creditUserBalance` y `makeBonus`.

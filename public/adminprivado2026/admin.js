@@ -16230,10 +16230,11 @@ async function loadMudSuspects() {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'Error');
         const rows = j.suspects || [];
-        const head = `<p style="font-size:13px;color:#ccc;margin:6px 0;">Fuertes: <b>${Number(j.strong) || 0}</b> · Débiles: <b>${Number(j.weak) || 0}</b> · Todavía sin re-mudar (se reparan solas o van a revisión): <b>${Number(j.healPending) || 0}</b> · Mudadas con saldo menor al esperado sin mirar: <b>${Number(j.gapOpen) || 0}</b></p>`;
-        if (!rows.length) { box.innerHTML = head + '<p style="color:#888;font-size:13px;">Ninguna mudanza terminada con esa huella.</p>'; return; }
-        box.innerHTML = head + '<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:#888;"><th style="padding:6px;">Usuario</th><th>Huella</th><th>Terminó</th><th>Id del retiro en JUGAYGANA</th><th>Reference en jugaygana.io</th><th>Demora</th></tr></thead><tbody>'
-            + rows.map(m => `<tr style="border-top:1px solid #333;"><td style="padding:6px;"><b>${escapeHtml(m.username || '')}</b></td><td>${m.why === 'fuerte' ? '🔴 FUERTE (quedó el id de un retiro anterior)' : '🟡 débil (hubo un intento anterior)'}</td><td>${m.finishedAt ? fmtFechaHoraAR(m.finishedAt) + ' hs (AR)' : ''}</td><td>${escapeHtml(String(m.oldTransferId || ''))}</td><td>${escapeHtml(String(m.reference || ''))}</td><td>${Number(m.gapSec) || 0} s</td></tr>`).join('') + '</tbody></table>';
+        const head = `<p style="font-size:13px;color:#ccc;margin:6px 0;">Fuertes: <b>${Number(j.strong) || 0}</b> · Débiles: <b>${Number(j.weak) || 0}</b> · Débiles con monto: <b>${Number(j.weakAmount) || 0}</b> · Ya resueltas a mano (no se listan): <b>${Number(j.resolvedByHand) || 0}</b> · Todavía sin re-mudar (se reparan solas o van a revisión): <b>${Number(j.healPending) || 0}</b> · Mudadas con saldo menor al esperado sin mirar: <b>${Number(j.gapOpen) || 0}</b></p>`;
+        const warn = '<p style="font-size:12px;color:#e0b050;margin:6px 0;">⚠️ Esta lista NO es completa: un caso en el que el cliente volvió a cargar antes del reintento solo aparece como "débil con monto". En esos, mirar en JUGAYGANA si el usuario tiene más de un retiro "Traslado de saldo a jugaygana.io".</p>';
+        if (!rows.length) { box.innerHTML = head + warn + '<p style="color:#888;font-size:13px;">Ninguna mudanza terminada con esa huella.</p>'; return; }
+        box.innerHTML = head + warn + '<table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="text-align:left;color:#888;"><th style="padding:6px;">Usuario</th><th>Huella</th><th>Terminó</th><th>Id del retiro en JUGAYGANA</th><th>Reference en jugaygana.io</th><th>Demora</th></tr></thead><tbody>'
+            + rows.map(m => `<tr style="border-top:1px solid #333;"><td style="padding:6px;"><b>${escapeHtml(m.username || '')}</b></td><td>${m.why === 'fuerte' ? '🔴 FUERTE (quedó el id de un retiro anterior)' : (m.why === 'débil-monto' ? '🟡 débil — terminó con monto pero hubo un intento anterior: mirar si tiene MÁS DE UN retiro de traslado' : '🟡 débil (hubo un intento anterior)')}</td><td>${m.finishedAt ? fmtFechaHoraAR(m.finishedAt) + ' hs (AR)' : ''}</td><td>${escapeHtml(String(m.oldTransferId || ''))}</td><td>${escapeHtml(String(m.reference || ''))}</td><td>${Number(m.gapSec) || 0} s</td></tr>`).join('') + '</tbody></table>';
     } catch (e) { box.innerHTML = '<p style="color:#ff6666;font-size:13px;">No se pudo cargar la lista de sospechosas.</p>'; }
 }
 window.loadMudSuspects = loadMudSuspects;
@@ -16402,7 +16403,7 @@ async function mudResolve(userId, username, withdrawn) {
         catch (e1) {
             // #226: "NO se hizo" pero el saldo de la vieja YA bajó ese monto ⇒ el servidor pide confirmarlo con los números a la vista.
             if (withdrawn || e1.code !== 'BALANCE_DROPPED') throw e1;
-            if (!confirm('⚠️ ' + e1.message + '\n\n¿Confirmás que el retiro NO figura en el historial de JUGAYGANA?')) return;
+            if (!confirm('⚠️ ' + e1.message + '\n\n' + ((e1.data && e1.data.confirmText) || '¿Confirmás que el retiro NO figura en el historial de JUGAYGANA?'))) return;
             j = await _mudPost('/api/admin/platform/migrations/' + encodeURIComponent(userId) + '/resolve', { withdrawn: false, confirmDropped: true });
         }
         showToast(withdrawn ? _mudResultText(j.result) : 'Listo, se reintenta sola', 'success'); loadMudanzaSection();

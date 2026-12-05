@@ -8,7 +8,7 @@
 
 ## Sesión 2026-12-05
 
-### 226. 🛑 MUDANZA — carrera del motor (plata retirada de JUGAYGANA y nunca cargada en jugaygana.io) + fueguito con reference estable y premios frenados + correcciones de plata — admin-sw v95
+### 226. 🛑 MUDANZA — carrera del motor (plata retirada de JUGAYGANA y nunca cargada en jugaygana.io) + fueguito con reference estable y premios frenados + correcciones de plata — admin-sw v96
 
 Réplica del estado FINAL de las rondas 129d / 129e / 129f de VIPCARGASANTINOagostonuevo (HEAD `44e2a58`), adaptada a este repo, que
 tiene la mudanza en PRODUCCIÓN. Con la mudanza apagada y sin jugaygana.io conectada lo único que cambia de comportamiento es: los
@@ -29,6 +29,10 @@ reembolsos ante una EXCEPCIÓN al acreditar (226.4), el fueguito ante un resulta
 - **Hecho que acota el daño (revisado versión por versión del motor, `3558b10` … `363eba4`):** todas las versiones escribían `failed` /
   `held` SIEMPRE con `phase:'check'`, y la fase `withdrawn` solo después de un retiro confirmado (o monto 0). Por eso un libro
   `failed`/`held` con fase de tránsito SOLO puede venir de esta carrera.
+- **La otra cara (226.12, H2):** según el orden en que cayeron las dos escrituras, el libro dañado pudo quedar `failed` + fase
+  `check` pero con `withdrawnAt` puesto (retiro anotado y libro reseteado). Es la misma pérdida.
+- **El motor viejo NO dejaba quieto el libro dañado:** en la apertura siguiente (2 min) lo reiniciaba. Por eso la mayoría de los
+  afectados ya figuran `done` y la lista de sospechosas no es exhaustiva (226.12, H1).
 
 #### 226.2 Cómo encontrar a los afectados (hacer ANTES y DESPUÉS de desplegar)
 Consultas de SOLO LECTURA sobre la colección `platformmigrations`:
@@ -36,8 +40,15 @@ Consultas de SOLO LECTURA sobre la colección `platformmigrations`:
   `db.platformmigrations.find({ status: { $in: ['failed','held'] }, phase: { $in: ['withdrawing','withdrawn','depositing'] } }, { username:1, status:1, phase:1, amount:1, oldBalance:1, withdrawnAt:1, oldTransferId:1, wdFailAmount:1, reference:1, round:1, updatedAt:1 })`
 - **Ya dañados** (volvieron a entrar y quedaron "mudados" por $0) — sospecha FUERTE:
   `db.platformmigrations.find({ status: 'done', amount: { $lt: 1 }, oldTransferId: { $nin: [null, ''] } }, { username:1, userId:1, oldTransferId:1, oldBalance:1, reference:1, round:1, startedAt:1, finishedAt:1 })`
+- **Libro reseteado con un retiro ya anotado** (226.12, H2 — combinación siempre anómala en el motor viejo; el motor nuevo los manda a revisión a mano):
+  `db.platformmigrations.find({ status: { $in: ['failed','held'] }, phase: 'check', withdrawnAt: { $ne: null } }, { username:1, userId:1, status:1, amount:1, oldBalance:1, oldTransferId:1, withdrawnAt:1, healSeenAt:1, reference:1, updatedAt:1 })`
+  (los que tienen `amount` 0 y sin `oldTransferId` son usuarios sin saldo: no hubo retiro).
 - Sospecha DÉBIL (hubo un intento anterior; la mayoría son usuarios sin saldo):
-  `db.platformmigrations.find({ status: 'done', amount: { $lt: 1 }, $expr: { $gt: [ { $subtract: ['$finishedAt', '$startedAt'] }, 60000 ] } })`
+  `db.platformmigrations.find({ status: 'done', amount: { $lt: 1 }, $expr: { $gt: [ { $subtract: ['$finishedAt', '$startedAt'] }, 60000 ] } }, { username:1, userId:1, oldBalance:1, reference:1, startedAt:1, finishedAt:1 }).sort({ finishedAt: -1 }).limit(500)`
+- Sospecha DÉBIL CON MONTO (226.12, H1 — terminó con monto pero hubo un intento anterior; mirar si tiene MÁS DE UN retiro de traslado):
+  `db.platformmigrations.find({ status: 'done', amount: { $gte: 1 }, $expr: { $gt: [ { $subtract: ['$finishedAt', '$startedAt'] }, 60000 ] } }, { username:1, userId:1, amount:1, oldTransferId:1, reference:1, startedAt:1, finishedAt:1 }).sort({ finishedAt: -1 }).limit(500)`
+- **La lista NO es exhaustiva** (ver 226.12, H1): `attempts` se pone en 0 al terminar, así que no hay una huella segura del caso
+  "el cliente volvió a cargar antes del reintento". Ante un reclamo de un cliente mudado desde el 2026-11-19, mirar sus retiros de traslado en JUGAYGANA.
 - Lo mismo desde el panel: 🚚 Mudanza → "🕵️ Mudanzas sospechosas (motor anterior)" → **Buscar sospechosas**
   (`GET /api/admin/platform/migration/suspects`, solo admin general, no mueve plata).
 - **Confirmación a mano, usuario por usuario:** en el historial de la JUGAYGANA vieja, un retiro "Traslado de saldo a jugaygana.io"
@@ -55,7 +66,7 @@ Consultas de SOLO LECTURA sobre la colección `platformmigrations`:
   si no ⇒ `review` para una persona ("RESOLVER A MANO"), sin mover plata. La carga va con la reference de siempre
   (`vip-mig-<userId>-r<round>`): si ya había entrado, jugaygana.io contesta `duplicate`.
 - **f.** `plat.migrationSuspects()` (226.2).
-- **Candados (auditoría 4):** se sueltan solo con su ficha (`_readLock` / `_unlockUserAs`; ya no existe un unlock sin ficha), se ponen
+- **Candados (auditoría 4):** se sueltan solo con su ficha (`_readLock` / `_unlockUserAs`; el `_unlockUser` sin ficha sigue existiendo pero NO hace nada: avisa por log), se ponen
   solo si el libro releído lo justifica (`_lockIfTransit`; así quedaba un usuario YA mudado con candado para siempre), y el paso **e**
   del tick levanta los candados sin dueño de más de 10 min (índice parcial nuevo `users {platformMigratingAt:1}`).
 - **Retiro dudoso que aterriza tarde:** la cancelación automática de una revisión exige DOS lecturas de saldo intacto separadas por
@@ -97,7 +108,7 @@ Consultas de SOLO LECTURA sobre la colección `platformmigrations`:
 - **M3:** `POST /api/admin/users` valida el nombre con `validateUsername` (la misma regla del registro).
 - Rutas nuevas (solo admin general): `GET /api/admin/platform/status?only=attention`, `GET …/migration/suspects`, `GET …/migration/gaps`, `POST …/migrations/:userId/gap-ack`, las dos de fueguito.
 
-#### 226.6 Panel (`public/adminprivado2026/`, admin-sw v95)
+#### 226.6 Panel (`public/adminprivado2026/`, admin-sw v95; v96 con 226.12)
 - Contador de atención en el ítem 🚚 Mudanza (se suma a Telegram, no lo reemplaza).
 - Botones de la tabla de mudanzas por `data-*` + `mudAct(this)` (un nombre con comillas dentro del `onclick` se ejecutaba como código).
 - "NO se hizo" con el saldo ya bajado ⇒ segunda confirmación con los números (`confirmDropped`).
@@ -147,19 +158,43 @@ Consultas de SOLO LECTURA sobre la colección `platformmigrations`:
   canjear de nuevo; en la vieja no hay reference que lo frene). Ahora es ambigua salvo `platformNotSent`, alerta, y el canje ambiguo
   deja `creditError: 'VERIFICAR: …'` en el destinatario (se ve en el detalle del lote).
 
-#### 226.10 Al desplegar (orden)
-1. ANTES: correr las consultas de 226.2 y guardar el resultado (cuántos `failed`/`held` con fase de tránsito; cuántos `done` por $0 con `oldTransferId`).
-2. Poner la mudanza en **pausa** desde el panel antes de desplegar en Elastic Beanstalk: durante un despliegue por tandas conviven
-   instancias con el motor viejo y el nuevo, y el viejo no respeta las escrituras condicionales. Reanudar con todas las instancias nuevas.
-3. Desplegar (primero Render de pruebas). Los índices nuevos se crean solos al arrancar (comprobado con `NODE_ENV=production` en el e2e); son parciales y chicos.
-4. DESPUÉS: 🚚 Mudanza → mirar el contador del menú, la tabla con filtro "🛑 En revisión" (los libros viejos dudosos aparecen ahí con
-   "RESOLVER A MANO") y "⏳ Carga pendiente"; "Buscar sospechosas"; Telegram (avisos "🩹 … SANADA" / "RESOLVER A MANO"). Volver a correr las consultas de 226.2:
-   la primera tiene que ir a 0 en unos minutos (20 por pasada del tick).
-5. Para cada sospechosa FUERTE: búsqueda manual de 226.2 y carga a mano en jugaygana.io si falta.
+#### 226.10 Al desplegar (orden) — escrito para seguirlo paso a paso
+**Por qué tanto cuidado:** si durante el despliegue conviven instancias con el motor VIEJO y el NUEVO, el viejo no respeta las
+escrituras condicionales del nuevo. Y **poner la mudanza en pausa sola NO alcanza**: la pausa solo frena las mudanzas nuevas que
+arrancan solas. Con la pausa puesta, el motor viejo sigue cada minuto cancelando revisiones con una sola lectura de saldo,
+reintentando, destrabando mudanzas "colgadas" sin mirar el estado actual y moviendo residuos; y el botón "Mudar ahora" saltea la pausa.
+
+1. **Antes de tocar nada:** correr las consultas de solo lectura de 226.2 (las cinco, incluida la de "libro reseteado") y guardar el resultado.
+2. **Pausar la mudanza** desde el panel → 🚚 Mudanza.
+3. **Esperar a que no haya nada en movimiento** (15 a 20 minutos). Comprobarlo con esta consulta de solo lectura, que tiene que dar **0**:
+   `db.platformmigrations.countDocuments({ $or: [ { status: 'running' }, { status: 'review', reviewAutoUntil: { $ne: null } }, { residualPhase: { $in: ['claiming', 'withdrawing'] }, residualAt: { $gt: new Date(Date.now() - 20*60*1000) } } ] })`
+   (mudanzas en curso · retiros dudosos que todavía se verifican solos · residuos que se están moviendo ahora). Si no baja a 0, no desplegar todavía.
+   Un residuo en `withdrawing` de hace más de 20 minutos no está en movimiento: quedó para revisión de una persona y no frena el despliegue.
+4. **Desplegar TODO DE UNA**, no por tandas: en Elastic Beanstalk, política "All at once" (o "Immutable" con el cambio de tráfico al
+   final), para que no convivan los dos motores. Si solo se puede por tandas ("Rolling"), hacerlo en el horario de menos uso.
+   (Antes, probar en Render.) Los índices nuevos se crean solos al arrancar: dos de los cuatro de `platformmigrations` son parciales
+   y chicos (`wdFailAmount`, `wdGapOpen`) y los otros dos son COMPLETOS (`{residualPhase:1}` y `{phase:1,status:1}`: recorren toda la
+   colección una vez, en segundo plano).
+5. **Durante el despliegue no tocar ningún botón de 🚚 Mudanza** (ni "Mudar ahora", ni resolver revisiones, ni residuos).
+6. **Con TODAS las instancias en la versión nueva:** mirar Telegram (avisos "🩹 … SANADA" y "RESOLVER A MANO"); en 🚚 Mudanza el
+   contador del menú, el filtro "🛑 En revisión" (ahí aparecen los libros viejos dudosos, con los pasos en el aviso) y "⏳ Carga
+   pendiente"; apretar "Buscar sospechosas". Repetir las consultas de 226.2: la primera ("todavía reparables") y la de "libro
+   reseteado" tienen que ir a **0** en unos minutos (20 por pasada del tick, una pasada por minuto).
+7. **Recién entonces reanudar** la mudanza.
+8. Para cada sospechosa FUERTE (y las "débil con monto" que se quieran mirar): búsqueda manual de 226.2 y carga a mano en jugaygana.io si falta.
+
+**Si hay que volver atrás (rollback):** pausar la mudanza ANTES de volver a la versión anterior y repetir el paso 3. El motor viejo no
+entiende la revisión "RESOLVER A MANO" como algo especial (la ve como una revisión común ya pasada a una persona: no la toca sola) ni
+las marcas nuevas; los libros que el motor nuevo dejó en `deposit_pending` los termina igual.
 
 #### 226.11 Riesgos que quedan y lo que NO se verificó
 - Nada se probó contra las plataformas reales ni contra la base de producción; el panel, solo con un DOM simulado (sin navegador real).
-- No se probó un despliegue mixto (instancias con motor viejo y nuevo a la vez): por eso el paso 2.
+- No se probó un despliegue mixto (instancias con motor viejo y nuevo a la vez): por eso los pasos 2 a 5 de 226.10 (pausar NO alcanza; hay que esperar y desplegar de una).
+- La revisión a mano de la sanación depende de que la persona siga los pasos del aviso; si responde "sí se hizo" con un monto que no
+  es el del retiro real, se carga el monto del libro (la reference evita duplicar una carga que ya hubiera entrado, no corrige el monto).
+- El H2 puede mandar a revisión a mano libros de usuarios cuyo retiro SÍ se cargó por otro camino que no dejó al usuario como `partner`
+  (no se encontró ninguno en el código, pero no se miró la base real): "sí se hizo" ahí no duplica (misma reference).
+- La consulta nueva del tick (libros reseteados) usa el índice de `status`; recorre los `failed`/`held` una vez por minuto (no se midió con el volumen real).
 - La sospecha "FUERTE" depende de que la JUGAYGANA real devuelva un id de retiro; si no lo devuelve solo queda la "débil" (muchos falsos positivos).
 - La sanación automática carga en jugaygana.io la plata de un libro `failed`/`held` + `withdrawn`/`depositing` con `withdrawnAt` y sin
   memoria: se apoya en que el motor anterior solo anotaba esa fase tras un retiro confirmado (revisado en el código de todas sus
@@ -170,6 +205,51 @@ Consultas de SOLO LECTURA sobre la colección `platformmigrations`:
 - El retiro estricto del motor puede mandar a revisión mudanzas que antes fallaban limpio (respuesta rara de la vieja + saldo ilegible).
 - No tocado (decisión pendiente del owner, igual que en V): bono manual con reference por pedido; `verifyPending` de reembolsos sin pantalla
   propia para resolver; alta en jugaygana.io con respuesta perdida; el caso B1 del bono app ambiguo en la carga por banco no tiene e2e (solo test en frío).
+
+#### 226.12 Correcciones de la auditoría independiente (misma fecha, antes de ir a `main`) — admin-sw v96
+- **H2 — libro reseteado con un retiro ya anotado** (`failed`/`held` + fase `check` + `withdrawnAt` + monto o `oldTransferId`): es la
+  OTRA cara de la misma carrera (el retiro se anotó y después el otro proceso pisó el libro a "fallida sin plata movida"). El motor
+  viejo lo re-mudaba con $0 a los 2 minutos. Ahora `_healResetBook` (al entrar el usuario y paso b2' del tick) lo manda a revisión
+  "RESOLVER A MANO": **nunca carga solo**, sin candado. Se excluyen: monto 0 sin id de retiro (no hubo retiro) y el usuario que ya es
+  `partner` (su carga entró; el libro queda marcado y no se toca). Marca nueva `PlatformMigration.healSeenAt`: el motor nuevo nunca
+  deja esa combinación sin la marca (revisado: `withdrawnAt` solo se escribe al pasar a `withdrawn` o en "sí se hizo", y desde ahí
+  no hay camino de vuelta a `check` salvo la revisión a mano resuelta "no se hizo", que ya lleva la marca).
+- **H3 — textos de la revisión "RESOLVER A MANO":** el aviso y el `BALANCE_DROPPED` se contradecían (uno decía "otro monto ⇒ cargalo a
+  mano y respondé no se hizo"; el otro, al responder eso, "si el retiro figura respondé sí se hizo" ⇒ carga del monto dudoso ENCIMA de
+  la manual). Ahora un solo orden en los dos lados (`_healManualSteps`): monto igual ⇒ "SÍ se hizo"; otro monto ⇒ "NO se hizo" →
+  confirmar el aviso de saldo bajado → "Mudar ahora" → carga manual del monto real; ningún retiro ⇒ "NO se hizo". La segunda
+  confirmación del panel usa el texto del servidor (`confirmText`). Una mudanza que pasó por esa revisión ya no queda como sospecha
+  FUERTE para siempre: `migrationSuspects` la cuenta aparte (`resolvedByHand`) y `lastError` guarda quién la resolvió.
+- **H1 — la lista de sospechosas NO es exhaustiva.** El motor viejo no dejaba quieto un libro dañado: en la apertura siguiente lo
+  reiniciaba. Si el saldo en la vieja era 0 ⇒ `done` por $0 (sospecha fuerte). Pero **si el cliente volvió a cargar X en la vieja
+  antes del reintento, quedó `done` con `amount = X` y un `oldTransferId` nuevo: el primer retiro se perdió y no deja la huella
+  fuerte.** Se agregó la sospecha `débil-monto` (terminó con monto y pasó más de 60 s entre el alta del libro y el final = hubo un
+  intento anterior). Ojo: `attempts` NO sirve para buscarlos (se pone en 0 al terminar). Para confirmar uno: en JUGAYGANA, ver si
+  ese usuario tiene **más de un** retiro "Traslado de saldo a jugaygana.io"; cada uno tiene que tener su carga en jugaygana.io.
+  El panel lo avisa arriba de la lista.
+- **Fueguito:** la plataforma del usuario se lee ANTES de enviar el premio. Ante una excepción, el frenado se anota con esa
+  plataforma solo si después del envío sigue siendo la misma y no hay mudanza en curso; si no ⇒ `'unknown'` (espera de 20 min y
+  decisión de una persona, sin reintento automático). Antes se leía después: si la mudanza terminaba en el medio, el frenado quedaba
+  como `partner` y el reintento "seguro" podía pagar de nuevo lo que ya había entrado en la vieja. (Mismo arreglo en V, 129g.)
+  El vencimiento de un premio no reclamado deja una línea en el log con su reference (incluye el que volvió de FRENADO con "no
+  entró" y no se reclamó ese día: **vence sin pagarse y solo queda ese log + la nota interna del chat, que dura 3 días**).
+- **M3:** el nombre se guarda ya recortado (se validaba con trim y se guardaba con los espacios). **La validación vale para TODOS los
+  roles** (el alta de staff comparte la ruta): un nombre de staff con ñ, acentos o espacios ya no se puede CREAR desde el panel; las
+  cuentas que ya existen no se tocan y siguen entrando. Para ver si hoy hay staff con nombres así (solo lectura):
+  `db.users.find({ role: { $ne: 'user' }, username: { $not: /^[a-zA-Z0-9_.-]{3,30}$/ } }, { username: 1, role: 1 })`.
+- **Menores:** comentario de `FIRE_HOLD_FRESH_MS` (20 minutos, no "igual que sorteos"); `_generalBonusTrace` sin el parámetro
+  `onlyIfSet` que nadie usaba; el cierre diario nombra la plataforma donde opera hoy el usuario en los "VERIFICAR" (antes decía
+  siempre JUGAYGANA).
+- **Tests:** `test-platform-migration.js` + E3 (H2/H3), K (H1) y fueguito "plataforma antes del envío"; `test-general-bonus.js` 106
+  (+1 M3 recortado). Los nuevos fallan contra el commit anterior de la rama (`107d56b`, comprobado). Los 13 `scripts/test-*.js`
+  pasan; `node --check`, `check-tdz` y funciones duplicadas, limpio.
+- **Verificación de esta ronda (todo en 127.0.0.1):** explorador de intercalados sobre el `platform.js` nuevo, 1.600 semillas por
+  perfil: 0 violaciones en los 16 perfiles de `ilv.js` y en `holeb` (2.000); en el original, 0 salvo late 67 / late2 76, todas del
+  grupo aceptado "CANDADO SUELTO con N en tránsito (libro failed/check)". E2E sobre una copia nueva del árbol: `c7b-race` ×2 →
+  0 afectados en las dos; `c7-two` ×2 → 12/12 en las dos; `d129e` 39/39. Panel: DOM simulado (texto propio de la segunda
+  confirmación, sospechosas "débil con monto" / "resueltas a mano"). **NO probado:** el H2/H3 no tiene e2e ni perfil propio en el
+  explorador (solo test en frío: el explorador no arma libros reseteados); el texto del cierre diario solo tiene chequeo de
+  sintaxis; nada contra plataformas reales ni navegador real.
 
 ## Sesión 2026-12-04
 

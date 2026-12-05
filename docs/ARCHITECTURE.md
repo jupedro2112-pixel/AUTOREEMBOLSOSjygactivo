@@ -801,7 +801,7 @@ en el gemelo, y §15 de `CONOCIMIENTO-EN-PRODUCCION.md` con lo medido en jugayga
 4. Saldo en la vieja; mayor al tope → `held:cap` + Telegram.
 5. Se persiste `phase:'withdrawing'` con una escritura CONDICIONAL a `running`+`check` (#226: el que no matchea NO retira) y recién
    ahí se retira todo en la vieja (`strictUnclear`: una respuesta 200 que no es ni éxito ni rechazo explícito se verifica por saldo
-   en vez de darse por rechazada). Ambiguo → `review`. Rechazo → `failed` con memoria `wdFail*` (reintenta a los 2 min).
+   en vez de darse por rechazada). Ambiguo → `review`. Rechazo → `failed` con memoria `wdFail*` (con memoria el reintento es rápido: `_wdFailWaitMs`, 10 s por falla seguida hasta 60 s; sin memoria, `_failedWaitMs` desde 2 min).
 6. `phase:'withdrawn'` → carga en la nueva (`vip-mig-<userId>-r<round>`, `noBonus`). Falla → `deposit_pending` con candado;
    `insufficient_funds` además frena ESE equipo (`pausedTeams`).
 7. `User.platform='partner'`, `status:'done'`, recheck del saldo viejo a la hora y al día.
@@ -901,7 +901,7 @@ arrancaba de cero, leía $0 en la vieja y terminaba `done` por $0. **Plata retir
 **Invariante (comentario "INVARIANTE DEL MOTOR" en `platform.js`; leerlo antes de tocar el motor):**
 1. **Soltar.** El candado del usuario solo se suelta, y el libro solo pasa a `failed`/`held`, desde un estado SIN plata en tránsito, y
    con una ESCRITURA CONDICIONAL sobre lo que se leyó (`_migIf`). El candado se suelta con su ficha (`platformMigratingAt`, `_readLock`
-   / `_unlockUserAs`): si ya es de otro intento no se toca. No existe un "unlock" sin ficha.
+   / `_unlockUserAs`): si ya es de otro intento no se toca. `_unlockUser` sin ficha existe pero no suelta nada (avisa por log).
 2. **Poner.** El candado solo se pone/renueva si el libro (recién escrito con condición que matcheó, o releído) dice que hay mudanza
    viva o plata en tránsito (`_lockIfTransit`). Nunca tras una escritura condicional que no matcheó. `_lockUser` no le pone candado a un `partner`.
 3. **Dueño.** Todo candado tiene un dueño que el tick levanta en tiempo acotado (tabla de abajo); ninguno depende de que el usuario vuelva a entrar.
@@ -920,6 +920,7 @@ arrancaba de cero, leía $0 en la vieja y terminaba `done` por $0. **Plata retir
 | b | `running` con latido vencido (10 min) | lo RECLAMA (condicional al latido leído; uno solo gana) y `_recoverStale` relee la fase: `withdrawing` → `review`; `withdrawn`/`depositing` → termina la carga; `check` → `failed` |
 | b0 | `review` con ventana (`reviewAutoUntil`) | saldo de la vieja: intacto DOS veces separadas por `REVIEW_INTACT_GAP_MS` (5 min) → cancela con memoria; bajó → persona (`_reviewToHuman`) |
 | b2 | `failed`/`held` con fase de tránsito | SANACIÓN (`_healInTransit`, hasta 20 por pasada) — ver la política de libros viejos abajo |
+| b2' | `failed`/`held` en `check` con `withdrawnAt` + (monto o `oldTransferId`) y sin `healSeenAt` | libro RESETEADO con un retiro ya anotado (`_healResetBook`): revisión "RESOLVER A MANO", nunca carga sola; usuario ya `partner` ⇒ solo se marca |
 | c · c2 · c3 · c4 | plata que aparece en la vieja (recheck) · residuo retirado sin cargar · retiro de residuo colgado · residuo en `claiming` vencido | `moveOldResidual` · reintenta la carga con la misma reference · avisa una vez · lo libera con su ficha (`residualAt`) |
 | d | cierre de la cuenta vieja pendiente | `lockOldAccount` |
 | e | usuarios con candado de más de 10 min SIN dueño (sin libro · `failed`/`held` en `check` · `review` ya pasada a una persona · `done` de un `partner`) | se sueltan con su ficha (20 por pasada, cursor; índice parcial `users {platformMigratingAt:1}`) |
@@ -930,7 +931,15 @@ presente y sin memoria `wdFailAmount`. Con esas condiciones la carga va con `vip
 jugaygana.io contesta `duplicate`: no se paga dos veces). Si falta `withdrawnAt` o hay memoria ⇒ `review` sin ventana automática
 (texto "RESOLVER A MANO"), sin mover plata; fase `withdrawing` ⇒ `review` siempre. Los usuarios que YA quedaron `done` por $0 no los
 puede reparar el motor (no sabe el monto): salen en `plat.migrationSuspects()` (FUERTE = el libro conserva `oldTransferId`; débil =
-más de 60 s entre inicio y fin) y hay que buscarlos a mano en las dos plataformas (WORKLOG #226).
+más de 60 s entre inicio y fin; `débil-monto` = terminó CON monto y más de 60 s: el cliente pudo volver a cargar antes del reintento)
+y hay que buscarlos a mano en las dos plataformas (WORKLOG #226). **La lista no es exhaustiva** (`exhaustive:false`; `attempts` se
+pone en 0 al terminar).
+
+**Libro reseteado (`_healResetBook`, H2):** la otra cara de la carrera — `failed`/`held` + `check` con `withdrawnAt` y monto o id de
+retiro. También a mano. **Revisión "RESOLVER A MANO"** (las dos sanaciones): `review` sin ventana ni candado, `lastError` empieza con
+`HEAL_MANUAL` ('Sanación a mano:') y el libro lleva `healSeenAt` (no se vuelve a mandar; ya terminado no es sospecha: `resolvedByHand`).
+Tiene textos propios (`_healManualSteps`, y el `BALANCE_DROPPED` con `healManual` + `confirmText`): monto igual ⇒ "sí se hizo"; otro
+monto ⇒ "no se hizo" → "Mudar ahora" → carga manual; un texto nuevo de esa revisión tiene que mantener ESE orden en los dos lados.
 
 **Marcas "para mirar" (`wdGap*`):** si al mudar había memoria y el saldo es menor al esperado sin llegar al monto del retiro, se muda
 lo que hay y el libro queda con `wdGapOpen/wdGapExpected/wdGapBalance/wdGapAmount`. `plat.listWdGaps()` / `plat.ackWdGap(userId, by)`.
@@ -946,7 +955,9 @@ Excepción marcada `platformNotSent` por la fachada (falló el ruteo: no salió 
 JUGAYGANA vieja un frenado lo resuelve una persona. `POST /api/admin/fire/holds/resolve` `{ userId, holdId, entered }`: "ya entró" ⇒
 pagado y Transaction `fire_reward` sin acreditar; "no entró" ⇒ vuelve a pendiente con el mismo id (espera mínima desde el último
 intento: 2 min en jugaygana.io, `FIRE_HOLD_FRESH_MS` = 20 min en la vieja; con otro premio pendiente ⇒ 409 `HAS_PENDING`).
-El bloque del server va entre `// ===== #226 FUEGUITO — premios FRENADOS` y `// ===== fin #226 FUEGUITO frenados =====`.
+El bloque del server (el que recorta el test) va entre `// #226 FUEGUITO — premio FRENADO` y `// ===== fin #226 FUEGUITO frenados =====`
+(adentro, las rutas del panel empiezan en `// ===== #226 FUEGUITO — premios FRENADOS`). La plataforma del frenado ante una EXCEPCIÓN
+es la leída ANTES del envío, y solo si después sigue igual y sin mudanza en curso; si no, `'unknown'` (trato de la vieja: 20 min y persona).
 
 **Excepciones de la fachada:** `_routeStrict` marca `e.platformNotSent = true` cuando la excepción ocurre ANTES de enviar nada. Un
 `catch` de un flujo de plata solo puede liberar la reserva / restaurar el premio con esa marca; cualquier otra excepción es AMBIGUA

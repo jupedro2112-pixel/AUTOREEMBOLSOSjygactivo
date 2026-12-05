@@ -22,6 +22,7 @@ function match(doc, f) {
         if (op === '$gt') return v != null && v > c.$gt; // #226
         if (op === '$not') return !match(doc, { [k]: c.$not });
         if (op === '$in') return c.$in.includes(v);
+        if (op === '$nin') return !c.$nin.includes(v === undefined ? null : v); // #226 (auditoría)
         throw new Error('op no soportado ' + op);
       });
     }
@@ -540,6 +541,62 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     r = await plat.resolveReview('id-leg1', { withdrawn: true, by: 'admin' });
     ok(r.ok && M('leg1').status === 'done' && neu.bal.leg1 === 800 && dpN('leg1').length === 1 && dpN('leg1')[0][3] === 'vip-mig-id-leg1-r1' && wdN('leg1') === 0, 'la persona responde "sí se hizo" ⇒ se cargan los 800 con la misma reference, sin retirar de nuevo');
 
+    // --- E3) #226 (auditoría, H2): libro `failed`/`held` en fase `check` que CONSERVA un retiro ya anotado (`withdrawnAt` + monto o id):
+    // la otra cara de la carrera del motor anterior. NO se re-muda con $0: revisión a mano, nunca carga sola.
+    hurt('rs1', 0, { status: 'failed', phase: 'check', amount: 900, oldBalance: 900, reference: 'vip-mig-id-rs1-r1', withdrawnAt: new Date(Date.now() - 3600000), oldTransferId: 'T-rs1' });
+    hurt('rs2', 0, { status: 'held', phase: 'check', reason: 'cap', amount: 600, oldBalance: 600, reference: 'vip-mig-id-rs2-r1', withdrawnAt: new Date(Date.now() - 3600000) });
+    hurt('rs3', 0, { status: 'failed', phase: 'check', amount: 0, oldBalance: 0, reference: 'vip-mig-id-rs3-r1', withdrawnAt: new Date(Date.now() - 3600000) }); // monto 0 y sin id: no hubo retiro
+    hurt('rs4', 0, { status: 'failed', phase: 'check', amount: 700, oldBalance: 700, reference: 'vip-mig-id-rs4-r1', withdrawnAt: new Date(Date.now() - 3600000), oldTransferId: 'T-rs4' });
+    U('rs4').platform = 'partner'; // ya mudado (su carga entró): no se toca
+    hurt('rs5', 400, { status: 'failed', phase: 'check', amount: 400, oldBalance: 400, wdFailBalance: 400, wdFailAmount: 400 }); // rechazo normal, sin `withdrawnAt`
+    ok(plat._internals._isResetAfterWithdraw(M('rs1')) && plat._internals._isResetAfterWithdraw(M('rs2')) && !plat._internals._isResetAfterWithdraw(M('rs3')) && !plat._internals._isResetAfterWithdraw(M('rs5')), 'H2: huella = failed/held + check + withdrawnAt + (monto o id del retiro); monto 0 sin id o sin withdrawnAt NO');
+    al = nHand();
+    r = await plat.migrateUser('id-rs1', { trigger: 'app_open' });
+    ok(r.status === 'review' && M('rs1').status === 'review' && M('rs1').reviewAutoUntil == null && M('rs1').healSeenAt && wdN('rs1') === 0 && dpN('rs1').length === 0 && U('rs1').platform !== 'partner' && U('rs1').platformMigrating !== true,
+      'H2: al volver a entrar NO se re-muda con $0: revisión a mano, sin retirar ni cargar, sin candado (antes: "done" por $0 y el retiro perdido) :: ' + JSON.stringify({ r: r.status, st: M('rs1').status }));
+    await plat.migrationTick();
+    ok(M('rs2').status === 'review' && M('rs2').healSeenAt && dpN('rs2').length === 0, 'H2: el tick manda a revisión a mano al que no volvió a entrar (también desde `held`)');
+    ok(M('rs4').status === 'failed' && M('rs4').healSeenAt && dpN('rs4').length === 0, 'H2: usuario ya mudado ⇒ no se toca (queda marcado para no revisarlo en cada vuelta)');
+    ok(nHand() === al + 2, 'H2: un aviso "RESOLVER A MANO" por cada uno :: ' + (nHand() - al));
+    const aRs = alerts.filter((a) => /RESOLVER A MANO/.test(a) && /@rs1/.test(a)).pop() || '';
+    ok(/T-rs1/.test(aRs) && /"SÍ se hizo"/.test(aRs) && /"NO se hizo"/.test(aRs) && /Mudar ahora/.test(aRs) && /NO respondas "sí se hizo"/.test(aRs) && !/cargale ESE monto a mano en jugaygana\.io y respondé "no se hizo"/.test(aRs),
+      'H3: el aviso trae los pasos en un solo orden coherente (otro monto ⇒ "NO se hizo" → Mudar ahora → carga manual; nunca "sí se hizo")');
+    await plat.migrationTick();
+    ok(nHand() === al + 2 && M('rs1').status === 'review', 'H2: las vueltas siguientes no repiten el aviso');
+    r = await plat.migrateUser('id-rs3', { trigger: 'app_open' });
+    ok(r.status === 'done' && dpN('rs3').length === 0, 'H2: monto 0 y sin id de retiro (no hubo retiro) ⇒ se muda normal');
+    r = await plat.migrateUser('id-rs5', { force: true });
+    ok(r.status === 'done' && neu.bal.rs5 === 400, 'H2: un rechazo normal (sin `withdrawnAt`) sigue su camino de siempre');
+    // H3: "NO se hizo" en la revisión a mano ⇒ BALANCE_DROPPED con TEXTO PROPIO (no manda a responder "sí se hizo" sin más)
+    r = await plat.resolveReview('id-rs1', { withdrawn: false, by: 'jefe' });
+    ok(!r.ok && r.code === 'BALANCE_DROPPED' && r.healManual === true && /RESOLVER A MANO/.test(r.error) && /OTRO monto/.test(r.error) && /Mudar ahora/.test(r.error) && !/Solo si estás seguro de que NO figura/.test(r.error) && /NO se hizo/.test(r.confirmText || ''),
+      'H3: BALANCE_DROPPED de la revisión a mano con texto propio y coherente con el aviso :: ' + r.error);
+    r = await plat.resolveReview('id-rs1', { withdrawn: false, by: 'jefe', confirmDropped: true });
+    ok(r.ok && M('rs1').status === 'failed' && M('rs1').phase === 'check' && /resuelta por jefe/.test(M('rs1').lastError) && U('rs1').platformMigrating !== true, 'H3: confirmado ⇒ vuelve a "failed" con la constancia de quién la resolvió');
+    al = nHand();
+    await plat.migrationTick();
+    ok(M('rs1').status === 'failed' && nHand() === al, 'H2: ya resuelta a mano ⇒ el tick NO la vuelve a mandar a revisión (marca `healSeenAt`)');
+    r = await plat.migrateUser('id-rs1', { force: true });
+    ok(r.status === 'done' && U('rs1').platform === 'partner' && dpN('rs1').length === 0 && M('rs1').oldTransferId === 'T-rs1', 'H3: después se muda normal (con $0; el monto real lo carga la persona a mano)');
+    let sR = await plat.migrationSuspects();
+    ok(!sR.suspects.some((x) => x.username === 'rs1') && sR.resolvedByHand >= 1, 'H3: ya terminada NO queda como sospecha fuerte para siempre (cuenta en "resueltas a mano") :: ' + JSON.stringify({ rbh: sR.resolvedByHand }));
+    // libro reseteado que NO guarda el monto (0) pero sí el id del retiro: a mano, y el aviso no ofrece "sí se hizo"
+    hurt('rs7', 0, { status: 'failed', phase: 'check', amount: 0, oldBalance: 0, reference: 'vip-mig-id-rs7-r1', withdrawnAt: new Date(Date.now() - 3600000), oldTransferId: 'T-rs7' });
+    r = await plat.migrateUser('id-rs7', { trigger: 'app_open' });
+    const aRs7 = alerts.filter((x) => /RESOLVER A MANO/.test(x) && /@rs7/.test(x)).pop() || '';
+    ok(r.status === 'review' && U('rs7').platform !== 'partner' && /NO guarda el monto/.test(aRs7) && /NO respondas "sí se hizo"/.test(aRs7) && !/exactamente/.test(aRs7), 'H2: sin monto en el libro pero con id de retiro ⇒ revisión a mano con pasos propios (sin opción "sí se hizo")');
+    // la revisión NORMAL (retiro dudoso) conserva su texto de siempre
+    old.withdrawMode = 'ambiguous'; addUser('rs6', 1000);
+    r = await plat.migrateUser('id-rs6', { force: true });
+    old.bal.rs6 = 0; M('rs6').reviewAutoUntil = null;
+    r = await plat.resolveReview('id-rs6', { withdrawn: false, by: 'jefe' });
+    ok(!r.ok && r.code === 'BALANCE_DROPPED' && !r.healManual && /respondé "sí se hizo"/.test(r.error), 'H3: la revisión común (retiro dudoso) conserva el texto genérico');
+    r = await plat.resolveReview('id-rs6', { withdrawn: true, by: 'jefe' });
+    old.withdrawMode = 'ok';
+    // "sí se hizo" en la revisión a mano del H2 ⇒ carga el monto del libro con la misma reference
+    r = await plat.resolveReview('id-rs2', { withdrawn: true, by: 'jefe' });
+    ok(r.ok && M('rs2').status === 'done' && neu.bal.rs2 === 600 && dpN('rs2').length === 1 && dpN('rs2')[0][3] === 'vip-mig-id-rs2-r1' && wdN('rs2') === 0, 'H2: "sí se hizo" ⇒ se cargan los 600 con la misma reference, sin retirar de nuevo');
+
     // --- F) excepciones: el `catch` decide por lo que hizo ESTE proceso
     addUser('ex1', 100);
     const _lk3 = girox.lookupPlayer; girox.lookupPlayer = async () => { throw new Error('boom lookup'); };
@@ -612,6 +669,13 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     PM.rows.push({ id: 'pm-sus1', userId: 'id-sus1', username: 'sus1', status: 'done', phase: 'done', amount: 0, oldTransferId: 'T-viejo', startedAt: new Date(Date.now() - 600000), finishedAt: new Date() });
     const sus = await plat.migrationSuspects();
     ok(sus.strong >= 1 && sus.suspects.some((x) => x.username === 'sus1' && x.why === 'fuerte'), 'migrationSuspects: "done" con monto 0 y un retiro anterior anotado → sospecha fuerte');
+    // (auditoría, H1) terminó CON monto pero hubo un intento anterior (el cliente pudo volver a cargar antes del reintento) → débil-monto
+    PM.rows.push({ id: 'pm-sus2', userId: 'id-sus2', username: 'sus2', status: 'done', phase: 'done', amount: 5000, oldTransferId: 'T-nuevo', startedAt: new Date(Date.now() - 600000), finishedAt: new Date() });
+    PM.rows.push({ id: 'pm-sus3', userId: 'id-sus3', username: 'sus3', status: 'done', phase: 'done', amount: 5000, oldTransferId: 'T-x', startedAt: new Date(Date.now() - 5000), finishedAt: new Date() });
+    const sus2 = await plat.migrationSuspects({ limit: 2000 });
+    ok(sus2.exhaustive === false && sus2.weakAmount >= 1 && sus2.suspects.some((x) => x.username === 'sus2' && x.why === 'débil-monto') && !sus2.suspects.some((x) => x.username === 'sus3'),
+      'H1: "done" CON monto y un intento anterior (demora > 60 s) → sospecha "débil-monto"; una mudanza directa con monto no; la lista se declara NO exhaustiva');
+    ok(sus2.suspects.findIndex((x) => x.why === 'débil-monto') > sus2.suspects.findIndex((x) => x.why === 'fuerte'), 'H1: las fuertes van primero');
 
     girox.lookupPlayer = _lk; jugaygana.withdrawFromUser = _wd; girox.depositToUser = _dp; jugayganaMovements.getUserBalanceWithRetry = _bl;
   }
@@ -1123,11 +1187,11 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     };
     const routes = {}; const app = { get: (p, ...h) => { routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { routes['POST ' + p] = h[h.length - 1]; } };
     const P = { calls: [], next: [], users: {} }; // plataforma: cola de respuestas / excepciones
-    const platF = { makeBonus: async (u, amt, d, o) => { P.calls.push({ u, amt, ref: o && o.reference }); const n = P.next.shift() || { success: true, platform: P.users[u] === 'partner' ? 'partner' : undefined }; if (n.throw) throw n.throw; return n; } };
+    const platF = { makeBonus: async (u, amt, d, o) => { P.calls.push({ u, amt, ref: o && o.reference }); const n = P.next.shift() || { success: true, platform: P.users[u] === 'partner' ? 'partner' : undefined }; if (n.flip) P.users[u] = n.flip; if (n.throw) throw n.throw; return n; } };
     const T = { tx: [], alerts: [], notes: [] };
     const ctx = {
       app, FireStreak, plat: platF, authMiddleware: null, adminMiddleware: null,
-      User: { findOne: (f) => chain(() => { const pf = P.users[Object.keys(P.users).find((n) => 'id-' + n === f.id)]; return pf ? { platform: pf } : null; }) },
+      User: { findOne: (f) => chain(() => { const pf = P.users[Object.keys(P.users).find((n) => 'id-' + n === f.id)]; return pf ? (typeof pf === 'object' ? pf : { platform: pf }) : null; }) },
       Transaction: { create: async (d) => { T.tx.push(d); } },
       _platAdminOnly: (req, res) => { if (!req.user || req.user.role !== 'admin') { res.status(403).json({ error: 'Solo el administrador general' }); return false; } return true; },
       _alertMoneyAmbiguous: async (...x) => { T.alerts.push(x); }, _emitAdminOnlyChatNote: async (...x) => { T.notes.push(x); },
@@ -1171,6 +1235,27 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     q = await claim('f1b');
     ok(q.code === 200 && fs('f1b').cashRewardHolds.length === 0 && fs('f1b').totalClaimed === 8000 && T.tx.length === txB + 1 && P.calls[P.calls.length - 1].ref === 'vip-fire-rid-f1b', 'frenado en jugaygana.io: el reclamo siguiente reintenta con la MISMA reference y lo cierra (una sola vez)');
     // excepción en la JUGAYGANA vieja: frenado, sin reintento automático
+    // (auditoría) la plataforma se lee ANTES del envío: si el usuario se MUDÓ mientras el envío estaba en vuelo, o se estaba
+    // mudando, una excepción NO puede dejar el frenado como 'partner' (el reintento "seguro" por reference pagaría de nuevo lo
+    // que pudo entrar en la vieja): queda 'unknown' ⇒ espera larga y decisión de una persona.
+    mk('f1m', 'jugaygana', 4000);
+    P.next.push({ throw: new Error('socket hang up'), flip: 'partner' });
+    q = await claim('f1m');
+    ok(q.code === 409 && fs('f1m').cashRewardHolds.length === 1 && fs('f1m').cashRewardHolds[0].platform === 'unknown',
+      'fueguito: excepción y el usuario se mudó DURANTE el envío ⇒ frenado "unknown" (antes: "partner") :: ' + JSON.stringify(fs('f1m').cashRewardHolds.map((h) => h.platform)));
+    const callsM = P.calls.length;
+    q = await claim('f1m');
+    ok(q.code === 409 && P.calls.length === callsM, 'fueguito: ese frenado "unknown" NO se reintenta solo cuando el cliente vuelve a reclamar');
+    q = await resolve('f1m', fs('f1m').cashRewardHolds[0].id, false);
+    ok(q.code === 409 && q.body.code === 'SENDING_FRESH' && /20 minutos/.test(q.body.error), 'fueguito: "no entró" de un frenado "unknown" usa la espera LARGA de la vieja (20 min)');
+    mk('f1n', { platform: 'jugaygana', platformMigrating: true }, 4100);
+    P.next.push({ throw: new Error('ETIMEDOUT') });
+    q = await claim('f1n');
+    ok(q.code === 409 && fs('f1n').cashRewardHolds[0].platform === 'unknown', 'fueguito: excepción con la mudanza EN CURSO ⇒ frenado "unknown"');
+    mk('f1o', 'partner', 4200);
+    P.next.push({ throw: new Error('ETIMEDOUT') });
+    q = await claim('f1o');
+    ok(q.code === 409 && fs('f1o').cashRewardHolds[0].platform === 'partner', 'fueguito: excepción con el usuario en la MISMA plataforma antes y después ⇒ se anota esa (sin cambios)');
     mk('f1c', 'jugaygana', 3000);
     P.next.push({ throw: new Error('ECONNRESET') });
     q = await claim('f1c');

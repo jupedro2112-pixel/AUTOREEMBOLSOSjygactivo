@@ -915,6 +915,44 @@ async function _reviewToHuman(m) {
  *   · `withdrawing`              → `review` con candado (se verifica por saldo / lo define una persona).
  * Condicional al estado leído; avisa UNA vez (al convertirlo). Devuelve el resultado, o null si no había nada que sanar.
  */
+// #226 (H3): la revisión "RESOLVER A MANO" de la sanación se reconoce por este prefijo en `lastError` (sin ventana automática,
+// sin candado). Tiene sus propios textos: ahí el retiro YA se hizo y lo único dudoso es el MONTO.
+const HEAL_MANUAL = 'Sanación a mano:';
+function _isHealManual(m) { return !!m && m.status === 'review' && m.reviewAutoUntil == null && String(m.lastError || '').startsWith(HEAL_MANUAL); }
+function _healManualSteps(m, amt) {
+  // El libro no guarda el monto (quedó en 0): no hay opción "sí se hizo" (no cargaría nada).
+  if (!(Number(amt) >= MIN_MOVE_ARS)) return `Qué hacer (panel → Mudanza → En revisión): el libro NO guarda el monto del retiro. 1) Buscá en el historial de JUGAYGANA el retiro "Traslado de saldo a jugaygana.io" de @${m.username} y, en jugaygana.io, si ya tiene una carga "Saldo trasladado desde la plataforma anterior" por ese monto. 2) Respondé "NO se hizo" (NO respondas "sí se hizo": no cargaría nada), tocá "Mudar ahora" y, ya mudado, si la carga falta, cargale A MANO en jugaygana.io el monto de ese retiro.`;
+  return `Qué hacer (panel → Mudanza → En revisión): 1) Mirá en el historial de JUGAYGANA los retiros "Traslado de saldo a jugaygana.io" de @${m.username} y, en jugaygana.io, si ya tiene una carga "Saldo trasladado desde la plataforma anterior". 2) Si el retiro es de exactamente ${_money(amt)} y todavía no se le cargó: respondé "SÍ se hizo" (se carga solo; con la misma referencia no se duplica) y listo. 3) Si el retiro es por OTRO monto: respondé "NO se hizo", confirmá el aviso de que el saldo bajó (ahí es lo esperado), tocá "Mudar ahora" y, ya mudado, cargale A MANO en jugaygana.io el monto real del retiro. En ese caso NO respondas "sí se hizo": cargaría ${_money(amt)} además de tu carga manual. 4) Si no figura ningún retiro: respondé "NO se hizo".`;
+}
+/**
+ * #226 (H2): libro `failed` / `held` en fase `check` que CONSERVA la fecha de un retiro ya hecho (`withdrawnAt`) y un monto o
+ * el id de ese retiro: es la otra cara de la carrera del motor anterior (el retiro se anotó y DESPUÉS otro proceso pisó el
+ * libro a "fallida"). El motor nuevo nunca deja esa combinación sin la marca `healSeenAt`. No se arranca de cero (mudaría
+ * "lo que queda" = $0 y el retiro se pierde): va a una PERSONA (revisión sin ventana automática, sin candado, NUNCA carga
+ * sola). Un usuario que ya es `partner` no se toca (su carga entró: `platform` solo cambia después de cargar); se marca y listo.
+ */
+function _isResetAfterWithdraw(m) {
+  return !!m && (m.status === 'failed' || m.status === 'held') && m.phase === 'check' && !!m.withdrawnAt && !m.healSeenAt
+    && ((Number(m.amount) || 0) >= MIN_MOVE_ARS || !!m.oldTransferId);
+}
+const _RESET_Q = Object.freeze({ status: { $in: ['failed', 'held'] }, phase: 'check', withdrawnAt: { $ne: null }, healSeenAt: null, $or: [{ amount: { $gte: MIN_MOVE_ARS } }, { oldTransferId: { $nin: [null, ''] } }] });
+async function _healResetBook(m) {
+  if (!_isResetAfterWithdraw(m)) return null;
+  const u = await User.findOne({ id: m.userId }).select('id platform').lean();
+  if (!u || u.platform === 'partner') {
+    await PlatformMigration.updateOne({ userId: m.userId, status: m.status, phase: 'check', healSeenAt: null }, { $set: { healSeenAt: new Date() } }, { timestamps: false });
+    return null;
+  }
+  const amt = Number(m.amount) || 0;
+  const rv = await _migIf(m.userId, { status: m.status, phase: 'check', healSeenAt: null },
+    { status: 'review', reason: null, reviewAutoUntil: null, reviewIntactAt: null, healSeenAt: new Date(), lastError: `${HEAL_MANUAL} figuraba fallida "sin plata movida" pero el libro guarda un retiro ya hecho en la vieja — lo define una persona` });
+  if (!rv) return Object.assign({}, _BUSY);
+  logger.warn(`[platform] SANACIÓN ${m.username}: libro ${m.status}+check con retiro anotado (${_money(amt)}) → revisión a mano`);
+  const txt = `🩹 Mudanza de @${m.username} para RESOLVER A MANO: figuraba "${m.status}" como si no se hubiera movido plata, pero el libro guarda un retiro YA HECHO en la plataforma vieja${m.oldTransferId ? ` (id ${m.oldTransferId})` : ''} y no consta la carga en jugaygana.io (el libro anota ${_money(amt)}). NO se cargó nada y la mudanza quedó frenada. ${_healManualSteps(m, amt)}`;
+  await _alert(txt);
+  await _note(m.userId, m.username, txt);
+  return { touched: false, status: 'review' };
+}
 async function _healInTransit(m) {
   if (!m || (m.status !== 'failed' && m.status !== 'held') || !TRANSIT_PHASES.includes(m.phase)) return null;
   if (m.phase === 'withdrawing') {
@@ -933,10 +971,10 @@ async function _healInTransit(m) {
   const amt = Number(m.amount) || 0;
   if (amt >= MIN_MOVE_ARS && (Number(m.wdFailAmount) >= MIN_MOVE_ARS || !m.withdrawnAt)) {
     const rv = await _migIf(m.userId, { status: m.status, phase: m.phase },
-      { status: 'review', reason: null, reviewAutoUntil: null, reviewIntactAt: null, lastError: 'Sanación: retiro de la vieja hecho y sin cargar, pero el libro no asegura el monto — lo define una persona' });
+      { status: 'review', reason: null, reviewAutoUntil: null, reviewIntactAt: null, healSeenAt: new Date(), lastError: `${HEAL_MANUAL} retiro de la vieja hecho y sin cargar, pero el libro no asegura el monto — lo define una persona` });
     if (!rv) return Object.assign({}, _BUSY);
     logger.warn(`[platform] SANACIÓN ${m.username}: libro ${m.status}+${m.phase} con monto dudoso → revisión a mano`);
-    const txt = `🩹 Mudanza de @${m.username} para RESOLVER A MANO: figuraba "${m.status}" con un retiro ya hecho en la plataforma vieja y sin cargar en jugaygana.io, pero el libro no asegura el monto (anota ${_money(amt)}). NO se cargó nada. Mirá en el historial de JUGAYGANA el retiro "Traslado de saldo a jugaygana.io" de ese usuario: si es de ${_money(amt)}, respondé "sí se hizo" en el panel → Mudanza (se carga solo); si es por otro monto, cargale ESE monto a mano en jugaygana.io y respondé "no se hizo".`;
+    const txt = `🩹 Mudanza de @${m.username} para RESOLVER A MANO: figuraba "${m.status}" con un retiro ya hecho en la plataforma vieja y sin cargar en jugaygana.io, pero el libro no asegura el monto (anota ${_money(amt)}). NO se cargó nada y la mudanza quedó frenada. ${_healManualSteps(m, amt)}`;
     await _alert(txt);
     await _note(m.userId, m.username, txt);
     return { touched: false, status: 'review' };
@@ -1089,6 +1127,8 @@ async function migrateUser(userId, opts = {}) {
     if (prev.status === 'deposit_pending') return _finishDeposit(userId);
     // #226 (regla 5): `failed` / `held` con fase de tránsito = plata retirada (o a medias) sin cargar. NUNCA se arranca de cero.
     if ((prev.status === 'failed' || prev.status === 'held') && TRANSIT_PHASES.includes(prev.phase)) return _healInTransit(prev);
+    // #226 (H2): fase `check` pero con un retiro ya anotado (libro reseteado por la carrera del motor anterior) ⇒ a una persona.
+    if (_isResetAfterWithdraw(prev)) { const hr = await _healResetBook(prev); if (hr) return hr; }
     if (prev.status === 'held' && !force) {
       const autoRetry = prev.reason === 'not_in_new' || prev.reason === 'cap' || prev.reason === 'team_no_key';
       if (!autoRetry || age < HELD_RETRY_MS) return { touched: false, status: 'held', reason: prev.reason };
@@ -1456,6 +1496,13 @@ async function resolveReview(userId, { withdrawn, by, confirmDropped } = {}) {
     const b = await jugayganaMovements.getUserBalance(m.username).catch(() => null);
     if (b && b.success && Number.isFinite(Number(b.balance))) {
       if (Number(b.balance) <= wfBalance - wfAmount + 1 && confirmDropped !== true) {
+        // #226 (H3): en la revisión "RESOLVER A MANO" el retiro YA se hizo (el saldo bajado es lo esperado) y "no se hizo" es la
+        // respuesta correcta cuando el monto real es otro y se va a cargar a mano. Texto propio: el genérico mandaba a "sí se hizo".
+        if (_isHealManual(m)) {
+          return { ok: false, code: 'BALANCE_DROPPED', healManual: true, oldBalance: wfBalance, balance: Number(b.balance), amount: wfAmount,
+            confirmText: `¿Confirmás "NO se hizo"? (no se va a cargar nada solo: el monto real lo cargás vos a mano después de mudarlo)`,
+            error: `Mudanza para RESOLVER A MANO: el saldo en JUGAYGANA bajó de ${_money(wfBalance)} a ${_money(b.balance)}, que es lo esperado porque el retiro ya se había hecho. Si el retiro del historial es de exactamente ${_money(wfAmount)} y todavía no se le cargó en jugaygana.io, cancelá y respondé "SÍ se hizo" (se carga solo). Confirmá "NO se hizo" solo si el retiro es por OTRO monto (después tocá "Mudar ahora" y cargale a mano ese monto en jugaygana.io) o si no figura ningún retiro.` };
+        }
         return { ok: false, code: 'BALANCE_DROPPED', oldBalance: wfBalance, balance: Number(b.balance), amount: wfAmount,
           error: `El saldo en JUGAYGANA bajó de ${_money(wfBalance)} a ${_money(b.balance)}: es compatible con que el retiro de ${_money(wfAmount)} SÍ se hizo. Mirá el historial de JUGAYGANA: si el retiro figura, respondé "sí se hizo". Solo si estás seguro de que NO figura (el saldo bajó porque el cliente jugó o retiró) confirmá "no se hizo" de nuevo.` };
       }
@@ -1465,7 +1512,8 @@ async function resolveReview(userId, { withdrawn, by, confirmDropped } = {}) {
   const lk = await _readLock(userId); // #226 (A4): ficha leída antes de escribir
   if (wfAmount >= MIN_MOVE_ARS) _memNote(); // #226: se va a escribir una memoria
   const upd = await PlatformMigration.updateOne({ userId, status: 'review' }, { $set: { status: 'failed', phase: 'check', by: by || null, reviewAutoUntil: null, reviewIntactAt: null, lockedAt: new Date(),
-    wdFailBalance: wfAmount >= MIN_MOVE_ARS ? wfBalance : 0, wdFailAmount: wfAmount >= MIN_MOVE_ARS ? wfAmount : 0, lastError: 'Revisión: el retiro en JUGAYGANA NO se había hecho' } });
+    wdFailBalance: wfAmount >= MIN_MOVE_ARS ? wfBalance : 0, wdFailAmount: wfAmount >= MIN_MOVE_ARS ? wfAmount : 0,
+    lastError: _isHealManual(m) ? `Revisión a mano resuelta por ${by || 'una persona'}: "no se hizo" (si el retiro era por otro monto, se carga a mano)` : 'Revisión: el retiro en JUGAYGANA NO se había hecho' } });
   if (!upd || !upd.matchedCount) return { ok: false, error: 'Otro proceso ya la resolvió.' };
   await _unlockUserAs(userId, lk);
   return { ok: true, result: { status: 'failed' } };
@@ -1539,6 +1587,12 @@ async function migrationTick() {
     for (const m of hurt) {
       if (over()) break;
       await _healInTransit(m).catch((e) => logger.warn(`[platform] sanación de ${m.username}: ${e.message}`));
+    }
+    // b2') #226 (H2): fase `check` con un retiro ya anotado (libro reseteado por la carrera del motor anterior) ⇒ revisión a mano.
+    const reset = await PlatformMigration.find(_RESET_Q).limit(20).lean();
+    for (const m of reset) {
+      if (over()) break;
+      await _healResetBook(m).catch((e) => logger.warn(`[platform] sanación (libro reseteado) de ${m.username}: ${e.message}`));
     }
     // c) Plata que aparece en la vieja después de mudarse (apuesta que pagó tarde, carga que entró en el medio).
     //    #201: 5 revisiones (10 min, 1 h, 1 día, 1 semana, 1 mes) y el traslado es AUTOMÁTICO (mismo cuidado que la mudanza);
@@ -1845,18 +1899,36 @@ async function listWdGaps() {
  * (Los que todavía NO volvieron a entrar quedaron `failed` + fase `withdrawn`: esos los repara solo `_healInTransit`.)
  */
 async function migrationSuspects({ limit = 300 } = {}) {
-  const rows = await PlatformMigration.find({ status: 'done', amount: { $lt: MIN_MOVE_ARS } })
-    .select('userId username amount oldBalance oldTransferId reference round startedAt withdrawnAt finishedAt trigger').sort({ finishedAt: -1 }).limit(20000).lean();
+  const SEL = 'userId username amount oldBalance oldTransferId reference round startedAt withdrawnAt finishedAt trigger healSeenAt by';
+  const rows = await PlatformMigration.find({ status: 'done', amount: { $lt: MIN_MOVE_ARS } }).select(SEL).sort({ finishedAt: -1 }).limit(20000).lean();
+  // #226 (H1): la lista NO es exhaustiva. Si entre el retiro perdido y el reintento el cliente volvió a cargar en la vieja, la
+  // mudanza terminó CON monto (el de la carga nueva) y con el id del retiro nuevo: no deja la huella de arriba. Lo único que
+  // queda es que hubo un intento anterior (demora > 60 s; `attempts` se pone en 0 al terminar, no sirve). Sospecha `débil-monto`:
+  // mirar en JUGAYGANA si ese usuario tiene MÁS DE UN retiro "Traslado de saldo a jugaygana.io".
+  const rowsAmt = await PlatformMigration.find({ status: 'done', amount: { $gte: MIN_MOVE_ARS } }).select(SEL).sort({ finishedAt: -1 }).limit(20000).lean();
   const out = [];
+  let resolvedByHand = 0;
+  const gapOf = (m) => ((m.finishedAt && m.startedAt) ? (new Date(m.finishedAt).getTime() - new Date(m.startedAt).getTime()) : 0);
   for (const m of rows) {
-    const gap = (m.finishedAt && m.startedAt) ? (new Date(m.finishedAt).getTime() - new Date(m.startedAt).getTime()) : 0;
+    const gap = gapOf(m);
     const why = m.oldTransferId ? 'fuerte' : (gap > 60000 ? 'débil' : null);
-    if (why) out.push(Object.assign({ why, gapSec: Math.round(gap / 1000) }, m));
+    if (!why) continue;
+    // #226 (H3): pasó por la revisión "RESOLVER A MANO" de la sanación ⇒ una persona ya la miró y la resolvió: no es sospecha.
+    if (m.healSeenAt) { resolvedByHand++; continue; }
+    out.push(Object.assign({ why, gapSec: Math.round(gap / 1000) }, m));
   }
-  out.sort((a, b) => (a.why === b.why ? 0 : (a.why === 'fuerte' ? -1 : 1)));
-  const pending = await PlatformMigration.countDocuments({ status: { $in: ['failed', 'held'] }, phase: { $in: TRANSIT_PHASES } });
+  for (const m of rowsAmt) {
+    const gap = gapOf(m);
+    if (gap <= 60000) continue;
+    if (m.healSeenAt) { resolvedByHand++; continue; }
+    out.push(Object.assign({ why: 'débil-monto', gapSec: Math.round(gap / 1000) }, m));
+  }
+  const rank = { fuerte: 0, 'débil': 1, 'débil-monto': 2 };
+  out.sort((a, b) => rank[a.why] - rank[b.why]);
+  const pending = (await PlatformMigration.countDocuments({ status: { $in: ['failed', 'held'] }, phase: { $in: TRANSIT_PHASES } }))
+    + (await PlatformMigration.countDocuments(_RESET_Q));
   const gaps = await listWdGaps(); // #226 (N1-iii)
-  return { memoryGaps: gaps, gapOpen: gaps.length, strong: out.filter((x) => x.why === 'fuerte').length, weak: out.filter((x) => x.why === 'débil').length, healPending: pending, suspects: out.slice(0, Math.min(2000, Math.max(1, Number(limit) || 300))) };
+  return { memoryGaps: gaps, gapOpen: gaps.length, strong: out.filter((x) => x.why === 'fuerte').length, weak: out.filter((x) => x.why === 'débil').length, weakAmount: out.filter((x) => x.why === 'débil-monto').length, resolvedByHand, exhaustive: false, healPending: pending, suspects: out.slice(0, Math.min(2000, Math.max(1, Number(limit) || 300))) };
 }
 /** #226 (N1-iii): una persona ya miró la marca de "saldo menor al esperado" de esa mudanza ⇒ sale del contador (los datos quedan). */
 async function ackWdGap(userId, by) {
@@ -1894,6 +1966,6 @@ module.exports = {
   // mudanza
   migrateUser, migrateInBackground, resolveReview, migrationTick, moveOldResidual, retryResidualDeposit, resolveResidual, lockOldAccount,
   migrationStats, migrationAttention, migrationSuspects, ackWdGap, listWdGaps, listMigrations,
-  _internals: { _recoverStale, _healInTransit, TRANSIT_PHASES, _lockIfTransit, _bookInTransit, REVIEW_INTACT_GAP_MS, WDFAIL_WARN, ZOMBIE_SCAN, WDFAIL_RETRY_MS, WDFAIL_RETRY_MAX_MS, _wdFailWaitMs, _memMaybe, _memProbe, _memState: () => ({ any: _memAny, probedAt: _memProbedAt, notedAt: _memNotedAt }), _memReset: () => { _memAny = null; _memProbedAt = 0; _memNotedAt = 0; }, _memNote, _breakerSet: (untilMs) => { _breakerUntil = Number(untilMs) || 0; }, _zombieReset: () => { _zombieAfter = null; } }, // solo para los tests en frío (scripts/test-platform-migration.js)
+  _internals: { _recoverStale, _healInTransit, _healResetBook, _isResetAfterWithdraw, _isHealManual, HEAL_MANUAL, TRANSIT_PHASES, _lockIfTransit, _bookInTransit, REVIEW_INTACT_GAP_MS, WDFAIL_WARN, ZOMBIE_SCAN, WDFAIL_RETRY_MS, WDFAIL_RETRY_MAX_MS, _wdFailWaitMs, _memMaybe, _memProbe, _memState: () => ({ any: _memAny, probedAt: _memProbedAt, notedAt: _memNotedAt }), _memReset: () => { _memAny = null; _memProbedAt = 0; _memNotedAt = 0; }, _memNote, _breakerSet: (untilMs) => { _breakerUntil = Number(untilMs) || 0; }, _zombieReset: () => { _zombieAfter = null; } }, // solo para los tests en frío (scripts/test-platform-migration.js)
   MIGRATING_MSG
 };

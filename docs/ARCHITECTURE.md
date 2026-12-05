@@ -1321,3 +1321,87 @@ rechazado, pago doble, "entró sin anotar" (también con la base caída: marca a
 unificado, multicuenta por CUIT y titulares propios), `node scripts/test-sorteos-platform.js` (`platform.js` REAL sobre clientes
 falsos: `getPartnerPlayStats` / `getOldWagered` / `readsOldPlay` con el corte fijo; `parseRoyaltyResponse` y `_createNotifBatchFromBody`
 reales recortados del código), `node scripts/test-sorteos-front.js` (módulo de la app con un DOM simulado).
+
+---
+
+## 13. Alertas de estafa (#232, réplica del #116a de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica
+
+**Llave:** `featureFlags.fraudRadar` (`false`). **Solo lectura:** no bloquea, no frena plata, no manda avisos, sin cron.
+
+### 13.1 Piezas
+- `src/services/fraudRadar.js` — `scan(deps, {days})`, `caseFile(deps, userId)` y `evaluate(u, d, x, opts)` (PURA: recibe los datos
+  del cliente y los mapas de valores compartidos, devuelve `{score, level, reasons[]}`). `RULES` = puntos y textos. No escribe nada.
+- `server.js`, bloque `// ===== #232 ALERTAS DE ESTAFA` … `// ===== fin #232 ALERTAS DE ESTAFA =====` (el test lo recorta por esos
+  comentarios): `_fraudGate` (llave apagada → 404 `FEATURE_OFF`; no admin general → 403), `_fraudDeps()`, memoria `_fraudCache`
+  (5 min por período) y `_fraudBusy` (un escaneo a la vez por instancia).
+- `User.fraudReview` (`{status:'legit'|'watch'|null, by, at, note}`) y `User.fraudNotes` (últimas 50): lo ÚNICO que se escribe.
+  `User.deviceIds` / `User.lastDevice` los llena el medidor (§14.4).
+- Panel: `#fraudSection` + `#frCaseModal`; `loadFraud` / `renderFraud` / `openFraudCase` / `fraudReview` / `fraudBlock` / `fraudUnblock`.
+  Botones por `data-fr-act|uid|un` + listener `_frOnClick` (nada del cliente dentro de un `onclick`).
+
+### 13.2 Escaneo
+1. Candidatos: `Transaction.distinct('userId')` por `timestamp` + `PendingPayout.distinct('userId')` del período; tope
+   `MAX_CANDIDATES` = 5.000 (`truncated:true` si hubo más). Solo `role:'user'`.
+2. Plata por cliente (180 días): cargas reales (sin regalos ni fallidas), regalos (+ ruleta en plata desde `DailyRouletteSpin`),
+   retiros pedidos, transferencias del banco que lo fondearon (`BankMovement.matchStatus ∈ BANK_IDENTITY_STATES`).
+3. Cruces agrupados en Mongo (solo vuelven valores compartidos por 2+ cuentas): CUIT / CBU / `fromKey` de origen (identidad #152),
+   CBU de retiro (últimos 10 dígitos), token de avisos, `deviceIds`, `phoneKey`, referidos.
+4. `evaluate` por cliente; se listan los de 30+ puntos; los marcados `legit` no aparecen; los bloqueados van al final.
+
+### 13.3 Endpoints (después de `authMiddleware`; todos `authMiddleware, adminMiddleware, _fraudGate`)
+`GET /api/admin/fraud/alerts?days=&fresh=1` · `GET /api/admin/fraud/case/:id` · `POST /api/admin/fraud/review/:id` (`legit|watch|clear`).
+
+### 13.4 Trampas
+- **No hay datos de juego.** La regla `no_play_withdraw` solo corre si alguien inyecta `deps.stats` (hoy nadie): la JUGAYGANA vieja
+  no tiene consulta por lote y jugaygana.io comparte el cupo con las operaciones de plata. No inyectarla sin medir ese cupo.
+- Si algún día la ruleta en plata deja Transaction (`metadata.source:'daily_roulette'`), ya está excluida de los regalos (se cuenta
+  desde los giros): no sacar esa exclusión o se cuenta doble.
+- Una regla nueva va en `RULES` + `evaluate` (pura, con su caso en `scripts/test-fraud-radar.js`). Si necesita un cruce nuevo,
+  agruparlo en Mongo como los demás (`_sharedBy`), no traer colecciones enteras.
+- Esto es una ALERTA para que mire una persona: no colgarle bloqueos ni frenos automáticos sin que el owner lo pida (y, si lo pide,
+  detrás de otra llave apagada).
+- Test: `node scripts/test-fraud-radar.js`.
+
+## 14. Datos IA + medidor de uso (#233, réplica del #116b de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica
+
+**Llave:** `featureFlags.datosIa` (`false`). **No usa inteligencia artificial** ni `Config['aiconfig']`: agregaciones + reglas.
+
+### 14.1 Piezas
+- `src/services/datosIaService.js` — `analyze` (por fechas, día / semana / mes), `compare` (contra "la otra página"), `project`
+  (panorama de inversión), `dailyRetained` (cierre diario de la base retenida), `review` (proyección vs. real). Solo lee; los
+  modelos le llegan por parámetro (`_datosIaModels()`).
+- `server.js`, bloque `// ===== #233 DATOS IA` … `// ===== fin #233 DATOS IA =====`.
+- Modelos nuevos: `AppSession` (una por sesión de uso, TTL 180 d) y `DatosIaSnapshot` (historial de cálculos, TTL 2 años).
+- Config propias (claves en minúsculas): `usdtrate`, `adspend`, `adspendtotal`, `otherpagestats`, `projectioncalibration`,
+  `datosiapin`. Se leen / escriben con **`_diaGet` / `_diaSet` (estrictos: tiran si la base falla)**, no con `getConfig` / `setConfig`.
+- Panel: `#datosIaSection` (clase `.dia`, estilos propios bajo `.dia`), funciones `dia*` / `_dia*`. `_diaKpi(label, val, sub, delta)`
+  es UNA sola definición compartida con Sorteos.
+
+### 14.2 Permisos
+`app.use('/api/admin/datos-ia', authMiddleware, adminMiddleware, compuerta)`: llave apagada → 404 `FEATURE_OFF`; no admin general →
+403; con clave cargada y sin `x-datos-pin` correcto → 423 `PIN_REQUIRED`; 6 fallos → 429 `PIN_LOCKED` 15 min (por usuario del panel,
+por proceso). Las rutas de adentro NO repiten middlewares. `GET/POST /api/admin/datos-ia-pin` queda FUERA de esa compuerta (otro
+path) y lleva la suya: cargar / cambiar / quitar la clave exige llave prendida, admin general y la clave ACTUAL si ya hay una.
+La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
+
+### 14.3 Endpoints
+`/usdt` (GET, `?fetch=1` = criptoya; POST manual) · `/analysis` · `/spend` · `/spend-total` · `/other` · `/compare` (solo `otherId`) ·
+`/projection` · `/daily` · `/history` · `/history/:id` · `/history/:id/review` · `/history/:id/note` · `/calibration`.
+
+### 14.4 Medidor (`POST /api/activity/ping`, `public/js/activity.js`)
+- Corre con `datosIa` **o** `fraudRadar`. Con las dos apagadas la ruta responde `{ok:false, off:true}` sin tocar la base y la app no
+  llama: `GET /api/config/access` devuelve `features.activity` y `activity.js` solo avisa si es `true`.
+- Solo `role:'user'`. Guarda `User.lastDevice` y `User.deviceIds` (últimos 6; índice sparse). `AppSession` solo con `datosIa`
+  (pausa > 3 min = sesión nueva; **no es atómico**: dos avisos simultáneos del mismo usuario pueden abrir dos sesiones — es
+  estadística, no plata).
+- Bonos vigentes del informe: `_diaPromoConfig()` (bono app hgcash, bono general #224 "va el mayor", reembolsos, ruleta).
+
+### 14.5 Trampas
+- La ruleta en plata se cuenta desde `DailyRouletteSpin` (`status:'credited'`), no desde Transaction (acá no deja); `PROMO_TX`
+  excluye `metadata.source:'daily_roulette'`. Si se replica algo que haga dejar Transaction a la ruleta, no sacar esa exclusión.
+- "Retiros" incluye los rechazados y devueltos (igual que en V): el netwin del informe puede quedar algo por debajo del real.
+- `adspend` / `otherpagestats` son listas que se leen, modifican y guardan enteras: dos admins guardando a la vez pueden pisarse
+  (solo el admin general escribe ahí).
+- Un bono automático NUEVO de la carga tiene que sumarse a `_diaPromoConfig` si se quiere que el panorama lo considere.
+- Los comentarios marcadores de los dos bloques y el orden (Funciones → #232 → #233 → Sorteos) los usan los tests: no renombrarlos.
+- Test: `node scripts/test-datos-ia.js`.

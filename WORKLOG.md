@@ -8,6 +8,96 @@
 
 ## Sesión 2026-12-05
 
+### 233. 🧠 Datos IA + medidor de uso de la app — réplica del #116b de VIPCARGASANTINOagostonuevo, adaptada — APAGADO de fábrica — PWA v84 · admin-sw v98
+- **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** Llave `datosIa` (`featureFlags`, COMANDOS → 🧩 Funciones nuevas, solo admin
+  general), **`false` de fábrica**. Apagada: el ítem del menú no se ve, las 17 rutas `/api/admin/datos-ia/*` responden
+  `404 {code:'FEATURE_OFF'}` sin leer la base, el medidor no escribe y **la app del cliente no manda ni un pedido**.
+- **NO usa inteligencia artificial** (el nombre viene de la app de origen): son agregaciones de Mongo + reglas
+  (`src/services/datosIaService.js`). No llama a ninguna IA ni usa `Config['aiconfig']`: **costo de IA = $0**. Lo único que sale a
+  internet es la cotización del USDT (criptoya, pública, sin clave) y **solo** cuando el admin aprieta "⟳ Automático".
+- **Solo lectura sobre la operación:** no mueve plata, no toca usuarios, cargas, retiros ni bonos. Escribe únicamente lo suyo:
+  `DatosIaSnapshot` (historial, TTL 2 años), `AppSession` (medidor, TTL 180 días) y sus Config (`usdtrate`, `adspend`, `adspendtotal`,
+  `otherpagestats`, `projectioncalibration`, `datosiapin`).
+- **Qué trae (sección 🧠 Datos IA 🔒, solo admin general):** Panorama de inversión (proyección con gasto en pauta), Cierre de ayer
+  (base retenida), Análisis por fechas (día / semana / mes, por campaña), Comparativa con "la otra página" (números cargados a mano)
+  e Historial con notas, revisión contra lo real y ajuste. Todo se puede ver en pesos o en USDT.
+- **Clave propia (opcional):** COMANDOS → 🔒 Clave de Datos IA (la tarjeta aparece solo con la llave prendida). Se guarda **solo la
+  huella bcrypt** en `Config['datosiapin']`; viaja en el header `x-datos-pin` (la pestaña la recuerda en `sessionStorage`).
+  6 claves malas ⇒ 15 min bloqueado por usuario del panel. Si se olvida: borrar el doc `datosiapin` de la colección `configs`.
+- **Medidor** (`POST /api/activity/ping`, `public/js/activity.js`): con `datosIa` **o** `fraudRadar` prendidas la app avisa 1 vez por
+  minuto mientras está abierta y visible. Guarda en el usuario `lastDevice` (modelo / sistema) y `deviceIds` (ID propio del celular,
+  últimos 6); las sesiones (`AppSession`, pausa > 3 min = sesión nueva) solo con `datosIa`. La app sabe si tiene que avisar por
+  `GET /api/config/access` → `features.activity` (ya lo pedía al abrir: no hay pedido nuevo con todo apagado).
+- **Diferencias deliberadas con V (#116b):**
+  1. Clave: V guarda sha256 sin sal y deja cambiarla sin saber la actual → acá **bcrypt + pide la clave actual** para cambiar / quitar,
+     y la base caída da error (en V "base caída" = "sin clave" = sección abierta).
+  2. Configs: V usa `getConfig`/`setConfig`, que se tragan los errores (un corte de base al guardar el gasto pisaba la lista con una
+     vacía) → acá `_diaGet` / `_diaSet` estrictos.
+  3. Medidor: en V la app avisa siempre y el server descarta → acá la app no llama con todo apagado; un usuario del panel no se mide;
+     los datos del teléfono se validan como texto / número (no entran objetos a la base).
+  4. Bonos vigentes del informe (`_diaPromoConfig`) con los de ESTA app: bono app hgcash (1ª carga + todas las cargas con su
+     vencimiento), bono general de carga #224 ("va el mayor, nunca se suman"), rangos de reembolso y ruleta.
+  5. Ruleta: acá los premios en plata NO dejan Transaction → se cuentan desde `DailyRouletteSpin` (`status:'credited'`) como regalo
+     tipo `roulette`; las Transaction con `metadata.source:'daily_roulette'` quedan excluidas para no contar doble si algún día existen.
+  6. Comparativa: solo contra una entrada GUARDADA (`otherId`), no números sueltos en el pedido. Fechas validadas (un parámetro que
+     no es texto = 400, no 500). Panel: fechas en hora argentina (#188), ids escapados.
+- **Limitación heredada de V (no corregida, para no cambiar los números entre apps):** "retiros" suma las Transaction de retiro,
+  incluidos los rechazados y devueltos (la devolución `payout_refund` no cuenta como carga) ⇒ con muchos retiros rechazados el
+  netwin del informe queda algo por debajo del real. Las sesiones del día en curso pueden no entrar en un análisis que termina "hoy".
+- **Costo con la llave prendida:** IA $0. Base: 1 lectura + 1–3 escrituras chicas por aviso (1 por minuto por cada app abierta);
+  cada análisis / panorama / cierre son agregaciones sobre `transactions` del período (hasta 400 días) — corren solo cuando el admin
+  abre o recalcula, no hay motor ni cron.
+- **Al desplegar se crean solos** (al arrancar): el índice `users.deviceIds` (sparse) y las colecciones `appsessions` /
+  `datosiasnapshots` con sus índices. No hay migración de datos.
+- **Verificación:** `node scripts/test-datos-ia.js` (81; control por mutación: 9 mutaciones, todas detectadas) + e2e local
+  (server real + mongod en memoria, 68 verificaciones entre las dos funciones). **No verificado:** el panel en un navegador real
+  (los gráficos y tablas de la sección no se abrieron en pantalla), la cotización contra criptoya real, el comportamiento con el
+  volumen de producción (tiempos de las agregaciones) y dos instancias a la vez.
+- Archivos: `server.js` (bloque `// ===== #233 DATOS IA` … `// ===== fin #233 DATOS IA =====`), `src/services/datosIaService.js`,
+  `src/models/{AppSession,DatosIaSnapshot,User}.js`, `src/services/featureFlags.js`, `public/js/activity.js`, `public/index.html`,
+  `public/firebase-messaging-sw.js`, `public/adminprivado2026/{index.html,admin.js,admin.css}`, `public/admin-sw.js`,
+  `scripts/test-datos-ia.js`. Detalle: `docs/ARCHITECTURE.md` §14.
+
+### 232. 🚨 Alertas de estafa — réplica del #116a de VIPCARGASANTINOagostonuevo, adaptada (identidad bancaria del #152) — APAGADO de fábrica — admin-sw v98
+- **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** Llave `fraudRadar` (`featureFlags`), **`false` de fábrica**. Apagada: el ítem
+  del menú no se ve y las 3 rutas responden `404 {code:'FEATURE_OFF'}` sin consultar nada.
+- **Solo MUESTRA. No bloquea, no frena cargas ni retiros, no cambia bonos, no manda mensajes ni Telegram, no tiene motor ni cron.**
+  Lo único que escribe son dos campos del usuario cuando una persona marca una revisión: `User.fraudReview` y `User.fraudNotes`.
+  Bloquear / desbloquear desde la sección usa los botones de siempre (`/api/admin/users/:id/block|unblock`, con motivo).
+- **Qué hace** (`src/services/fraudRadar.js`, sección 🚨 Alertas de estafa, solo admin general): revisa a cada cliente que cargó o
+  pidió retirar en el período (7 / 30 / 90 / 180 días; tope 5.000 clientes por escaneo, avisa si hubo más) con reglas que suman
+  puntos — 30 a 59 = riesgo medio, 60+ = alto:
+  mismo titular bancario que otras cuentas 30 · retiran al mismo CBU 35 · mismo celular (token de avisos o ID propio) 40 · mismo
+  teléfono 35 · 3+ titulares distintos le cargan 20 · retira a nombre de otra persona 30 · regalos ≥ 80% de lo cargado y pide
+  retirar 25 · cuenta de menos de 7 días con retiro grande 10 · carga y pide retirar un monto parecido en < 2 h 15 · referidos
+  desde su mismo celular 30 · sin teléfono verificado 5 (solo suma si hay otra señal).
+  "🔍 Ver caso" abre la ficha: quién le cargó, a quién retira, movimientos y cuentas vinculadas. Marcar "✅ Es legítimo" lo saca de
+  la lista; "👁 Observar" lo deja marcado.
+- **Integración con lo que ya había (no se duplicó):** el titular bancario usa la MISMA identidad y estados del anti-multicuenta
+  #152 (`BANK_IDENTITY_STATES`, CUIT > CBU > `fromKey`; el caso llama a `_bankMultiAccountForUser`). El cartel de multicuenta de la
+  ficha del usuario (`/fraud-check`) y "Cuentas sospechosas" no se tocaron. La auditoría #132 es de calidad de atención: no se cruza.
+- **Diferencias deliberadas con V (#116a):**
+  1. Regla `bank_dep_shared` por identidad #152 en vez del CBU crudo de V; regla nueva `phone_shared` (mismo `phoneKey`).
+  2. **Sin la regla "retira casi sin jugar"** y sin datos de juego: en V consulta la plataforma por cada cliente; acá la JUGAYGANA
+     vieja no tiene consulta por lote y la de jugaygana.io comparte el cupo con las operaciones de plata. El servicio la soporta
+     (`deps.stats`) pero nadie la inyecta. Consecuencia: "retiró más de lo que cargó" NO alerta por sí solo.
+  3. Sin `User.fraudFlags` (en V nadie lo escribe). Cargas / regalos excluyen las Transaction fallidas o canceladas; la ruleta en
+     plata se suma desde `DailyRouletteSpin`.
+  4. Escaneo: candidatos por `Transaction.timestamp` (indexado), cruces agrupados en Mongo, un solo escaneo a la vez por instancia,
+     memoria de 5 min ("🔄" fuerza uno nuevo, como mucho 1 por minuto).
+  5. Panel: los botones NO llevan el usuario dentro del `onclick` (V sí): van en `data-fr-*` con un solo listener. El caso muestra el
+     teléfono enmascarado (`•••1234`) y solo sirve para `role:'user'`.
+- **Costo con la llave prendida:** IA $0 (no usa). Cada escaneo = ~12 consultas / agregaciones sobre `transactions`,
+  `pendingpayouts`, `bankmovements`, `users` y `dailyroulettespins`, solo cuando el admin abre la sección o aprieta 🔄.
+  Además prende el medidor de la app (ver #233): 1 aviso por minuto por app abierta, para guardar el ID del celular.
+- **Verificación:** `node scripts/test-fraud-radar.js` (60; control por mutación: 6 mutaciones, todas detectadas) + e2e local.
+  **No verificado:** el panel en un navegador real, tiempos con el volumen de producción, falsos positivos sobre datos reales
+  (conviene mirar la lista unos días antes de actuar sobre ella).
+- Archivos: `server.js` (bloque `// ===== #232 ALERTAS DE ESTAFA` … `// ===== fin #232 ALERTAS DE ESTAFA =====`),
+  `src/services/fraudRadar.js`, `src/models/User.js`, `src/services/featureFlags.js`, `public/adminprivado2026/{index.html,admin.js,admin.css}`,
+  `scripts/test-fraud-radar.js`; `scripts/test-registration-mode.js` y `scripts/test-sorteos-rules.js` (lista de llaves). Detalle:
+  `docs/ARCHITECTURE.md` §13.
+
 ### 231. 👤 Registro SÓLO CON INVITACIÓN (apagado de fábrica) + llave "Notificaciones automáticas de siempre" en 🧩 Funciones nuevas — réplica del #115 de VIPCARGASANTINOagostonuevo, adaptada — PWA v83 · admin-sw v97
 - **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** El registro nace ABIERTO (con SMS, como siempre) y la llave nueva nace
   PRENDIDA (las notificaciones automáticas siguen saliendo como hoy). Lo único que se ve tras el deploy: una tarjeta nueva y un

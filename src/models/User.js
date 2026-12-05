@@ -481,6 +481,17 @@ const userSchema = new mongoose.Schema({
     default: null
   },
 
+  // #232/#233 (réplica #116 de VIPCARGAS). Los cuatro campos nacen AUSENTES (`default: undefined`): un usuario nuevo se guarda
+  // exactamente igual que antes; recién aparecen cuando la función correspondiente está prendida y los escribe.
+  // `lastDevice` = último celular con el que abrió la app { os, model, w, h, dpr, app, id, at } y `deviceIds` = los últimos 6 IDs
+  // propios del celular (los manda la app en POST /api/activity/ping con `datosIa` o `fraudRadar` prendidos; las Alertas de
+  // estafa cruzan cuentas por ellos). `fraudNotes` / `fraudReview` = notas y revisión de una alerta ('legit' = revisado, no se
+  // vuelve a mostrar | 'watch' = en observación), con by/at/note de quién lo revisó. Solo los escribe POST /api/admin/fraud/review.
+  lastDevice: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  deviceIds: { type: [String], default: undefined },
+  fraudNotes: { type: [{ _id: false, at: Date, note: String }], default: undefined },
+  fraudReview: { type: mongoose.Schema.Types.Mixed, default: undefined },
+
   // =============================================
   // Etiquetas y notas internas (panel admin)
   // =============================================
@@ -538,6 +549,8 @@ userSchema.index({ installBonusClaimed: 1, installBonusClaimedAt: -1 });
 // instalación, el fraud-check de multicuenta y el logout/limpieza de tokens
 // (sin esto son COLLSCAN de toda la colección).
 userSchema.index({ 'fcmTokens.token': 1 });
+// #232: cruce de cuentas por el ID propio del celular (Alertas de estafa). Sparse: solo entran los usuarios que ya mandaron uno.
+userSchema.index({ deviceIds: 1 }, { sparse: true });
 // Audiencias de recuperación/inactividad y cron de reglas (cada 5 min):
 // countDocuments/find por role + rango de lastLogin.
 userSchema.index({ role: 1, lastLogin: 1 });

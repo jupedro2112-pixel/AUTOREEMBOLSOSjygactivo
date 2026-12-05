@@ -34,7 +34,7 @@ const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
   const F = require(path.join(root, 'src', 'services', 'featureFlags'));
   t('flags: legacyNotifs existe y nace PRENDIDO', F.DEFAULTS.legacyNotifs === true && typeof F.LABELS.legacyNotifs === 'string' && F.LABELS.legacyNotifs.length > 20);
   t('flags: sorteos sigue naciendo APAGADO', F.DEFAULTS.sorteos === false);
-  t('flags: no se agregaron llaves de funciones que acá no existen', JSON.stringify(Object.keys(F.DEFAULTS)) === JSON.stringify(['sorteos', 'legacyNotifs']));
+  t('flags: solo las llaves de funciones que existen en esta app, y legacyNotifs es la ÚNICA que nace prendida (#232/#233 sumaron fraudRadar y datosIa, apagadas)', JSON.stringify(Object.keys(F.DEFAULTS)) === JSON.stringify(['sorteos', 'legacyNotifs', 'fraudRadar', 'datosIa']) && Object.keys(F.DEFAULTS).filter((k) => F.DEFAULTS[k] === true).join() === 'legacyNotifs');
   t('flags: base sin nada guardado ⇒ legacyNotifs prendido (desplegar no cambia nada)', (await F.isOn('legacyNotifs')) === true && (await F.isOn('sorteos')) === false);
   db.features = { sorteos: true }; F.invalidate();
   t('flags: base con lo guardado ANTES de este cambio ({sorteos:true}) ⇒ legacyNotifs prendido y sorteos como estaba', (await F.isOn('legacyNotifs')) === true && (await F.isOn('sorteos')) === true);
@@ -244,7 +244,7 @@ const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
   // ===================================================================================================================
   // 5) /api/config/access y el aviso de cambios de llaves
   // ===================================================================================================================
-  const SRC_FEAT = between('const _featureHooks = [];', '\n// ===== #271 SORTEOS');
+  const SRC_FEAT = between('const _featureHooks = [];', '\n// ===== #232 ALERTAS DE ESTAFA'); // #232/#233: entre este bloque y Sorteos ahora están Alertas de estafa y Datos IA (sus tests: test-fraud-radar.js / test-datos-ia.js)
   t('server: bloque de interruptores + /api/config/access encontrado', SRC_FEAT.length > 800 && /app\.get\('\/api\/config\/access'/.test(SRC_FEAT));
   function featWorld(wld, flags) {
     const routes = {}; const state = Object.assign({ sorteos: false, legacyNotifs: true }, flags || {});
@@ -263,7 +263,7 @@ const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
   }
   w = world(); let fw = featWorld(w);
   res = mkRes(); await fw.routes['GET /api/config/access']({}, res);
-  t('/api/config/access de fábrica: registro open, sin aviso, sorteos apagado, sin caché', res.body.registrationMode === 'open' && res.body.registerInviteText === null && res.body.features.sorteos === false && res.headers['Cache-Control'] === 'no-store');
+  t('/api/config/access de fábrica: registro open, sin aviso, sorteos apagado, sin caché', res.body.registrationMode === 'open' && res.body.registerInviteText === null && res.body.features.sorteos === false && res.body.features.activity === false && res.headers['Cache-Control'] === 'no-store');
   t('/api/config/access no publica llaves internas (legacyNotifs)', !('legacyNotifs' in res.body.features));
   w.cfg.registrationMode = 'invite'; await w.api.getRegistrationMode(true);
   res = mkRes(); await fw.routes['GET /api/config/access']({}, res);

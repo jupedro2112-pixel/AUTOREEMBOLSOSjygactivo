@@ -64,6 +64,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - `src/services/featureFlags.js` — interruptores (#225): `sorteos` (función nueva, APAGADA de fábrica) y `legacyNotifs` (#231: las notificaciones
   automáticas de siempre — reglas, encuesta y plantillas programadas —, **PRENDIDA de fábrica**; no copiar ese patrón para una función nueva).
   `src/services/sorteos.js` — reglas de los sorteos.
+- `src/services/fraudRadar.js` — Alertas de estafa (#232, llave `fraudRadar`, APAGADA de fábrica). `src/services/datosIaService.js` +
+  `src/models/{AppSession,DatosIaSnapshot}.js` — Datos IA y medidor de uso (#233, llave `datosIa`, APAGADA de fábrica). Detalle en
+  `docs/ARCHITECTURE.md` §13 y §14.
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#202; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
 - `src/services/platform.js` — fachada de plataforma + motor de mudanza (#197). `src/services/giroxService.js` — cliente de la
   Partner API (jugaygana.io). `src/models/PlatformMigration.js` — libro de la mudanza.
@@ -155,6 +158,17 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   lote; la vieja cada 6 h por jugador, cola por último intento con espera creciente) y **nunca baja**: una lectura menor o sin totales
   (`plat.getOldWagered` → `code:'empty'`) es una lectura fallida, no un 0. La huella del 1° premio espera la lectura final de todos
   (`stat.final`). Detalle en `docs/ARCHITECTURE.md` §12. Tests: `node scripts/test-sorteos-{rules,server,platform,front}.js`.
+- **Alertas de estafa (#232) y Datos IA (#233) — réplica del #116 de VIPCARGAS, APAGADAS de fábrica:** llaves `fraudRadar` /
+  `datosIa`. Las dos son de SOLO LECTURA: no mueven plata, no bloquean, no frenan cargas ni retiros, no tienen motor. **No colgarles
+  acciones automáticas sin que el owner lo pida** (y entonces, detrás de otra llave apagada). "Datos IA" NO usa inteligencia
+  artificial ni `Config['aiconfig']`. Sus Config se leen / escriben con `_diaGet` / `_diaSet` (estrictos), no con `getConfig` /
+  `setConfig`. El medidor (`POST /api/activity/ping`) corre con cualquiera de las dos llaves y la app solo avisa si
+  `/api/config/access` dice `features.activity:true`. La ruleta en plata se cuenta desde `DailyRouletteSpin`, no desde Transaction
+  (`metadata.source:'daily_roulette'` está excluida: no sacarlo). Los bloques de `server.js` van entre `// ===== #232 ALERTAS DE ESTAFA`
+  … `// ===== fin #232 ALERTAS DE ESTAFA =====` y `// ===== #233 DATOS IA` … `// ===== fin #233 DATOS IA =====` (los tests los recortan
+  por esos comentarios: no renombrarlos). En el panel, los botones de Alertas de estafa van por `data-fr-*` (nada del cliente dentro
+  de un `onclick`) y `_diaKpi` es UNA sola función compartida con Sorteos. Detalle en `docs/ARCHITECTURE.md` §13 y §14.
+  Tests: `node scripts/test-fraud-radar.js` y `node scripts/test-datos-ia.js`.
 - **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin
   obligatoria) compite en la carga manual y en `hgcashAutoCarga`: `_generalBonusDecide` (ANTES de acreditar) contra el bono app / lote /
   bono del cajero; **va el mayor, nunca se suman** y si gana el general los otros no se consumen (`_genGo`). Un bono automático NUEVO de

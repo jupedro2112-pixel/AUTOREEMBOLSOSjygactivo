@@ -27037,8 +27037,10 @@ app.post('/api/admin/features', authMiddleware, adminMiddleware, async (req, res
 // Estado público (sin sesión) de las funciones que cambian lo que la PWA muestra. Mismo path que en las apps gemelas.
 app.get('/api/config/access', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const out = { registrationMode: 'open', registerInviteText: null, features: { sorteos: false } };
+  const out = { registrationMode: 'open', registerInviteText: null, features: { sorteos: false, activity: false } };
   try { out.features.sorteos = await featureFlags.isOn('sorteos'); } catch (_) {}
+  // #232/#233: ¿la app tiene que avisar su uso (POST /api/activity/ping)? Solo con Datos IA o Alertas de estafa prendidas.
+  try { out.features.activity = (await featureFlags.isOn('datosIa')) || (await featureFlags.isOn('fraudRadar')); } catch (_) {}
   // #231: modo de registro (la PWA esconde "Registrarse" si es sólo con invitación y el visitante no trae una).
   try {
     out.registrationMode = await getRegistrationMode();
@@ -27046,6 +27048,452 @@ app.get('/api/config/access', async (req, res) => {
   } catch (_) {}
   res.json(out);
 });
+
+// ===== #232 ALERTAS DE ESTAFA (réplica del #116 de VIPCARGASANTINOagostonuevo, adaptada — src/services/fraudRadar.js) =====
+// ============================================================
+// Reglas que cruzan los datos (multicuenta por banco, celular y teléfono, terceros que cargan, retiro a nombre de otro, abuso de
+// regalos, ciclo carga→retiro, granja de referidos) y suman PUNTAJE por cliente con la evidencia.
+// SOLO LECTURA / ALERTA: nada de acá mueve plata, bloquea, corta cargas o retiros ni cambia bonos. Bloquear lo decide una persona
+// con el /api/admin/users/:id/block de siempre. Lo único que se escribe es la revisión del caso (`User.fraudReview` / `fraudNotes`).
+// INTERRUPTOR: `featureFlags.fraudRadar` (COMANDOS → 🧩 Funciones nuevas), APAGADO de fábrica ⇒ 404 FEATURE_OFF y ninguna consulta.
+// Sin crons ni motores: el escaneo corre solo cuando el admin general abre la sección (memoria de 5 min por instancia).
+// No duplica el anti-multicuenta #152: usa su misma identidad bancaria (`BANK_IDENTITY_STATES`, `_bankMultiAccountForUser`).
+const fraudRadar = require('./src/services/fraudRadar');
+let _fraudCache = { at: 0, days: 0, data: null };
+let _fraudBusy = null; // { days, p }: un solo escaneo a la vez por instancia (dos clics seguidos comparten el mismo)
+const _fraudDeps = () => ({ User, Transaction, PendingPayout, BankMovement, DailyRouletteSpin, bankStates: BANK_IDENTITY_STATES, bankMulti: (uid) => _bankMultiAccountForUser(uid, { withBlocked: true }) });
+const _fraudGate = async (req, res, next) => {
+  try {
+    if (!(await featureFlags.isOn('fraudRadar'))) return res.status(404).json({ error: 'Alertas de estafa está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
+    if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    next();
+  } catch (_) { res.status(500).json({ error: 'Error del servidor' }); }
+};
+app.get('/api/admin/fraud/alerts', authMiddleware, adminMiddleware, _fraudGate, async (req, res) => {
+  try {
+    const days = Math.max(1, Math.min(180, parseInt(req.query.days, 10) || 30));
+    // 5 min de memoria; 'fresh' fuerza, pero no más de 1 escaneo por minuto.
+    if (_fraudCache.data && _fraudCache.days === days && Date.now() - _fraudCache.at < (req.query.fresh ? 60 * 1000 : 5 * 60 * 1000)) return res.json(Object.assign({ cached: true }, _fraudCache.data));
+    // Sin datos de juego (`deps.stats`): la JUGAYGANA vieja no tiene consulta por lote y la de jugaygana.io comparte su cupo con
+    // las cargas y los retiros. Las reglas que miran "jugó poco" se evalúan solo con la plata (el servicio lo contempla).
+    if (!_fraudBusy || _fraudBusy.days !== days) {
+      const p = fraudRadar.scan(_fraudDeps(), { days }).then((data) => {
+        data.rules = fraudRadar.RULES; data.generatedAt = new Date().toISOString();
+        _fraudCache = { at: Date.now(), days, data };
+        return data;
+      });
+      _fraudBusy = { days, p };
+      p.catch(() => {}).then(() => { if (_fraudBusy && _fraudBusy.p === p) _fraudBusy = null; });
+    }
+    res.json(await _fraudBusy.p);
+  } catch (e) { logger.error('[fraude] alerts: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.get('/api/admin/fraud/case/:id', authMiddleware, adminMiddleware, _fraudGate, async (req, res) => {
+  try {
+    const c = await fraudRadar.caseFile(_fraudDeps(), String(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Cliente no encontrado' });
+    res.json(c);
+  } catch (e) { logger.error('[fraude] caso: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Revisión de una alerta: 'legit' (revisado: no se vuelve a mostrar) | 'watch' (en observación) | 'clear' (borra la revisión).
+// Solo anota: no bloquea ni cambia nada más de la cuenta.
+app.post('/api/admin/fraud/review/:id', authMiddleware, adminMiddleware, _fraudGate, async (req, res) => {
+  try {
+    const st = String((req.body && req.body.status) || ''); if (!['legit', 'watch', 'clear'].includes(st)) return res.status(400).json({ error: 'Estado inválido.' });
+    const note = (req.body && typeof req.body.note === 'string') ? req.body.note.trim().slice(0, 300) : '';
+    const at = new Date();
+    const line = `[${req.user.username}] ${st === 'legit' ? 'revisado: legítimo' : (st === 'watch' ? 'en observación' : 'revisión borrada')}${note ? ' — ' + note : ''}`;
+    const r = await User.updateOne({ id: String(req.params.id), role: 'user' },
+      { $set: { fraudReview: { status: st === 'clear' ? null : st, by: req.user.username, at, note } }, $push: { fraudNotes: { $each: [{ at, note: line }], $slice: -50 } } });
+    if (!(r.matchedCount || r.n)) return res.status(404).json({ error: 'Cliente no encontrado' });
+    _fraudCache = { at: 0, days: 0, data: null };
+    logger.info(`[fraude] ${req.user.username} marcó ${req.params.id} como ${st}`);
+    res.json({ success: true });
+  } catch (e) { logger.error('[fraude] review: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Al apagar la función se suelta lo que quedó en memoria (en la instancia que recibió el guardado; en las demás vence solo).
+onFeaturesChanged((info) => { if (info && info.changed.includes('fraudRadar') && !info.after.fraudRadar) { _fraudCache = { at: 0, days: 0, data: null }; } });
+// ===== fin #232 ALERTAS DE ESTAFA =====
+
+// ===== #233 DATOS IA (réplica del #116 de VIPCARGASANTINOagostonuevo, adaptada — src/services/datosIaService.js) =====
+// ============================================================
+// Análisis del negocio con los datos de la base: análisis por fechas, comparativa con "la otra página" (números a mano), panorama
+// de inversión, cierre diario de la base retenida e historial / calibración. NO USA INTELIGENCIA ARTIFICIAL (el nombre viene de la
+// app de origen): no llama a ninguna IA ni usa `Config['aiconfig']`; lo único que sale a internet es la cotización del USDT, y solo
+// cuando el admin aprieta "traer cotización" (criptoya, pública, sin clave).
+// SOLO LECTURA sobre la operación: no mueve plata ni toca usuarios, cargas, retiros o bonos. Escribe únicamente lo suyo:
+// `DatosIaSnapshot` (historial), `AppSession` (medidor) y sus Config (`usdtRate`, `adSpend`, `adSpendTotal`, `otherPageStats`,
+// `projectionCalibration`, `datosiapin`).
+// INTERRUPTOR: `featureFlags.datosIa` (COMANDOS → 🧩 Funciones nuevas), APAGADO de fábrica ⇒ todas las rutas 404 FEATURE_OFF.
+// Permisos: SOLO admin general y, si está cargada, la CLAVE propia (`Config['datosiapin']` = hash bcrypt; header `x-datos-pin`).
+// MEDIDOR de uso (POST /api/activity/ping): la app avisa una vez por minuto mientras está abierta. Corre con `datosIa` O
+// `fraudRadar` prendidos (el radar usa el ID del celular); con las dos apagadas la app ni siquiera llama (`/api/config/access`
+// → `features.activity:false`) y la ruta responde { ok:false, off:true } sin tocar la base.
+const AppSession = require('./src/models/AppSession');
+const DatosIaSnapshot = require('./src/models/DatosIaSnapshot');
+const datosIa = require('./src/services/datosIaService');
+const _datosIaModels = () => ({ Transaction, User, RefundClaim, DailyRouletteSpin, Message, AppSession, BankMovement, PendingPayout });
+// Condiciones promocionales VIGENTES (lo que se regala hoy) para el informe y el panorama, con los bonos de ESTA app:
+//  · 1ª carga = bono app de primera carga (`getHgcashAppBonusConfig`: firstPct hasta firstCapARS + firstExcessPct del resto);
+//  · por carga = bono app de todas las cargas (`allPct`, mientras siga vigente HGCASH_APP_BONUS_20_UNTIL);
+//  · bono GENERAL de carga (#224) si está activo: como en la carga "va el mayor, nunca se suman", acá también se toma el mayor;
+//  · reembolsos = el % más alto de los rangos por tipo; ruleta = % promedio por giro de sus premios "% en la próxima carga"
+//    (los premios en plata de la ruleta se cuentan como regalo fijo, ver datosIaService).
+// Solo LEE configs. Cada bloque va en su try: una config ilegible deja ese dato en 0, no rompe el informe.
+async function _diaPromoConfig() {
+  const out = { firstDepositBonusPct: 0, autoLoadBonusPct: 0, dailyRefundPct: 0, weeklyRefundPct: 0, monthlyRefundPct: 0, installGiftPct: 0, roulettePct: 0, capArs: 0, restPct: 0, generalBonusPct: 0 };
+  try { const t = await getRefundTiers(); const mx = (k) => ['bronce', 'plata', 'oro'].reduce((m, n) => (t[n] && Number(t[n][k]) > m ? Number(t[n][k]) : m), 0); out.dailyRefundPct = mx('daily'); out.weeklyRefundPct = mx('weekly'); out.monthlyRefundPct = mx('monthly'); } catch (_) {}
+  try {
+    const hb = await getHgcashAppBonusConfig();
+    if (hb && hb.firstEnabled) { out.firstDepositBonusPct = Number(hb.firstPct) || 0; out.installGiftPct = out.firstDepositBonusPct; out.capArs = Number(hb.firstCapARS) || 0; out.restPct = Number(hb.firstExcessPct) || 0; }
+    if (hb && hb.allEnabled && Date.now() <= HGCASH_APP_BONUS_20_UNTIL.getTime()) out.autoLoadBonusPct = Number(hb.allPct) || 0;
+  } catch (_) {}
+  try {
+    const g = await getGeneralDepositBonusConfig();
+    if (g && g.active) {
+      out.generalBonusPct = Number(g.pct) || 0;
+      if (out.generalBonusPct > out.autoLoadBonusPct) out.autoLoadBonusPct = out.generalBonusPct;
+      if (out.generalBonusPct > out.firstDepositBonusPct) { out.firstDepositBonusPct = out.generalBonusPct; out.capArs = Number(g.capArs) || 0; out.restPct = Number(g.capArs) > 0 ? (Number(g.excessPct) || 0) : 0; }
+    }
+  } catch (_) {}
+  try {
+    const rc = await getRoulettePrizesConfig(); const ps = (rc && rc.prizes) || [];
+    const W = ps.reduce((s, p) => s + (Number(p.weight) || 0), 0);
+    out.roulettePct = W > 0 ? Math.round(ps.reduce((s, p) => s + (p.kind === 'bonus_pct' ? (Number(p.weight) || 0) * (Number(p.value) || 0) : 0), 0) / W * 10) / 10 : 0;
+  } catch (_) { out.roulettePct = 0; }
+  return out;
+}
+// Cotización USDT para ver todo en dólares. Manual (panel) o, SOLO si el admin lo pide (`?fetch=1`), desde criptoya (mediana del
+// "ask" de los exchanges; pública, sin clave). Si criptoya no contesta se conserva la última guardada.
+const DIA_USDT_URL = 'https://criptoya.com/api/usdt/ars/1';
+async function _diaUsdt(fetchNow) {
+  let cur = null; try { cur = (await _diaGet('usdtRate', null)) || null; } catch (_) {}
+  if (!fetchNow) return cur;
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 7000);
+    let j = null;
+    try { const r = await fetch(DIA_USDT_URL, { signal: ctl.signal, headers: { 'User-Agent': 'panel' } }); j = await r.json(); } finally { clearTimeout(tm); }
+    const vals = Object.values(j || {}).map((x) => Number(x && (x.totalAsk || x.ask))).filter((v) => v > 100 && v < 100000).sort((a, b) => a - b);
+    if (!vals.length) throw new Error('sin cotizaciones');
+    const rate = Math.round(vals[Math.floor(vals.length / 2)]);
+    const doc = { rate, updatedAt: new Date().toISOString(), source: 'criptoya (mediana de ' + vals.length + ' exchanges)' };
+    await _diaSet('usdtRate', doc); return doc;
+  } catch (e) { return cur ? { ...cur, fetchError: e.message } : { rate: 0, fetchError: e.message }; }
+}
+// Lectura / escritura ESTRICTAS de las Config de Datos IA. `getConfig` / `setConfig` se tragan los errores (devuelven el valor por
+// defecto / false): acá un corte de la base tiene que ser un ERROR, no "lista vacía" que después se guarda encima de la buena,
+// ni "sin clave" con la sección protegida.
+async function _diaGet(key, def) { const d = await Config.findOne({ key: String(key).toLowerCase() }).select('value').lean(); return (d && d.value != null) ? d.value : def; }
+async function _diaSet(key, value) { const k = String(key).toLowerCase(); await Config.findOneAndUpdate({ key: k }, { key: k, value, updatedAt: new Date() }, { upsert: true }); }
+function _diaMoneyOpts(q) { const cur = q && q.cur === 'usd' ? 'usd' : 'ars'; const usdRate = Number(q && q.usdRate) > 0 ? Number(q.usdRate) : 0; return { cur, usdRate }; }
+const _diaStr = (v, max) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, max || 60) : '');
+// CLAVE propia (además del login del panel). `Config['datosiapin']` = hash bcrypt (nunca la clave, nunca en el código). El panel
+// manda `x-datos-pin` (la guarda por pestaña). Sin clave configurada no se exige. Se carga / cambia / quita en COMANDOS → 🔒 Clave
+// de Datos IA; con una clave ya puesta, cambiarla o quitarla pide la ACTUAL. Si se olvida: borrar el doc `datosiapin` de Config.
+const DIA_PIN_KEY = 'datosiapin';
+let _datosPinCache = { at: 0, hash: null };
+async function _datosPinHash() {
+  if (Date.now() - _datosPinCache.at < 60000) return _datosPinCache.hash;
+  const h = await _diaGet(DIA_PIN_KEY, null); // si la base falla, TIRA: la ruta responde error (nunca "sin clave" por un corte)
+  _datosPinCache = { at: Date.now(), hash: (typeof h === 'string' && h.startsWith('$2')) ? h : null };
+  return _datosPinCache.hash;
+}
+// bcrypt es lento a propósito: una clave ya verificada contra ESTE hash se recuerda 10 min (por proceso) para no repetirlo en cada pedido.
+const _datosPinSeen = new Map();
+async function _datosPinOk(pin, hash) {
+  if (!pin || !hash) return false;
+  const k = crypto.createHash('sha256').update(hash + '|' + pin).digest('hex');
+  const seen = _datosPinSeen.get(k);
+  if (seen && Date.now() - seen < 10 * 60 * 1000) return true;
+  let ok = false; try { ok = await bcrypt.compare(pin, hash); } catch (_) { ok = false; }
+  if (ok) { if (_datosPinSeen.size > 50) _datosPinSeen.clear(); _datosPinSeen.set(k, Date.now()); }
+  return ok;
+}
+// 6 claves equivocadas ⇒ 15 min bloqueado (por usuario del panel, por proceso). Primero login + rol, recién después la clave.
+const _datosPinFails = new Map();
+function _datosPinLocked(req) { const f = _datosPinFails.get(String(req.user.userId)); return !!(f && f.n >= 6 && Date.now() - f.at < 15 * 60 * 1000); }
+function _datosPinFail(req) { const k = String(req.user.userId); const f = _datosPinFails.get(k); if (_datosPinFails.size > 500) _datosPinFails.clear(); _datosPinFails.set(k, { n: ((f && Date.now() - f.at < 15 * 60 * 1000) ? f.n : 0) + 1, at: Date.now() }); }
+app.use('/api/admin/datos-ia', authMiddleware, adminMiddleware, async (req, res, next) => {
+  try {
+    if (!(await featureFlags.isOn('datosIa'))) return res.status(404).json({ error: 'Datos IA está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
+    if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    const h = await _datosPinHash(); if (!h) return next();
+    if (_datosPinLocked(req)) return res.status(429).json({ error: 'Demasiados intentos. Esperá 15 minutos.', code: 'PIN_LOCKED' });
+    const pin = String(req.get('x-datos-pin') || '');
+    if (pin && await _datosPinOk(pin, h)) { _datosPinFails.delete(String(req.user.userId)); return next(); }
+    if (pin) _datosPinFail(req);
+    return res.status(423).json({ error: 'Datos IA está protegido con clave.', code: 'PIN_REQUIRED' });
+  } catch (_) { return res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.get('/api/admin/datos-ia-pin', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    const featureOn = await featureFlags.isOn('datosIa');
+    res.json({ enabled: featureOn ? !!(await _datosPinHash()) : false, canEdit: _isGeneralAdminReq(req), featureOn });
+  } catch (_) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/datos-ia-pin', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!(await featureFlags.isOn('datosIa'))) return res.status(404).json({ error: 'Datos IA está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
+    if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    const pin = (req.body && typeof req.body.pin === 'string') ? req.body.pin.trim() : '';
+    if (pin && !/^\S{4,32}$/.test(pin)) return res.status(400).json({ error: 'La clave tiene que tener entre 4 y 32 caracteres, sin espacios.' });
+    _datosPinCache = { at: 0, hash: null };
+    const h = await _datosPinHash();
+    if (h) { // ya hay una clave: cambiarla o quitarla pide la actual
+      if (_datosPinLocked(req)) return res.status(429).json({ error: 'Demasiados intentos. Esperá 15 minutos.', code: 'PIN_LOCKED' });
+      const cur = (req.body && typeof req.body.current === 'string') ? req.body.current.trim() : '';
+      if (!(await _datosPinOk(cur, h))) { if (cur) _datosPinFail(req); return res.status(423).json({ error: cur ? 'La clave actual no es correcta.' : 'Para cambiar o quitar la clave escribí la clave actual.', code: 'PIN_REQUIRED' }); }
+    }
+    await _diaSet(DIA_PIN_KEY, pin ? await bcrypt.hash(pin, 10) : '');
+    _datosPinCache = { at: 0, hash: null }; _datosPinSeen.clear();
+    logger.info(`[datos-ia] clave ${pin ? 'cargada' : 'quitada'} por ${req.user.username}`);
+    res.json({ success: true, enabled: !!pin });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.get('/api/admin/datos-ia/usdt', async (req, res) => { try { const d = await _diaUsdt(req.query.fetch === '1'); res.json({ success: true, rate: (d && Number(d.rate)) || 0, updatedAt: d && d.updatedAt || null, source: d && d.source || null, fetchError: d && d.fetchError || null }); } catch (e) { res.status(500).json({ error: 'Error' }); } });
+app.post('/api/admin/datos-ia/usdt', async (req, res) => {
+  try {
+    const rate = Math.round(Number(req.body && req.body.rate)); if (!(rate > 0) || rate > 10000000) return res.status(400).json({ error: 'Cotización inválida' });
+    await _diaSet('usdtRate', { rate, updatedAt: new Date().toISOString(), source: 'manual (' + req.user.username + ')' }); res.json({ success: true, rate });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+const DIA_REAL_DEP = { type: 'deposit', status: { $nin: ['failed', 'cancelled'] }, 'metadata.source': { $nin: datosIa.GIFT_SOURCES } };
+// Base "desde el inicio" = desde la primera carga real registrada (tope 400 días)
+async function _diaFirstDepositDate() {
+  try { const d = await Transaction.findOne(DIA_REAL_DEP).sort({ timestamp: 1 }).select('timestamp').lean(); return d ? new Date(d.timestamp) : null; } catch (_) { return null; }
+}
+// MEDIDOR: la PWA avisa cada 60 s mientras está abierta y visible. Pausa > 3 min = sesión nueva (solo con `datosIa`). También guarda
+// qué teléfono usa (`lastDevice`) y el ID propio del celular (`deviceIds`, últimos 6) que cruzan las Alertas de estafa.
+// Con las dos llaves apagadas no toca la base (solo el authMiddleware de siempre).
+app.post('/api/activity/ping', authMiddleware, async (req, res) => {
+  try {
+    const [sessOn, radarOn] = await Promise.all([featureFlags.isOn('datosIa'), featureFlags.isOn('fraudRadar')]);
+    if ((!sessOn && !radarOn) || req.user.role !== 'user') return res.json({ ok: false, off: true });
+    const userId = req.user.userId; const now = new Date(); const b = req.body || {};
+    try {
+      const d = b.device;
+      if (d && typeof d === 'object' && !Array.isArray(d)) {
+        const did = (typeof d.id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(d.id)) ? d.id : null;
+        const dev = { os: _diaStr(d.os, 10), model: _diaStr(d.model, 60), w: Math.round(Number(d.w) || 0), h: Math.round(Number(d.h) || 0), dpr: Math.round((Number(d.dpr) || 0) * 100) / 100, app: d.app === true, id: did, at: now };
+        await User.updateOne({ id: userId, $or: [{ lastDevice: null }, { 'lastDevice.model': { $ne: dev.model } }, { 'lastDevice.app': { $ne: dev.app } }, { 'lastDevice.id': { $ne: did } }, { 'lastDevice.at': { $lt: new Date(now.getTime() - 86400000) } }] }, { $set: { lastDevice: dev } });
+        if (did) await User.updateOne({ id: userId, deviceIds: { $ne: did } }, { $push: { deviceIds: { $each: [did], $slice: -6 } } });
+      }
+    } catch (_) {}
+    if (sessOn) {
+      const mode = _diaStr(b.mode, 10) || null;
+      const last = await AppSession.findOne({ userId }).sort({ lastPingAt: -1 }).select('id lastPingAt').lean();
+      if (last && now - new Date(last.lastPingAt) < 3 * 60 * 1000) {
+        await AppSession.updateOne({ id: last.id }, { $set: { lastPingAt: now, mode }, $inc: { pings: 1 } });
+      } else {
+        await AppSession.create({ id: uuidv4(), userId, username: req.user.username, dateKey: datosIa.dateKeyART(now), startedAt: now, lastPingAt: now, pings: 1, installed: b.installed === true, mode });
+      }
+    }
+    res.json({ ok: true });
+  } catch (e) { res.json({ ok: false }); }
+});
+async function _diaSnapshot(kind, by, params, result, summary) {
+  // historial — misma clase + mismos parámetros dentro de 15 min → se actualiza en vez de duplicar.
+  try {
+    const since = new Date(Date.now() - 15 * 60 * 1000);
+    const prev = await DatosIaSnapshot.findOne({ kind, createdAt: { $gte: since }, 'params.key': String(params.key) }).select('id').lean();
+    if (prev) { await DatosIaSnapshot.updateOne({ id: prev.id }, { $set: { result, summary, by } }); return prev.id; }
+    const doc = await DatosIaSnapshot.create({ id: uuidv4(), kind, by, params, summary, result });
+    return doc.id;
+  } catch (e) { logger.warn('[datos-ia] snapshot: ' + e.message); return null; }
+}
+// El gasto cargado por rango se reparte POR DÍA (monto / días del rango) y se suma sólo lo que cae dentro del período analizado.
+async function _diaSpendByDay(from, to, campaign) {
+  const byDay = {}; let total = 0;
+  try {
+    const arr = (await _diaGet('adSpend', [])) || [];
+    const camp = _diaStr(campaign, 40).toUpperCase();
+    const f = datosIa.dateKeyART(from), t = datosIa.dateKeyART(to);
+    for (const e of arr) {
+      if (!e || (camp && (e.campaign || '') !== camp)) continue;
+      if (e.to < f || e.from > t) continue;
+      const d0 = new Date(e.from + 'T12:00:00Z'), d1 = new Date(e.to + 'T12:00:00Z');
+      if (isNaN(d0) || isNaN(d1) || d1 < d0) continue;
+      const nDays = Math.max(1, Math.round((d1 - d0) / 86400000) + 1); const perDay = (Number(e.amount) || 0) / nDays;
+      for (let x = d0.getTime(); x <= d1.getTime(); x += 86400000) { const k = new Date(x).toISOString().slice(0, 10); if (k >= f && k <= t) { byDay[k] = (byDay[k] || 0) + perDay; total += perDay; } }
+    }
+  } catch (_) {}
+  return { byDay, total: Math.round(total) };
+}
+async function _diaSpendFor(from, to, campaign) { return (await _diaSpendByDay(from, to, campaign)).total; }
+const _diaYmd = (v) => { const s = _diaStr(v, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + 'T12:00:00Z')) ? s : null; };
+app.get('/api/admin/datos-ia/analysis', async (req, res) => {
+  try {
+    const q = req.query || {}; const campaign = _diaStr(q.campaign, 40);
+    const to = q.to ? new Date(_diaStr(q.to, 40)) : new Date(); const from = q.from ? new Date(_diaStr(q.from, 40)) : new Date(to.getTime() - 29 * 86400000);
+    if (isNaN(from) || isNaN(to) || from > to) return res.status(400).json({ error: 'Fechas inválidas' });
+    if ((to - from) > 400 * 86400000) return res.status(400).json({ error: 'Máximo 400 días' });
+    const sb = await _diaSpendByDay(from, to, campaign);
+    let spendByDay = sb.byDay, spend = sb.total;
+    if (Number(q.spend) > 0) { // gasto indicado a mano para el rango → se reparte parejo por día
+      spend = Number(q.spend); spendByDay = {}; const nd = Math.max(1, Math.round((to - from) / 86400000) + 1);
+      for (let x = from.getTime(); x <= to.getTime(); x += 86400000) spendByDay[datosIa.dateKeyART(new Date(x))] = spend / nd;
+    }
+    const _t0 = Date.now();
+    const out = await datosIa.analyze(_datosIaModels(), { from, to, granularity: _diaStr(q.granularity, 10), campaign, spend, spendByDay, promoConfig: await _diaPromoConfig(), ..._diaMoneyOpts(q) });
+    out.ms = Date.now() - _t0; logger.info('[datos-ia] analysis ' + out.from + '→' + out.to + ' ' + out.granularity + ' en ' + out.ms + ' ms ' + JSON.stringify(out.timings || {}));
+    const params = { key: [out.from, out.to, out.granularity, out.campaign || '', spend].join('|'), from: out.from, to: out.to, granularity: out.granularity, campaign: out.campaign, spend };
+    const summary = { registros: out.totals.registros, primerasCargas: out.totals.primerasCargas, cargas: out.totals.cargas, montoCargas: out.totals.montoCargas, netwin: out.totals.netwin, d30: out.retention.d30, pctSiguieron: out.repeat.pctSiguieron, veredicto: out.informe.veredicto.nivel };
+    const snapshotId = q.nosave ? null : await _diaSnapshot('analysis', req.user.username, params, { totals: out.totals, retention: out.retention, repeat: out.repeat, growth: out.growth, informe: out.informe }, summary);
+    res.json({ success: true, snapshotId, ...out });
+  } catch (e) { logger.error('[datos-ia] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.get('/api/admin/datos-ia/spend', async (req, res) => { try { res.json({ success: true, items: (await _diaGet('adSpend', [])) || [] }); } catch (e) { res.status(500).json({ error: 'Error' }); } });
+app.post('/api/admin/datos-ia/spend', async (req, res) => {
+  try {
+    const b = req.body || {}; const arr = (await _diaGet('adSpend', [])) || [];
+    if (b.deleteId) { await _diaSet('adSpend', arr.filter((e) => e.id !== b.deleteId)); return res.json({ success: true }); }
+    const f = _diaYmd(b.from), t = _diaYmd(b.to);
+    if (!f || !t || t < f || !(Number(b.amount) > 0)) return res.status(400).json({ error: 'Faltan fechas o monto' });
+    arr.push({ id: uuidv4(), from: f, to: t, campaign: _diaStr(b.campaign, 40).toUpperCase(), amount: Math.round(Number(b.amount)), note: _diaStr(b.note, 120), createdAt: new Date().toISOString() });
+    await _diaSet('adSpend', arr.slice(-500)); res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+app.get('/api/admin/datos-ia/other', async (req, res) => { try { res.json({ success: true, items: (await _diaGet('otherPageStats', [])) || [] }); } catch (e) { res.status(500).json({ error: 'Error' }); } });
+app.post('/api/admin/datos-ia/other', async (req, res) => {
+  try {
+    const b = req.body || {}; const arr = (await _diaGet('otherPageStats', [])) || [];
+    if (b.deleteId) { await _diaSet('otherPageStats', arr.filter((e) => e.id !== b.deleteId)); return res.json({ success: true }); }
+    const f = _diaYmd(b.from), t = _diaYmd(b.to);
+    if (!f || !t || t < f) return res.status(400).json({ error: 'Faltan las fechas' });
+    const num = (v) => { if (v == null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+    arr.push({ id: uuidv4(), label: _diaStr(b.label, 60) || 'Otra página', from: f, to: t, firstDeposits: num(b.firstDeposits), usersEntered: num(b.usersEntered), deposits: num(b.deposits), depositsSum: num(b.depositsSum), avgSessionMin: num(b.avgSessionMin), retentionPct: num(b.retentionPct), note: _diaStr(b.note, 160), createdAt: new Date().toISOString() });
+    await _diaSet('otherPageStats', arr.slice(-300)); res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+app.post('/api/admin/datos-ia/compare', async (req, res) => {
+  try {
+    const b = req.body || {}; const campaign = _diaStr(b.campaign, 40); const day = b.day ? _diaYmd(b.day) : null;
+    // La otra página sale SIEMPRE de una entrada guardada (validada al guardarla): no se aceptan números sueltos en el pedido.
+    const other = b.otherId ? ((await _diaGet('otherPageStats', [])) || []).find((e) => e && e.id === b.otherId) || null : null;
+    if (!other) return res.status(400).json({ error: 'Falta la otra página (elegí una entrada guardada)' });
+    if (b.day && !day) return res.status(400).json({ error: 'Fechas inválidas' });
+    const from = new Date(day || _diaYmd(b.from) || other.from), to = new Date(day || _diaYmd(b.to) || other.to);
+    if (isNaN(from) || isNaN(to) || from > to || (to - from) > 400 * 86400000) return res.status(400).json({ error: 'Fechas inválidas' });
+    const ours = await datosIa.analyze(_datosIaModels(), { from, to, granularity: 'day', campaign });
+    const comparison = datosIa.compare(ours, other);
+    const params = { key: ['cmp', other.id, day || '', ours.from, ours.to, campaign].join('|'), otherId: other.id, otherLabel: other.label, day, from: ours.from, to: ours.to, campaign: campaign || null };
+    const snapshotId = await _diaSnapshot('compare', req.user.username, params, { comparison, oursTotals: ours.totals, oursRetention: ours.retention }, { verdict: comparison.verdict, nivel: comparison.nivel });
+    res.json({ success: true, snapshotId, ours, comparison, day });
+  } catch (e) { logger.error('[datos-ia/compare] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// GASTO TOTAL desde que empezó la página → costo promedio por cliente (gasto total / clientes que cargaron alguna vez).
+async function _diaDepositorsCount() { return (await Transaction.distinct('userId', DIA_REAL_DEP)).length; }
+app.get('/api/admin/datos-ia/spend-total', async (req, res) => {
+  try {
+    const st = (await _diaGet('adSpendTotal', null)) || null;
+    const n = await _diaDepositorsCount(); const amount = st ? Number(st.amount) || 0 : 0;
+    res.json({ success: true, amount, amountUsd: st && st.amountUsd || null, rate: st && st.rate || null, since: st ? st.since || null : null, updatedAt: st ? st.updatedAt : null, clientesTotales: n, costoPromedio: amount > 0 && n ? Math.round(amount / n) : null });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+app.post('/api/admin/datos-ia/spend-total', async (req, res) => {
+  try {
+    const amount = Math.max(0, Math.round(Number(req.body && req.body.amount) || 0)); // siempre en PESOS
+    // si el owner lo cargó en dólares, se guarda también el monto en USD y la cotización usada (trazabilidad)
+    const amountUsd = Math.max(0, Math.round(Number(req.body && req.body.amountUsd) || 0)) || null, rate = Number(req.body && req.body.rate) > 0 ? Math.round(Number(req.body.rate)) : null;
+    await _diaSet('adSpendTotal', { amount, amountUsd, rate, since: _diaYmd(req.body && req.body.since), updatedAt: new Date().toISOString(), by: req.user.username });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+app.get('/api/admin/datos-ia/projection', async (req, res) => {
+  try {
+    const q = req.query || {}; const campaign = _diaStr(q.campaign, 40);
+    const qs = (k) => _diaStr(q[k], 20); // parámetros numéricos del panorama, siempre como texto corto
+    // La base es "desde el inicio" (primera carga real, tope 400 días) o los últimos N días. El gasto de la base:
+    // escrito a mano > gasto total desde el inicio (Config adSpendTotal, si la base es desde el inicio) > gasto por día guardado.
+    const to = new Date(); let from; const baseMode = q.baseMode === 'dias' ? 'dias' : 'inicio';
+    const st = (await _diaGet('adSpendTotal', null)) || null;
+    if (baseMode === 'inicio') { // siempre desde que la plataforma empezó a recibir clientes (primera carga real). Una fecha más vieja se recorta a esa.
+      const fd = await _diaFirstDepositDate(); const since = st && st.since ? new Date(st.since) : null;
+      from = since && !isNaN(since) ? since : (fd || new Date(to.getTime() - 29 * 86400000)); if (fd && from < fd) from = fd;
+      if (from > to) from = new Date(to.getTime() - 29 * 86400000);
+      if (to - from > 400 * 86400000) from = new Date(to.getTime() - 400 * 86400000); }
+    else { const bd = Math.max(7, Math.min(400, parseInt(q.base, 10) || 30)); from = new Date(to.getTime() - (bd - 1) * 86400000); }
+    let spendBase = Number(q.baseSpend) > 0 ? Number(q.baseSpend) : 0, spendOrigen = spendBase ? 'escrito' : null;
+    if (!spendBase && baseMode === 'inicio' && st && Number(st.amount) > 0) { spendBase = Number(st.amount); spendOrigen = 'gasto total desde el inicio'; }
+    if (!spendBase) { spendBase = await _diaSpendFor(from, to, campaign); spendOrigen = spendBase ? 'gasto por día guardado' : 'sin gasto'; }
+    const promoConfig = await _diaPromoConfig(); const money = _diaMoneyOpts(q);
+    const base = await datosIa.analyze(_datosIaModels(), { from, to, granularity: 'day', campaign, spend: spendBase, promoConfig, ...money });
+    let calibration = 1; try { const c = await _diaGet('projectionCalibration', null); if (c && Number(c.factor) > 0) calibration = Number(c.factor); } catch (_) {}
+    let cacIn = Number(q.cac) > 0 ? Number(q.cac) : null, cacOrigen = cacIn ? 'indicado' : null;
+    if (!cacIn && !(base.totals.cac > 0)) { // costo promedio histórico (gasto total / clientes que cargaron alguna vez)
+      const n = base.totals.baseCargadores; if (st && Number(st.amount) > 0 && n) { cacIn = Math.round(Number(st.amount) / n); cacOrigen = 'promedio histórico (gasto total / clientes de siempre)'; }
+    }
+    const projection = datosIa.project(base, { spend: qs('spend'), days: qs('days'), cac: cacIn, calibration, organicPct: qs('organicPct'), promoConfig, futBonus: qs('futBonus'), futRefund: qs('futRefund'), futRec: qs('futRec'), ...money });
+    if (cacOrigen) projection.supuestos.cacOrigen = cacOrigen;
+    projection.supuestos.gastoBaseOrigen = spendOrigen; projection.supuestos.baseMode = baseMode;
+    const baseDays = base.totals.dias;
+    const params = { key: ['proj', qs('spend') || 0, qs('days') || 30, baseMode, baseDays, spendBase, qs('cac'), campaign, qs('organicPct'), qs('futBonus'), qs('futRefund'), qs('futRec'), money.cur].join('|'), baseMode, baseFrom: base.from, baseTo: base.to, baseSpend: spendBase, organicPct: qs('organicPct') || null, futBonus: qs('futBonus') || null, futRefund: qs('futRefund') || null, futRec: qs('futRec') || null, cur: money.cur, usdRate: money.usdRate || null, spend: Number(qs('spend')) || 0, days: Math.max(1, Math.min(365, parseInt(qs('days'), 10) || 30)), baseDays, cac: Number(qs('cac')) || null, campaign: campaign || null, calibration, startsAt: datosIa.dateKeyART(new Date()) };
+    const snapshotId = q.nosave ? null : await _diaSnapshot('projection', req.user.username, params, projection, { clientesNuevos: projection.base.clientesNuevos, venta: projection.base.total.venta, netwin: projection.base.netwin, neto: projection.base.total.neto, resultado: projection.base.resultado, roi: projection.base.roi });
+    res.json({ success: true, snapshotId, calibration, base: { from: base.from, to: base.to, totals: base.totals, repeat: base.repeat }, projection });
+  } catch (e) { logger.error('[datos-ia/projection] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// CIERRE DIARIO de la base retenida (ayer por defecto; sin clientes nuevos). Costo por cliente = el promedio histórico.
+app.get('/api/admin/datos-ia/daily', async (req, res) => {
+  try {
+    const q = req.query || {}; let cac = Number(q.cac) > 0 ? Number(q.cac) : null;
+    const day = q.day ? _diaYmd(q.day) : null; if (q.day && !day) return res.status(400).json({ error: 'Fecha inválida' });
+    if (!cac) { try { const st = (await _diaGet('adSpendTotal', null)) || null; if (st && Number(st.amount) > 0) { const n = await _diaDepositorsCount(); if (n) cac = Math.round(Number(st.amount) / n); } } catch (_) {} }
+    const _t0 = Date.now(); const money = _diaMoneyOpts(q);
+    const out = await datosIa.dailyRetained(_datosIaModels(), { day, cac, ...money });
+    out.ms = Date.now() - _t0; logger.info('[datos-ia] daily ' + out.dia + ' en ' + out.ms + ' ms ' + JSON.stringify(out.timings || {}));
+    const params = { key: ['daily', out.dia, cac || '', money.cur].join('|'), day: out.dia, cac, cur: money.cur };
+    const snapshotId = q.nosave ? null : await _diaSnapshot('daily', req.user.username, params, { hoy: out.hoy, porAntiguedad: out.porAntiguedad, historico: out.historico, promedio30: out.promedio30, lectura: out.lectura }, { retenidos: out.hoy.retenidos, nuevos: out.hoy.nuevos, ventaRetenidos: out.hoy.ventaRetenidos, netoRetenidos: out.hoy.netoRetenidos });
+    res.json({ success: true, snapshotId, ...out });
+  } catch (e) { logger.error('[datos-ia/daily] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Historial de cálculos + revisión de proyecciones contra lo real + calibración
+app.get('/api/admin/datos-ia/history', async (req, res) => {
+  try {
+    const kind = ['analysis', 'projection', 'compare', 'daily'].includes(req.query.kind) ? req.query.kind : null;
+    const items = await DatosIaSnapshot.find(kind ? { kind } : {}).sort({ createdAt: -1 }).limit(60).select('id kind createdAt by params summary review note notedAt').lean();
+    const calib = await _diaGet('projectionCalibration', null);
+    res.json({ success: true, items, calibration: calib || { factor: 1 } });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.get('/api/admin/datos-ia/history/:id', async (req, res) => {
+  try { const d = await DatosIaSnapshot.findOne({ id: String(req.params.id) }).lean(); if (!d) return res.status(404).json({ error: 'No encontrado' }); res.json({ success: true, item: d }); } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+app.post('/api/admin/datos-ia/history/:id/review', async (req, res) => {
+  try {
+    const snap = await DatosIaSnapshot.findOne({ id: String(req.params.id) }).lean();
+    if (!snap || snap.kind !== 'projection' || !snap.params) return res.status(400).json({ error: 'Sólo se revisan proyecciones' });
+    const start = new Date(snap.createdAt); const end = new Date(Math.min(Date.now(), start.getTime() + (snap.params.days || 30) * 86400000));
+    const elapsed = Math.max(1, Math.round((end - start) / 86400000));
+    const real = await datosIa.analyze(_datosIaModels(), { from: start, to: end, granularity: 'day', campaign: snap.params.campaign, spend: snap.params.spend });
+    const review = datosIa.review(snap, real, elapsed);
+    if (!review) return res.status(400).json({ error: 'Esta proyección no se puede revisar' });
+    await DatosIaSnapshot.updateOne({ id: snap.id }, { $set: { review } });
+    res.json({ success: true, review, real: { from: real.from, to: real.to, totals: real.totals, repeat: real.repeat } });
+  } catch (e) { logger.error('[datos-ia/review] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Nota del owner sobre un cálculo guardado ("qué se analizó / cómo terminó")
+app.post('/api/admin/datos-ia/history/:id/note', async (req, res) => {
+  try {
+    const note = (req.body && typeof req.body.note === 'string') ? req.body.note.trim().slice(0, 1500) : '';
+    const r = await DatosIaSnapshot.updateOne({ id: String(req.params.id) }, { $set: { note, notedAt: new Date(), notedBy: req.user.username } });
+    if (!(r.matchedCount || r.n)) return res.status(404).json({ error: 'No encontrado' });
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+app.post('/api/admin/datos-ia/calibration', async (req, res) => {
+  try {
+    const b = req.body || {}; let factor = Number(b.factor); const manual = factor > 0;
+    if (!manual) { // automático: promedio de las últimas 5 revisiones
+      const revs = await DatosIaSnapshot.find({ kind: 'projection', 'review.factor': { $gt: 0 } }).sort({ 'review.reviewedAt': -1 }).limit(5).select('review').lean();
+      if (!revs.length) return res.status(400).json({ error: 'No hay proyecciones revisadas todavía' });
+      factor = Math.round((revs.reduce((s, r) => s + r.review.factor, 0) / revs.length) * 100) / 100;
+    }
+    factor = Math.max(0.2, Math.min(3, factor));
+    await _diaSet('projectionCalibration', { factor, updatedAt: new Date().toISOString(), by: req.user.username, basedOn: manual ? 'manual' : 'promedio de revisiones' });
+    res.json({ success: true, factor });
+  } catch (e) { res.status(500).json({ error: 'Error' }); }
+});
+// ===== fin #233 DATOS IA =====
 
 // ===== #271 SORTEOS (#225 en esta app: réplica del #271 → #271d de BUFFALOGIROX, adaptada a las DOS plataformas vía `plat.*`) =====
 // ============================================================

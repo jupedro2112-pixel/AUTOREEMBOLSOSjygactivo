@@ -28,6 +28,13 @@ const PAYOUT_NOT_ASKED = ['cancelled', 'rejected'];
 const PAYOUT_PENDING = ['pending_review', 'paying', 'failed'];
 const MAX_CANDIDATES = 5000;
 const DAY = 86400000;
+// Tope de tiempo por consulta (lo corta la base): un escaneo no puede dejar una agregación corriendo sin fin.
+const MAX_MS = 60000;
+function _t(q) { try { if (q && typeof q.maxTimeMS === 'function') return q.maxTimeMS(MAX_MS); if (q && typeof q.option === 'function') return q.option({ maxTimeMS: MAX_MS }); } catch (_) {} return q; }
+function timed(M) { if (!M) return M; const o = {}; for (const k of ['aggregate', 'find', 'findOne', 'distinct', 'countDocuments']) o[k] = (...a) => _t(M[k](...a)); return o; }
+// Quién es el dueño de una Transaction: los reembolsos y el botón Bonus se guardan SOLO con `username` (sin `userId`).
+const NO_UID = [null, ''];
+const ownedBy = (ids, names) => ({ $or: [{ userId: { $in: ids } }, { userId: { $in: NO_UID }, username: { $in: names } }] });
 
 const digits = (s) => String(s || '').replace(/\D/g, '');
 const tail = (s, n = 10) => digits(s).slice(-n);
@@ -106,9 +113,9 @@ function evaluate(u, d, x, opts = {}) {
   if (bankO.size) add('bank_dep_shared', `El mismo titular${bankWho ? ' (' + bankWho + ')' : ''} — coincide por ${bankHow} — también cargó a: ${[...bankO].slice(0, 8).join(', ')}`);
 
   // Multicuenta por banco (retiro)
-  const cbuWdO = new Set(), myWdCbus = new Set();
-  for (const p of myPays) { const c = tail(p.resolvedCbu || p.cbu); if (c.length < 10) continue; myWdCbus.add(c); others(cbuWdO, M('wdCbu').get(c), u.username); }
-  if (cbuWdO.size) add('cbu_wd_shared', `Retiran al mismo CBU (…${[...myWdCbus][0] ? [...myWdCbus][0].slice(-6) : ''}): ${[...cbuWdO].slice(0, 8).join(', ')}`);
+  const cbuWdO = new Set(), sharedCbus = new Set();
+  for (const p of myPays) { const c = tail(p.resolvedCbu || p.cbu); if (c.length < 10) continue; const before = cbuWdO.size; others(cbuWdO, M('wdCbu').get(c), u.username); if (cbuWdO.size > before) sharedCbus.add(c); }
+  if (cbuWdO.size) add('cbu_wd_shared', `Retiran al mismo CBU (${[...sharedCbus].slice(0, 3).map((c) => '…' + c.slice(-6)).join(', ')}): ${[...cbuWdO].slice(0, 8).join(', ')}`);
 
   // Mismo celular (token de notificaciones o ID propio del celular)
   const devO = new Set(), devIdO = new Set(), myTok = tokensOf(u);
@@ -132,10 +139,12 @@ function evaluate(u, d, x, opts = {}) {
 
   // Retira a nombre de otra persona
   const depNames = [...new Set(myIn.map((b) => b.fromName).filter(Boolean))];
-  const wdNames = [...new Set(myPays.map((p) => p.lookupName || p.titular).filter(Boolean))];
+  // Solo el nombre que devolvió el BANCO para ese CBU (`lookupName`). El `titular` lo escribe el cliente a mano (apodos, errores de
+  // tipeo, "mi mamá"): no prueba nada y daba alertas falsas. Sin `lookupName` la regla no aplica.
+  const wdNames = [...new Set(myPays.map((p) => p.lookupName).filter(Boolean))];
   if (depNames.length && wdNames.length) {
     const other = wdNames.filter((w) => !depNames.some((n) => sameName(n, w)));
-    if (other.length) add('wd_other_person', `Carga: ${depNames.slice(0, 3).join(' · ')} — Retira a: ${other.slice(0, 3).join(' · ')}`);
+    if (other.length) add('wd_other_person', `Carga: ${depNames.slice(0, 3).join(' · ')} — Retira a (titular según el banco): ${other.slice(0, 3).join(' · ')}`);
   }
 
   // JUEGO: retirar más de lo cargado NO es alerta si apostó. Sin datos de juego (`play` null) las reglas que dependen de "jugó poco"
@@ -161,8 +170,9 @@ function evaluate(u, d, x, opts = {}) {
   if (!u.phoneVerified && R.length) add('no_phone', 'No verificó su celular por SMS');
 
   const score = R.reduce((a, r) => a + r.pts, 0);
+  const linked = [...new Set([...bankO, ...cbuWdO, ...devO, ...telO, ...farm.map((r) => r.username)].filter(Boolean))].slice(0, 60);
   return {
-    userId: u.id, username: u.username, score, level: score >= 60 ? 'alto' : 'medio', reasons: R,
+    userId: u.id, username: u.username, score, level: score >= 60 ? 'alto' : 'medio', reasons: R, linked,
     isBlocked: !!u.isBlocked, blockReason: u.blockReason || null, review: (u.fraudReview && u.fraudReview.status) ? u.fraudReview : null, ageDays: Math.round(ageDays),
     phoneVerified: !!u.phoneVerified, source: u.acquisitionSource || null, campaign: u.acquisitionCampaign || null, platform: u.platform || 'jugaygana',
     deposits: { n: dep.n, total: Math.round(dep.total) }, gifts: { n: gift.n, total: Math.round(gift.total) }, play: st ? { wagered: wag, netwin: nw } : null,
@@ -170,9 +180,19 @@ function evaluate(u, d, x, opts = {}) {
   };
 }
 
+// Evidencia NUEVA respecto de lo que se vio al marcar "legítimo". Sin registro de lo visto (marcas viejas) no se puede saber ⇒ null.
+// `no_phone` no cuenta como regla nueva (solo acompaña a otra).
+function freshEvidence(a, review) {
+  if (!review || !Array.isArray(review.seenKeys)) return null;
+  const seenK = review.seenKeys, seenL = Array.isArray(review.seenLinked) ? review.seenLinked : [];
+  const rules = (a.reasons || []).map((r) => r.key).filter((k) => k !== 'no_phone' && !seenK.includes(k));
+  const accounts = (a.linked || []).filter((n) => !seenL.includes(n));
+  return (rules.length || accounts.length) ? { rules, accounts: accounts.slice(0, 20) } : null;
+}
+
 // Agrupa en Mongo "valor del campo → cuentas distintas" y devuelve solo los valores compartidos por 2+ cuentas.
 async function _sharedBy(Model, match, field, userField) {
-  const rows = await Model.aggregate([
+  const rows = await timed(Model).aggregate([
     { $match: match },
     { $group: { _id: '$' + field, users: { $addToSet: '$' + userField } } },
     { $match: { 'users.1': { $exists: true } } }
@@ -185,7 +205,7 @@ async function _sharedBy(Model, match, field, userField) {
  * deps: { User, Transaction, PendingPayout, BankMovement, DailyRouletteSpin?, bankStates?: [matchStatus…], stats?: fn }
  */
 async function scan(deps, opts = {}) {
-  const { User, Transaction, PendingPayout, BankMovement, DailyRouletteSpin } = deps;
+  const User = timed(deps.User), Transaction = timed(deps.Transaction), PendingPayout = timed(deps.PendingPayout), BankMovement = timed(deps.BankMovement), DailyRouletteSpin = timed(deps.DailyRouletteSpin);
   const days = Math.max(1, Math.min(180, Number(opts.days) || 30));
   const now = Date.now();
   const since = new Date(now - days * DAY), long = new Date(now - 180 * DAY);
@@ -203,19 +223,23 @@ async function scan(deps, opts = {}) {
   const users = await User.find({ id: { $in: ids }, role: 'user' })
     .select('id username createdAt phone phoneKey phoneVerified isBlocked blockReason fcmToken fcmTokens deviceIds lastDevice fraudReview acquisitionSource acquisitionCampaign platform').lean();
 
+  const names = [...new Set(users.map((u) => u.username).filter(Boolean))];
+  const idByName = new Map(users.map((u) => [u.username, u.id]));
   // 2) Plata por cliente (180 d): cargas reales, regalos, retiros pedidos y transferencias del banco que lo fondearon.
   const [depAgg, giftAgg, spinAgg, pays, bankIn] = await Promise.all([
     Transaction.aggregate([{ $match: { userId: { $in: ids }, type: 'deposit', status: { $nin: BAD_TX_STATUS }, timestamp: { $gte: long }, 'metadata.source': { $nin: DEP_EXCLUDE } } },
       { $group: { _id: '$userId', total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
-    Transaction.aggregate([{ $match: { userId: { $in: ids }, type: { $in: GIFT_TX }, status: { $nin: BAD_TX_STATUS }, timestamp: { $gte: long }, 'metadata.source': { $nin: ['daily_roulette'] } } },
-      { $group: { _id: '$userId', total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
+    // Regalos: por `userId` O, si la Transaction no lo trae (reembolsos, botón Bonus), por `username`.
+    Transaction.aggregate([{ $match: { ...ownedBy(ids, names), type: { $in: GIFT_TX }, status: { $nin: BAD_TX_STATUS }, timestamp: { $gte: long }, 'metadata.source': { $nin: ['daily_roulette'] } } },
+      { $group: { _id: { u: '$userId', un: '$username' }, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
     DailyRouletteSpin ? DailyRouletteSpin.aggregate([{ $match: { userId: { $in: ids }, status: 'credited', prizeARS: { $gt: 0 }, spunAt: { $gte: long } } },
       { $group: { _id: '$userId', total: { $sum: '$prizeARS' }, n: { $sum: 1 } } }]) : [],
     PendingPayout.find({ userId: { $in: ids }, createdAt: { $gte: long } }).select('userId username amount status cbu resolvedCbu titular lookupName createdAt paidAt').lean(),
     BankMovement.find({ matchedUserId: { $in: ids }, direction: { $ne: 'Outbound' }, createdAt: { $gte: long }, ...bankState }).select('matchedUserId fromCBU fromName fromCUIT fromKey amount date createdAt').lean()
   ]);
   const depBy = new Map(depAgg.map((r) => [r._id, { total: r.total, n: r.n }]));
-  const giftBy = new Map(giftAgg.map((r) => [r._id, { total: r.total, n: r.n }]));
+  const giftBy = new Map();
+  for (const r of giftAgg) { const k = (r._id && r._id.u) || idByName.get(r._id && r._id.un); if (!k) continue; const g = giftBy.get(k) || { total: 0, n: 0 }; giftBy.set(k, { total: g.total + r.total, n: g.n + r.n }); }
   for (const s of spinAgg) { const g = giftBy.get(s._id) || { total: 0, n: 0 }; giftBy.set(s._id, { total: g.total + s.total, n: g.n + s.n }); }
   const payBy = new Map(); for (const p of pays) addTo(payBy, p.userId, p);
   const inBy = new Map(); for (const b of bankIn) addTo(inBy, b.matchedUserId, b);
@@ -233,7 +257,7 @@ async function scan(deps, opts = {}) {
     cuits.length ? _sharedBy(BankMovement, { ...funded, fromCUIT: { $in: cuits } }, 'fromCUIT', 'matchedUsername') : new Map(),
     cbus.length ? _sharedBy(BankMovement, { ...funded, fromCBU: { $in: cbus } }, 'fromCBU', 'matchedUsername') : new Map(),
     keys.length ? _sharedBy(BankMovement, { ...funded, fromKey: { $in: keys } }, 'fromKey', 'matchedUsername') : new Map(),
-    wdRaw.length ? PendingPayout.aggregate([{ $match: { $or: [{ cbu: { $in: wdRaw } }, { resolvedCbu: { $in: wdRaw } }] } },
+    wdRaw.length ? PendingPayout.aggregate([{ $match: { createdAt: { $gte: long }, $or: [{ cbu: { $in: wdRaw } }, { resolvedCbu: { $in: wdRaw } }] } },
       { $project: { username: 1, k: { $ifNull: ['$resolvedCbu', '$cbu'] } } }, { $group: { _id: '$k', users: { $addToSet: '$username' } } }]) : [],
     tokens.length ? User.aggregate([{ $match: { $or: [{ fcmToken: { $in: tokens } }, { 'fcmTokens.token': { $in: tokens } }] } },
       { $project: { username: 1, t: { $concatArrays: [{ $cond: [{ $ifNull: ['$fcmToken', false] }, ['$fcmToken'], []] }, { $map: { input: { $ifNull: ['$fcmTokens', []] }, as: 'x', in: '$$x.token' } }] } } },
@@ -259,14 +283,23 @@ async function scan(deps, opts = {}) {
 
   // 4) Reglas por cliente.
   const minScore = Number(opts.minScore) > 0 ? Number(opts.minScore) : 30;
-  const alerts = [];
+  // Un cliente marcado "legítimo" sale de la lista… salvo que aparezca evidencia NUEVA respecto de lo que se vio al marcarlo
+  // (`fraudReview.seenKeys` / `seenLinked`, que guarda la revisión): una regla que antes no tenía o una cuenta vinculada nueva.
+  // Entonces vuelve con `wasLegit:true`. Los que siguen igual van aparte en `legit` (filtro "marcados legítimos" del panel).
+  const alerts = [], legit = [];
   for (const u of users) {
-    if (u.fraudReview && u.fraudReview.status === 'legit') continue; // ya revisado y legítimo
     const a = evaluate(u, { dep: depBy.get(u.id), gift: giftBy.get(u.id), pays: payBy.get(u.id), bankIn: inBy.get(u.id), refs: refsBy.get(u.id), play: play.get(u.username) || null }, x, { days, now });
-    if (a.score >= minScore) alerts.push(a);
+    if (a.score < minScore) continue;
+    if (u.fraudReview && u.fraudReview.status === 'legit') {
+      const fresh = freshEvidence(a, u.fraudReview);
+      if (!fresh) { legit.push(a); continue; }
+      a.wasLegit = true; a.newEvidence = fresh;
+    }
+    alerts.push(a);
   }
-  alerts.sort((a, b) => (b.isBlocked === a.isBlocked ? 0 : (a.isBlocked ? 1 : -1)) || b.score - a.score);
-  return { days, scanned: users.length, truncated: all.length > ids.length, alerts: alerts.slice(0, 300) };
+  const order = (a, b) => (b.isBlocked === a.isBlocked ? 0 : (a.isBlocked ? 1 : -1)) || b.score - a.score;
+  alerts.sort(order); legit.sort(order);
+  return { days, scanned: users.length, truncated: all.length > ids.length, alerts: alerts.slice(0, 300), legit: legit.slice(0, 300) };
 }
 
 /**
@@ -274,8 +307,9 @@ async function scan(deps, opts = {}) {
  * deps: los de scan + `bankMulti(userId)` opcional (el `_bankMultiAccountForUser` del #152) para "mismo titular bancario".
  */
 async function caseFile(deps, userId) {
-  const { User, Transaction, PendingPayout, BankMovement } = deps;
+  const User = timed(deps.User), Transaction = timed(deps.Transaction), PendingPayout = timed(deps.PendingPayout), BankMovement = timed(deps.BankMovement);
   const uid = String(userId || '');
+  const long = new Date(Date.now() - 180 * DAY);
   const u = await User.findOne({ id: uid, role: 'user' }).select('id username createdAt lastLogin phoneVerified phone phoneKey isBlocked blockReason blockedAt blockedBy registrationIp registrationUserAgent fcmToken fcmTokens fraudNotes fraudReview referralCode acquisitionSource acquisitionCampaign withdrawalAccount lastDevice deviceIds platform').lean();
   if (!u) return null;
   const bankState = Array.isArray(deps.bankStates) && deps.bankStates.length ? { matchStatus: { $in: deps.bankStates } } : {};
@@ -297,7 +331,7 @@ async function caseFile(deps, userId) {
     u.registrationIp ? User.find({ id: { $ne: uid }, registrationIp: u.registrationIp }).select('username isBlocked createdAt').limit(30).lean() : [],
     pk ? User.find({ id: { $ne: uid }, role: 'user', phoneKey: pk }).select('username isBlocked createdAt').limit(30).lean() : [],
     typeof deps.bankMulti === 'function' ? deps.bankMulti(uid) : null,
-    wdCbus.length ? PendingPayout.find({ userId: { $ne: uid }, $or: [{ cbu: { $in: wdCbus } }, { resolvedCbu: { $in: wdCbus } }] }).select('username').limit(60).lean() : []
+    wdCbus.length ? PendingPayout.find({ createdAt: { $gte: long }, userId: { $ne: uid }, $or: [{ cbu: { $in: wdCbus } }, { resolvedCbu: { $in: wdCbus } }] }).select('username').limit(60).lean() : []
   ]);
   const mask = (c) => { const dd = digits(c); return dd.length > 6 ? '…' + dd.slice(-6) : (c || ''); };
   return {
@@ -322,4 +356,4 @@ async function caseFile(deps, userId) {
   };
 }
 
-module.exports = { scan, caseFile, evaluate, sameName, normName, bankIdOf, RULES, MAX_CANDIDATES };
+module.exports = { scan, caseFile, evaluate, freshEvidence, sameName, normName, bankIdOf, RULES, MAX_CANDIDATES, MAX_MS };

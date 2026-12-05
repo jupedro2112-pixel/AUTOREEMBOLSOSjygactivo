@@ -8,7 +8,7 @@
 
 ## Sesión 2026-12-05
 
-### 233. 🧠 Datos IA + medidor de uso de la app — réplica del #116b de VIPCARGASANTINOagostonuevo, adaptada — APAGADO de fábrica — PWA v84 · admin-sw v98
+### 233. 🧠 Datos IA + medidor de uso de la app — réplica del #116b de VIPCARGASANTINOagostonuevo, adaptada — APAGADO de fábrica — PWA v84 · admin-sw v99 (v98 antes de las correcciones de la auditoría)
 - **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** Llave `datosIa` (`featureFlags`, COMANDOS → 🧩 Funciones nuevas, solo admin
   general), **`false` de fábrica**. Apagada: el ítem del menú no se ve, las 17 rutas `/api/admin/datos-ia/*` responden
   `404 {code:'FEATURE_OFF'}` sin leer la base, el medidor no escribe y **la app del cliente no manda ni un pedido**.
@@ -41,22 +41,45 @@
      tipo `roulette`; las Transaction con `metadata.source:'daily_roulette'` quedan excluidas para no contar doble si algún día existen.
   6. Comparativa: solo contra una entrada GUARDADA (`otherId`), no números sueltos en el pedido. Fechas validadas (un parámetro que
      no es texto = 400, no 500). Panel: fechas en hora argentina (#188), ids escapados.
-- **Limitación heredada de V (no corregida, para no cambiar los números entre apps):** "retiros" suma las Transaction de retiro,
-  incluidos los rechazados y devueltos (la devolución `payout_refund` no cuenta como carga) ⇒ con muchos retiros rechazados el
-  netwin del informe queda algo por debajo del real. Las sesiones del día en curso pueden no entrar en un análisis que termina "hoy".
+- **Correcciones de la auditoría independiente (misma sesión, antes de ir a `main`):**
+  - **A1 — calculaba el día ANTERIOR.** El panel manda `YYYY-MM-DD` y `new Date('2026-12-02')` es 21:00 del día 1 en Argentina
+    (medido por el auditor: pidió 2026-12-02 y respondió 2026-12-01, $600 en vez de $37.000; "Cierre de ayer" mostraba anteayer;
+    "últimos 30 días" no incluía hoy). Ahora TODA fecha de afuera pasa por `_diaDay` (= `datosIa.parseDay`: `YYYY-MM-DD` ⇒ mediodía
+    argentino) en `/analysis`, `/compare`, `/projection` (`adSpendTotal.since`) y `/daily`; `dateKeyART('YYYY-MM-DD')` devuelve el
+    texto tal cual. **El mismo error estaba en V, ya desplegado:** corregido allá en la rama `fix-datosia-dia` (WORKLOG de V, 129i).
+  - **A2 — regalos sin `userId`.** Los reembolsos y el botón Bonus guardan la Transaction solo con `username`: no entraban en "regalos
+    de toda la vida" del cierre ni en el análisis por campaña. Ahora se buscan por `userId` O (`userId` vacío + `username`): `ownedBy`.
+  - **A3 — los TTL no se creaban.** `AppSession.startedAt` y `DatosIaSnapshot.createdAt` tenían `index: true` además del índice TTL:
+    Mongo dejaba el simple. Se sacó el `index: true`; verificado en mongod: `startedAt_1` con `expireAfterSeconds: 15552000` y
+    `createdAt_1` con `63072000`.
+  - **M1 — "retiros" contaba los rechazados y devueltos.** Ahora se excluye el retiro cuyo `metadata.payoutId` tiene una devolución
+    (`metadata.source:'payout_refund'`); no se resta el total de devoluciones. La devolución sigue sin contar como carga.
+  - **M2 — consultas pesadas.** Todas las consultas de los dos servicios llevan `maxTimeMS` de 60 s (verificado en el profiler de
+    mongod); si vence, el panel recibe `503 QUERY_TIMEOUT` con un texto claro. Un solo cálculo a la vez por clave (dos pedidos iguales
+    comparten la promesa) y la moneda ya no entra en la clave de la memoria: cambiar pesos ↔ USDT no vuelve a consultar la base. El
+    panel ya no dispara un análisis oculto al abrir (era `diaPreset` con `_diaInited` ya en true) ni repite un panorama idéntico en curso.
+  - **M3 — medidor.** `POST /api/activity/ping` salió del límite general por IP y tiene los suyos: 900/min por IP y **4/min por
+    usuario** (429 `{ok:false, limited:true}`). Apagado contesta ANTES del login (ni una consulta). Una sola escritura en el usuario
+    (pipeline con `$literal`) y la sesión se abre con un id por tramo de 3 min (`s-<userId>-<n>`): dos avisos simultáneos chocan con
+    el índice único y el segundo solo suma.
+  - Nota con `<`: se mostraba `&lt;` (el filtro general de entrada lo guarda así y el panel lo volvía a escapar); ahora se ve bien.
 - **Costo con la llave prendida:** IA $0. Base: 1 lectura + 1–3 escrituras chicas por aviso (1 por minuto por cada app abierta);
   cada análisis / panorama / cierre son agregaciones sobre `transactions` del período (hasta 400 días) — corren solo cuando el admin
   abre o recalcula, no hay motor ni cron.
-- **Al desplegar se crean solos** (al arrancar): el índice `users.deviceIds` (sparse) y las colecciones `appsessions` /
-  `datosiasnapshots` con sus índices. No hay migración de datos.
-- **Verificación:** `node scripts/test-datos-ia.js` (81; control por mutación: 9 mutaciones, todas detectadas) + e2e local
-  (server real + mongod en memoria, 68 verificaciones entre las dos funciones). **No verificado:** el panel en un navegador real
+- **Qué cambia AUN APAGADO (al desplegar):** al arrancar se crean solos el índice `users.deviceIds` (sparse) y las colecciones
+  vacías `appsessions` / `datosiasnapshots` con sus índices (TTL incluidos); `GET /api/config/access` suma `features.activity:false`;
+  y `POST /api/activity/ping` existe (contesta `{ok:false, off:true}`). No hay migración de datos ni nada más.
+- **Verificación:** `node scripts/test-datos-ia.js` (118; corre el servicio REAL y las rutas REALES sobre una base en memoria,
+  `scripts/_mini-mongo.js` — helper, no es un test —, con las fechas como las manda el panel y los montos contra la cuenta a mano,
+  bordes 23:30 y 00:10; control por mutación de las correcciones: 26 mutaciones entre los dos tests: 25 detectadas y 1 equivalente (un tope de tiempo puesto dos veces))
+  + e2e local (server real + mongod en memoria, 75 verificaciones entre las dos funciones) + el arnés del auditor (31 de 31).
+  **No verificado:** el panel en un navegador real
   (los gráficos y tablas de la sección no se abrieron en pantalla), la cotización contra criptoya real, el comportamiento con el
   volumen de producción (tiempos de las agregaciones) y dos instancias a la vez.
 - Archivos: `server.js` (bloque `// ===== #233 DATOS IA` … `// ===== fin #233 DATOS IA =====`), `src/services/datosIaService.js`,
   `src/models/{AppSession,DatosIaSnapshot,User}.js`, `src/services/featureFlags.js`, `public/js/activity.js`, `public/index.html`,
   `public/firebase-messaging-sw.js`, `public/adminprivado2026/{index.html,admin.js,admin.css}`, `public/admin-sw.js`,
-  `scripts/test-datos-ia.js`. Detalle: `docs/ARCHITECTURE.md` §14.
+  `scripts/test-datos-ia.js`, `scripts/_mini-mongo.js`. Detalle: `docs/ARCHITECTURE.md` §14.
 
 ### 232. 🚨 Alertas de estafa — réplica del #116a de VIPCARGASANTINOagostonuevo, adaptada (identidad bancaria del #152) — APAGADO de fábrica — admin-sw v98
 - **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** Llave `fraudRadar` (`featureFlags`), **`false` de fábrica**. Apagada: el ítem
@@ -68,11 +91,13 @@
   pidió retirar en el período (7 / 30 / 90 / 180 días; tope 5.000 clientes por escaneo, avisa si hubo más) con reglas que suman
   puntos — 30 a 59 = riesgo medio, 60+ = alto:
   mismo titular bancario que otras cuentas 30 · retiran al mismo CBU 35 · mismo celular (token de avisos o ID propio) 40 · mismo
-  teléfono 35 · 3+ titulares distintos le cargan 20 · retira a nombre de otra persona 30 · regalos ≥ 80% de lo cargado y pide
+  teléfono 35 · 3+ titulares distintos le cargan 20 · retira a nombre de otra persona 30 (solo con el nombre que devuelve el BANCO, `lookupName`; el titular escrito a mano no cuenta) · regalos ≥ 80% de lo cargado y pide
   retirar 25 · cuenta de menos de 7 días con retiro grande 10 · carga y pide retirar un monto parecido en < 2 h 15 · referidos
   desde su mismo celular 30 · sin teléfono verificado 5 (solo suma si hay otra señal).
   "🔍 Ver caso" abre la ficha: quién le cargó, a quién retira, movimientos y cuentas vinculadas. Marcar "✅ Es legítimo" lo saca de
-  la lista; "👁 Observar" lo deja marcado.
+  la lista (queda en el filtro "Marcados legítimos") y **vuelve solo si aparece evidencia nueva**: una regla que no tenía o una
+  cuenta vinculada nueva respecto de lo que se vio al marcarlo (`fraudReview.seenKeys` / `seenLinked`); entonces aparece con el
+  aviso "estaba marcado legítimo". Las marcas hechas sin ese registro no vuelven solas. "👁 Observar" lo deja marcado.
 - **Integración con lo que ya había (no se duplicó):** el titular bancario usa la MISMA identidad y estados del anti-multicuenta
   #152 (`BANK_IDENTITY_STATES`, CUIT > CBU > `fromKey`; el caso llama a `_bankMultiAccountForUser`). El cartel de multicuenta de la
   ficha del usuario (`/fraud-check`) y "Cuentas sospechosas" no se tocaron. La auditoría #132 es de calidad de atención: no se cruza.
@@ -90,7 +115,12 @@
 - **Costo con la llave prendida:** IA $0 (no usa). Cada escaneo = ~12 consultas / agregaciones sobre `transactions`,
   `pendingpayouts`, `bankmovements`, `users` y `dailyroulettespins`, solo cuando el admin abre la sección o aprieta 🔄.
   Además prende el medidor de la app (ver #233): 1 aviso por minuto por app abierta, para guardar el ID del celular.
-- **Verificación:** `node scripts/test-fraud-radar.js` (60; control por mutación: 6 mutaciones, todas detectadas) + e2e local.
+- **Correcciones de la auditoría independiente:** los regalos guardados SIN `userId` (reembolsos, botón Bonus) ahora cuentan
+  (un cliente cuyo regalo era un reembolso no alertaba por abuso de regalos); `wd_other_person` usa solo `lookupName`; la evidencia de
+  "mismo CBU" muestra el CBU compartido (no el primero); el cruce de CBU de retiro va acotado a 180 días (`createdAt` tiene índice:
+  antes recorría toda `pendingpayouts`; no se agregó ningún índice a colecciones de plata); todas las consultas con `maxTimeMS` 60 s
+  y `503 QUERY_TIMEOUT` si vence; "legítimo" ya no esconde para siempre (ver arriba).
+- **Verificación:** `node scripts/test-fraud-radar.js` (78; el escaneo REAL corre sobre una base en memoria) + e2e local + arnés del auditor.
   **No verificado:** el panel en un navegador real, tiempos con el volumen de producción, falsos positivos sobre datos reales
   (conviene mirar la lista unos días antes de actuar sobre ella).
 - Archivos: `server.js` (bloque `// ===== #232 ALERTAS DE ESTAFA` … `// ===== fin #232 ALERTAS DE ESTAFA =====`),

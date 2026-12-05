@@ -162,7 +162,10 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `datosIa`. Las dos son de SOLO LECTURA: no mueven plata, no bloquean, no frenan cargas ni retiros, no tienen motor. **No colgarles
   acciones automáticas sin que el owner lo pida** (y entonces, detrás de otra llave apagada). "Datos IA" NO usa inteligencia
   artificial ni `Config['aiconfig']`. Sus Config se leen / escriben con `_diaGet` / `_diaSet` (estrictos), no con `getConfig` /
-  `setConfig`. El medidor (`POST /api/activity/ping`) corre con cualquiera de las dos llaves y la app solo avisa si
+  `setConfig`. **Fechas de Datos IA: siempre por `_diaDay` (= `datosIa.parseDay`), nunca `new Date('YYYY-MM-DD')`** (es medianoche UTC =
+  el día ANTERIOR en Argentina; la primera versión calculaba un día corrido). Regalos: los reembolsos y el botón Bonus guardan la
+  Transaction SIN `userId` ⇒ usar `ownedBy(ids, names)`. Toda consulta de estos dos servicios va por los modelos envueltos (`timed()`,
+  `maxTimeMS` 60 s). Un índice TTL no lleva además `index: true` en el campo (el TTL no se crea). El medidor (`POST /api/activity/ping`) corre con cualquiera de las dos llaves y la app solo avisa si
   `/api/config/access` dice `features.activity:true`. La ruleta en plata se cuenta desde `DailyRouletteSpin`, no desde Transaction
   (`metadata.source:'daily_roulette'` está excluida: no sacarlo). Los bloques de `server.js` van entre `// ===== #232 ALERTAS DE ESTAFA`
   … `// ===== fin #232 ALERTAS DE ESTAFA =====` y `// ===== #233 DATOS IA` … `// ===== fin #233 DATOS IA =====` (los tests los recortan

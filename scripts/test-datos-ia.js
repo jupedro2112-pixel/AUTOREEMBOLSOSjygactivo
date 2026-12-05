@@ -16,6 +16,7 @@ const srv = read('server.js');
 const between = (text, a, b) => { const i = text.indexOf(a); if (i < 0) return ''; const j = text.indexOf(b, i + a.length); return j > i ? text.slice(i, j) : ''; };
 const mkRes = () => ({ code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } });
 const quiet = { info() {}, warn() {}, error() {} };
+const MM = require('./_mini-mongo');
 
 (async () => {
   // ============ 1) llaves ============
@@ -44,32 +45,45 @@ const quiet = { info() {}, warn() {}, error() {} };
   void CODE;
 
   function world(opt) {
-    const o = Object.assign({ datosIa: false, fraudRadar: false, role: 'admin', cfg: {}, dbDown: false }, opt || {});
-    const routes = {}; const uses = {}; const st = { cfg: Object.assign({}, o.cfg), cfgWrites: [], userUpdates: [], sessions: [], sessUpdates: [], analyze: 0, daily: 0, snaps: [], fetches: 0, dbReads: 0 };
+    const o = Object.assign({ datosIa: false, fraudRadar: false, role: 'admin', cfg: {}, dbDown: false, real: null }, opt || {});
+    const routes = {}; const uses = {}; const st = { cfg: Object.assign({}, o.cfg), cfgWrites: [], userUpdates: [], fails: [], authCalls: 0, sessions: [], sessUpdates: [], analyze: 0, daily: 0, snaps: [], fetches: 0, dbReads: 0 };
     const app = { get: (p, ...h) => { routes['GET ' + p] = h; }, post: (p, ...h) => { routes['POST ' + p] = h; }, use: (p, ...h) => { uses[p] = h; } };
-    const q = (v) => ({ select() { return this; }, sort() { return this; }, limit() { return this; }, lean: async () => { st.dbReads++; if (o.dbDown) throw new Error('sin base'); return typeof v === 'function' ? v() : v; } });
+    const q = (v) => ({ select() { return this; }, sort() { return this; }, limit() { return this; }, maxTimeMS() { return this; }, lean: async () => { st.dbReads++; if (o.dbDown) throw new Error('sin base'); return typeof v === 'function' ? v() : v; } });
     const Config = { findOne: (f) => q(() => (f.key in st.cfg ? { value: st.cfg[f.key] } : null)), findOneAndUpdate: async (f, u) => { if (o.dbDown) throw new Error('sin base'); st.cfg[f.key] = u.value; st.cfgWrites.push([f.key, u.value]); } };
-    const AppSession = { findOne: () => q(() => st.sessions.length ? st.sessions[st.sessions.length - 1] : null), updateOne: async (f, u) => { st.sessUpdates.push([f, u]); }, create: async (d) => { st.sessions.push(d); return d; } };
+    // AppSession con índice único de `id` (como el real): un `create` repetido tira 11000.
+    const AppSession = {
+      updateOne: async (f, u) => { const hit = st.sessions.find((x) => (f.id ? x.id === f.id : (x.userId === f.userId && x.lastPingAt >= f.lastPingAt.$gte))); st.sessUpdates.push([f, u, !!hit]); if (hit) { hit.lastPingAt = u.$set.lastPingAt; hit.pings += u.$inc.pings; } return { matchedCount: hit ? 1 : 0 }; },
+      create: async (d) => { if (o.raceCreate) await new Promise((r0) => setTimeout(r0, 5)); if (st.sessions.some((x) => x.id === d.id)) { const e = new Error('E11000 duplicate key'); e.code = 11000; throw e; } st.sessions.push(Object.assign({}, d)); return d; }
+    };
     const Snap = { findOne: () => q(null), find: () => q([]), create: async (d) => { st.snaps.push(d); return d; }, updateOne: async () => ({ matchedCount: 0 }) };
     const totals = { registros: 1, primerasCargas: 1, cargas: 1, montoCargas: 1, netwin: 1, dias: 1 };
-    const svc = Object.assign({}, S, { analyze: async (m, p) => { st.analyze++; st.lastAnalyze = p; return { from: '2026-11-01', to: '2026-11-30', granularity: 'day', campaign: null, totals, retention: {}, repeat: {}, growth: {}, informe: { veredicto: { nivel: 'ok' } } }; }, dailyRetained: async () => { st.daily++; return { dia: '2026-12-04', hoy: {}, lectura: {} }; } });
-    const req0 = (id) => (/AppSession$/.test(id) ? AppSession : (/DatosIaSnapshot$/.test(id) ? Snap : svc));
+    S._resetCache();
+    const svc = o.real ? S : Object.assign({}, S, { analyze: async (m, p) => { st.analyze++; st.lastAnalyze = p; return { from: '2026-11-01', to: '2026-11-30', granularity: 'day', campaign: null, totals, retention: {}, repeat: {}, growth: {}, informe: { veredicto: { nivel: 'ok' } } }; }, dailyRetained: async () => { st.daily++; return { dia: '2026-12-04', hoy: {}, lectura: {} }; } });
+    const req0 = (id) => (/AppSession$/.test(id) ? (o.real ? Object.assign({}, o.real.AppSession, AppSession) : AppSession) : (/DatosIaSnapshot$/.test(id) ? Snap : svc));
+    // express-rate-limit simulado: cuenta por clave (sin ventana: cada mundo es "un minuto").
+    const rateLimit = (cfg) => { const hits = new Map(); const mw = (req, res, next) => { const k = cfg.keyGenerator ? cfg.keyGenerator(req) : 'ip:' + (req.ip || 'x'); const n = (hits.get(k) || 0) + 1; hits.set(k, n); if (n > cfg.max) return cfg.handler(req, res); next(); }; mw._cfg = cfg; return mw; };
+    const _queryFail = (res, e, tag) => { st.fails.push([tag, e && e.message]); if (e && e.code === 50) return res.status(503).json({ error: 'tardó', code: 'QUERY_TIMEOUT' }); return res.status(500).json({ error: 'Error del servidor' }); };
+    const R = o.real || {};
     const bcrypt = { hash: async (p) => '$2fake$' + p, compare: async (p, h) => h === '$2fake$' + p };
     const names = ['app', 'require', 'featureFlags', '_isGeneralAdminReq', 'authMiddleware', 'adminMiddleware', 'Transaction', 'User', 'RefundClaim', 'DailyRouletteSpin', 'Message', 'BankMovement', 'PendingPayout', 'Config',
-      'getRefundTiers', 'getHgcashAppBonusConfig', 'HGCASH_APP_BONUS_20_UNTIL', 'getGeneralDepositBonusConfig', 'getRoulettePrizesConfig', 'crypto', 'bcrypt', 'logger', 'uuidv4', 'fetch'];
+      'getRefundTiers', 'getHgcashAppBonusConfig', 'HGCASH_APP_BONUS_20_UNTIL', 'getGeneralDepositBonusConfig', 'getRoulettePrizesConfig', 'crypto', 'bcrypt', 'logger', 'uuidv4', 'fetch', 'rateLimit', '_queryFail'];
     let n = 0;
     // eslint-disable-next-line no-new-func
     const api = new Function(...names, SRC + '\nreturn { _diaPromoConfig, _diaSpendByDay, _diaYmd, _diaStr, _diaGet, _diaSet };')(
       app, req0, { isOn: async (k) => o[k] === true }, (req) => req.user.role === 'admin', 'AUTH', 'ADMIN',
-      { findOne: () => q(null), distinct: async () => ['a', 'b'] }, { updateOne: async (f, u) => { st.userUpdates.push([f, u]); return { matchedCount: 1 }; } }, {}, {}, {}, {}, {}, Config,
+      R.Transaction || { findOne: () => q(null), distinct: () => ({ maxTimeMS: async () => ['a', 'b'] }) }, Object.assign({}, R.User || {}, { updateOne: async (f, u) => { st.userUpdates.push([f, u]); return { matchedCount: 1 }; } }), R.RefundClaim || {}, R.DailyRouletteSpin || {}, R.Message || {}, R.BankMovement || {}, R.PendingPayout || {}, Config,
       async () => (o.tiers || { bronce: { daily: 5, weekly: 3, monthly: 2 }, plata: { daily: 8, weekly: 4, monthly: 2 }, oro: { daily: 10, weekly: 6, monthly: 4 } }),
       async () => (o.hb || { firstEnabled: true, firstPct: 100, firstCapARS: 5000, firstExcessPct: 20, allEnabled: true, allPct: 20 }), o.until || new Date(Date.now() + 86400000),
       async () => (o.general || { active: false }), async () => (o.roulette || { prizes: [{ kind: 'money', value: 500, weight: 1 }, { kind: 'bonus_pct', value: 10, weight: 2 }, { kind: 'none', weight: 1 }] }),
-      nodeCrypto, bcrypt, quiet, () => 'id-' + (++n), async () => { st.fetches++; throw new Error('sin red'); });
+      nodeCrypto, bcrypt, quiet, () => 'id-' + (++n), async () => { st.fetches++; throw new Error('sin red'); }, rateLimit, _queryFail);
     const mkReq = (r) => { const headers = (r && r.headers) || {}; return Object.assign({ user: { role: o.role, username: 'jefe', userId: (r && r.uid) || 'a1' }, query: {}, params: {}, body: {}, get: (h) => headers[h.toLowerCase()] }, r || {}); };
     const gate = async (r) => { const res = mkRes(); let passed = false; await uses['/api/admin/datos-ia'][2](mkReq(r), res, () => { passed = true; }); return { res, passed }; };
     // una ruta de /api/admin/datos-ia/* pasa SIEMPRE por la compuerta del app.use
-    const call = async (key, r) => { const h = routes[key]; const req = mkReq(r); if (key.includes('/api/admin/datos-ia/')) { const g = await gate(r); if (!g.passed) return g.res; const res = mkRes(); await h[0](req, res); return res; } const res = mkRes(); await h[h.length - 1](req, res); return res; };
+    const call = async (key, r) => { const h = routes[key]; const req = mkReq(r); if (key.includes('/api/admin/datos-ia/')) { const g = await gate(r); if (!g.passed) return g.res; const res = mkRes(); await h[0](req, res); return res; } const res = mkRes();
+      if (key === 'POST /api/activity/ping') { // la cadena REAL de la ruta, en orden: apagado → límite por IP → login → límite por usuario → ruta
+        for (let i = 0; i < h.length; i++) { const mwI = h[i]; if (mwI === 'AUTH') { st.authCalls++; if (r && r.anon) { res.status(401).json({ error: 'sin login' }); return res; } continue; } if (i === h.length - 1) { await mwI(req, res); return res; } let nx = false; await mwI(req, res, () => { nx = true; }); if (!nx) return res; }
+      }
+      await h[h.length - 1](req, res); return res; };
     return { routes, uses, st, api, call, gate, o };
   }
 
@@ -77,7 +91,7 @@ const quiet = { info() {}, warn() {}, error() {} };
   const diaRoutes = Object.keys(w.routes).filter((k) => k.includes('/api/admin/datos-ia/'));
   t('server: la compuerta de /api/admin/datos-ia lleva login + panel antes que nada', w.uses['/api/admin/datos-ia'] && w.uses['/api/admin/datos-ia'][0] === 'AUTH' && w.uses['/api/admin/datos-ia'][1] === 'ADMIN' && w.uses['/api/admin/datos-ia'].length === 3);
   t('server: 17 rutas bajo la compuerta, sin middlewares propios que la salteen', diaRoutes.length === 17 && diaRoutes.every((k) => w.routes[k].length === 1));
-  t('server: la ruta de la clave y el medidor llevan su propio login', w.routes['GET /api/admin/datos-ia-pin'][0] === 'AUTH' && w.routes['GET /api/admin/datos-ia-pin'][1] === 'ADMIN' && w.routes['POST /api/admin/datos-ia-pin'][0] === 'AUTH' && w.routes['POST /api/admin/datos-ia-pin'][1] === 'ADMIN' && w.routes['POST /api/activity/ping'][0] === 'AUTH' && w.routes['POST /api/activity/ping'].length === 2);
+  t('server: la ruta de la clave y el medidor llevan su propio login', w.routes['GET /api/admin/datos-ia-pin'][0] === 'AUTH' && w.routes['GET /api/admin/datos-ia-pin'][1] === 'ADMIN' && w.routes['POST /api/admin/datos-ia-pin'][0] === 'AUTH' && w.routes['POST /api/admin/datos-ia-pin'][1] === 'ADMIN' && w.routes['POST /api/activity/ping'].indexOf('AUTH') === 2 && w.routes['POST /api/activity/ping'].length === 5);
 
   // ---- APAGADA (fábrica) ----
   let g = await w.gate();
@@ -87,7 +101,7 @@ const quiet = { info() {}, warn() {}, error() {} };
   r = await w.call('GET /api/admin/datos-ia-pin'); r2 = await w.call('POST /api/admin/datos-ia-pin', { body: { pin: 'abcd' } });
   t('APAGADA: la clave figura sin activar y no se puede cargar', r.body.enabled === false && r.body.featureOn === false && r2.code === 404 && w.st.cfgWrites.length === 0 && w.st.dbReads === 0);
   w.o.role = 'user'; r = await w.call('POST /api/activity/ping', { body: { installed: true, device: { id: 'abcdefgh1234', model: 'X' } } });
-  t('APAGADAS las dos: el medidor responde off y NO toca la base', r.code === 200 && r.body.ok === false && r.body.off === true && w.st.userUpdates.length === 0 && w.st.sessions.length === 0 && w.st.dbReads === 0);
+  t('APAGADAS las dos: el medidor responde off ANTES del login y NO toca la base', r.code === 200 && r.body.ok === false && r.body.off === true && w.st.userUpdates.length === 0 && w.st.sessions.length === 0 && w.st.dbReads === 0 && w.st.authCalls === 0);
 
   // ---- PRENDIDA: permisos ----
   for (const role of ['depositor', 'withdrawer', 'comunidad']) {
@@ -169,24 +183,146 @@ const quiet = { info() {}, warn() {}, error() {} };
   // ---- medidor ----
   w = world({ datosIa: true, role: 'admin' }); r = await w.call('POST /api/activity/ping', { body: { device: { id: 'abcdefgh1234' } } });
   t('medidor: un usuario del panel no se mide', r.body.off === true && w.st.userUpdates.length === 0 && w.st.sessions.length === 0);
+  w = world({ datosIa: true, role: 'user' }); r = await w.call('POST /api/activity/ping', { anon: true, body: {} });
+  t('medidor prendido y sin login: 401', r.code === 401 && w.st.userUpdates.length === 0);
   w = world({ datosIa: true, role: 'user' });
   r = await w.call('POST /api/activity/ping', { body: { installed: true, device: { id: 'abcdefgh-1234', model: 'SM-A12', os: 'android', w: 360, h: 800, dpr: 2.625, app: true } } });
-  t('medidor (datosIa): guarda el teléfono, el ID del celular (últimos 6) y abre UNA sesión', r.body.ok === true && w.st.userUpdates.length === 2 && w.st.userUpdates[0][1].$set.lastDevice.model === 'SM-A12' && w.st.userUpdates[1][1].$push.deviceIds.$slice === -6 && w.st.userUpdates[1][0].deviceIds.$ne === 'abcdefgh-1234' && w.st.sessions.length === 1 && w.st.sessions[0].userId === 'a1' && w.st.sessions[0].installed === true && /^\d{4}-\d{2}-\d{2}$/.test(w.st.sessions[0].dateKey));
+  let uu = w.st.userUpdates[0] || [{}, [{}]]; let setU = (uu[1][0] || {}).$set || {};
+  t('medidor (datosIa): UNA sola escritura en el usuario, con el teléfono como dato ($literal) y el ID del celular (últimos 6, sin repetir)', r.body.ok === true && w.st.userUpdates.length === 1 && Array.isArray(uu[1]) && setU.lastDevice.$literal.model === 'SM-A12' && setU.lastDevice.$literal.dpr === 2.63 && setU.lastDevice.$literal.w === 360 &&
+    JSON.stringify(setU.deviceIds.$cond[2].$slice[1]) === '-6' && setU.deviceIds.$cond[0].$in[0] === 'abcdefgh-1234' && uu[0].id === 'a1' && uu[0].$or.some((c) => c.deviceIds && c.deviceIds.$ne === 'abcdefgh-1234'));
+  t('medidor (datosIa): abre UNA sesión con id por tramo de 3 min', w.st.sessions.length === 1 && w.st.sessions[0].userId === 'a1' && /^s-a1-\d+$/.test(w.st.sessions[0].id) && w.st.sessions[0].installed === true && /^\d{4}-\d{2}-\d{2}$/.test(w.st.sessions[0].dateKey));
   r = await w.call('POST /api/activity/ping', { body: {} });
-  t('medidor: otro aviso dentro de los 3 min alarga la MISMA sesión', w.st.sessions.length === 1 && w.st.sessUpdates.length === 1 && w.st.sessUpdates[0][1].$inc.pings === 1);
-  w.st.sessions[0].lastPingAt = new Date(Date.now() - 4 * 60000); r = await w.call('POST /api/activity/ping', { body: {} });
+  t('medidor: otro aviso dentro de los 3 min alarga la MISMA sesión', w.st.sessions.length === 1 && w.st.sessions[0].pings === 2);
+  w.st.sessions[0].lastPingAt = new Date(Date.now() - 4 * 60000); w.st.sessions[0].id = 's-a1-vieja'; r = await w.call('POST /api/activity/ping', { body: {} });
   t('medidor: una pausa de más de 3 min abre otra sesión', w.st.sessions.length === 2);
+  r = await w.call('POST /api/activity/ping', { body: {} }); const r5 = await w.call('POST /api/activity/ping', { body: {} });
+  t('medidor: 4 avisos por minuto por USUARIO; el quinto = 429 sin tocar la base', r.code === 200 && r5.code === 429 && r5.body.limited === true && w.st.sessions.reduce((a, x) => a + x.pings, 0) === 4);
+  r = await w.call('POST /api/activity/ping', { uid: 'otro', body: {} });
+  t('medidor: el límite es por usuario (otro cliente de la misma IP sigue pasando)', r.code === 200 && r.body.ok === true);
+  { const lim = w.routes['POST /api/activity/ping']; t('medidor: límite propio por IP holgado + por usuario 4/min, y fuera del límite general', lim[1]._cfg.max >= 300 && !lim[1]._cfg.keyGenerator && lim[3]._cfg.max === 4 && lim[3]._cfg.keyGenerator({ user: { userId: 'x' } }) === 'ping:x' && /skip: \(req\) => req\.method === 'POST' && String\(req\.originalUrl \|\| ''\)\.split\('\?'\)\[0\] === '\/api\/activity\/ping'/.test(between(srv, 'const generalLimiter = rateLimit({', '});'))); }
+  // dos avisos SIMULTÁNEOS que abren sesión: el segundo choca con el índice único y solo suma
+  w = world({ datosIa: true, role: 'user', raceCreate: true });
+  await Promise.all([w.call('POST /api/activity/ping', { body: {} }), w.call('POST /api/activity/ping', { body: {} }), w.call('POST /api/activity/ping', { body: {} })]);
+  t('medidor: 3 avisos simultáneos = UNA sesión con 3 pings (no se duplica)', w.st.sessions.length === 1 && w.st.sessions[0].pings === 3);
   w = world({ datosIa: true, role: 'user' });
-  r = await w.call('POST /api/activity/ping', { body: { device: { id: { $gt: '' }, model: { $ne: 1 }, os: ['x'], w: 'abc' } } });
-  t('medidor: datos del teléfono que no son texto no entran a la base como objetos', r.body.ok === true && w.st.userUpdates.length === 1 && w.st.userUpdates[0][1].$set.lastDevice.id === null && w.st.userUpdates[0][1].$set.lastDevice.model === '' && w.st.userUpdates[0][1].$set.lastDevice.os === '' && w.st.userUpdates[0][1].$set.lastDevice.w === 0);
-  r = await w.call('POST /api/activity/ping', { body: { device: { id: 'corto' } } });
-  t('medidor: un ID de celular con formato raro no se guarda en deviceIds', w.st.userUpdates.filter((u) => u[1].$push).length === 0);
+  r = await w.call('POST /api/activity/ping', { body: { device: { id: { $gt: '' }, model: { $ne: 1 }, os: ['x'], w: '1e999', h: {}, dpr: 'x' } } });
+  setU = ((w.st.userUpdates[0] || [{}, [{}]])[1][0] || {}).$set || {};
+  t('medidor: datos del teléfono que no son texto / número válido no entran a la base (ni objetos ni Infinity)', r.body.ok === true && w.st.userUpdates.length === 1 && setU.lastDevice.$literal.id === null && setU.lastDevice.$literal.model === '' && setU.lastDevice.$literal.os === '' && setU.lastDevice.$literal.w === 0 && setU.lastDevice.$literal.h === 0 && setU.lastDevice.$literal.dpr === 0 && !('deviceIds' in setU));
+  r = await w.call('POST /api/activity/ping', { body: { device: { id: 'corto', model: '$password' } } });
+  setU = ((w.st.userUpdates[1] || [{}, [{}]])[1][0] || {}).$set || {};
+  t('medidor: un ID con formato raro no se guarda, y un modelo que empieza con "$" viaja como texto', !('deviceIds' in setU) && setU.lastDevice.$literal.model === '$password');
   w = world({ fraudRadar: true, role: 'user' }); r = await w.call('POST /api/activity/ping', { body: { device: { id: 'abcdefgh1234' } } });
-  t('medidor con SOLO Alertas de estafa: guarda el celular pero NO arma sesiones', r.body.ok === true && w.st.userUpdates.length === 2 && w.st.sessions.length === 0);
+  t('medidor con SOLO Alertas de estafa: guarda el celular pero NO arma sesiones', r.body.ok === true && w.st.userUpdates.length === 1 && w.st.sessions.length === 0);
+
+  // ============ 3b) NÚMEROS REALES: el servicio REAL + la ruta REAL sobre una base en memoria (sin dobles de analyze) ============
+  // Las fechas se mandan como las manda el PANEL ('YYYY-MM-DD'). Cuentas a mano en los comentarios.
+  {
+    const log = [];
+    const at = (key, hhmm) => new Date(key + 'T' + hhmm + ':00.000-03:00'); // hora ARGENTINA
+    const D = '2026-11-10', PREV = '2026-11-09', NEXT = '2026-11-11';
+    let n = 0;
+    const tx = (u, type, amount, when, extra) => Object.assign({ id: 'tx' + (++n), userId: 'u-' + u, username: u, type, amount, status: 'completed', timestamp: when, metadata: null }, extra || {});
+    const noUid = (u, type, amount, when, extra) => { const x = tx(u, type, amount, when, extra); x.userId = null; return x; };
+    const TX = [
+      tx('nico', 'deposit', 10000, at(D, '23:30')),                       // 23:30 ART del día D (en UTC ya es D+1): ES del día D
+      tx('nico', 'deposit', 5000, at(NEXT, '10:00')),
+      tx('nico', 'withdrawal', 4000, at(NEXT, '11:00'), { metadata: { source: 'self_service', payoutId: 'pp-nico' } }),   // rechazado…
+      tx('nico', 'deposit', 4000, at(NEXT, '11:30'), { metadata: { source: 'payout_refund', refundKind: 'chips', payoutId: 'pp-nico' } }), // …y devuelto
+      tx('olga', 'deposit', 20000, at('2026-11-01', '12:00')),             // cliente de antes
+      tx('olga', 'deposit', 7000, at(D, '00:10')),                        // 00:10 ART del día D: ES del día D
+      tx('olga', 'deposit', 600, at(PREV, '23:59')),                      // 23:59 del día anterior: NO es del día D
+      tx('olga', 'withdrawal', 3000, at(D, '15:00'), { metadata: { source: 'self_service', payoutId: 'pp-olga' } }),
+      noUid('olga', 'refund', 1500, at(D, '16:00')),                      // reembolso: se guarda SIN userId
+      noUid('olga', 'bonus', 500, at(D, '16:10')),                        // botón Bonus: SIN userId
+      tx('olga', 'fire_reward', 300, at(D, '16:20')),
+      tx('olga', 'deposit', 999, at(D, '12:00'), { status: 'failed' }),
+      tx('olga', 'deposit', 1000, at(D, '12:00'), { metadata: { source: 'install_bonus' } }),
+      tx('gina', 'deposit', 10000, at(D, '09:00')),
+      noUid('gina', 'refund', 9000, at(D, '10:00'))
+    ];
+    const users = ['nico', 'olga', 'gina'].map((u) => ({ id: 'u-' + u, username: u, role: 'user', createdAt: at('2026-10-01', '12:00'), acquisitionCampaign: u === 'nico' ? null : 'PUB1' }));
+    const spins = [{ id: 's1', userId: 'u-olga', username: 'olga', status: 'credited', prizeARS: 2000, spunAt: at(D, '18:00') }, { id: 's2', userId: 'u-gina', username: 'gina', status: 'credit_failed', prizeARS: 5000, spunAt: at(D, '18:00') }];
+    const mk = () => ({ Transaction: MM.collection('transactions', TX, log), User: MM.collection('users', users, log), RefundClaim: MM.collection('refundclaims', [], log), DailyRouletteSpin: MM.collection('spins', spins, log), Message: MM.collection('messages', [], log), AppSession: MM.collection('appsessions', [], log), BankMovement: {}, PendingPayout: {} });
+    let wr = world({ datosIa: true, real: mk() });
+    // --- A1: UN día, pedido como lo manda el panel
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D, granularity: 'day', nosave: '1' } });
+    let T = (r.body && r.body.totals) || {};
+    t('A1 análisis de UN día (YYYY-MM-DD): responde ESE día, no el anterior', r.code === 200 && r.body.from === D && r.body.to === D && T.dias === 1 && r.body.rows.length === 1 && r.body.rows[0].bucket === D);
+    // cargas del día D: nico 10.000 (23:30) + olga 7.000 (00:10) + gina 10.000 = 27.000 en 3 cargas (fuera: 600 de las 23:59 de ayer, fallida, regalo de instalación, las de mañana)
+    t('A1 cargas del día = 3 por $27.000 (bordes 23:30 y 00:10 adentro; 23:59 de ayer afuera)', T.cargas === 3 && T.montoCargas === 27000 && T.cargadores === 3);
+    t('A1 retiros del día = 1 por $3.000 · netwin 24.000', T.retiros === 1 && T.montoRetiros === 3000 && T.netwin === 24000);
+    // primeras cargas del día: nico y gina (olga ya cargaba)
+    t('A1 primeras cargas del día = 2 (nico y gina)', T.primerasCargas === 2);
+    // regalos del día: reembolsos 1.500 + 9.000 (sin userId) + bono 500 (sin userId) + fueguito 300 + ruleta 2.000 = 13.300
+    t('A2 regalos del día = $13.300 (incluye los guardados SIN userId y la ruleta acreditada, no la fallida)', T.promosTotal === 13300 && T.promos.refund.amt === 10500 && T.promos.bonus.amt === 500 && T.promos.roulette.amt === 2000 && T.premiosRuleta === 2000);
+    t('A2 regalos de NUEVOS = 9.000 (gina, por nombre) · de recurrentes = 4.300', T.promosNuevos === 9000 && T.promosRecurrentes === 4300);
+    // --- A1: rango de dos días + día siguiente (retiro devuelto)
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: PREV, to: D, granularity: 'day', nosave: '1' } });
+    t('A1 rango de dos días: from/to exactos y 27.600', r.body.from === PREV && r.body.to === D && r.body.totals.montoCargas === 27600 && r.body.rows.map((x) => x.bucket).join() === PREV + ',' + D && r.body.rows[0].montoCargas === 600 && r.body.rows[1].montoCargas === 27000);
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: NEXT, to: NEXT, nosave: '1' } }); T = r.body.totals;
+    t('M1 día siguiente: el retiro de $4.000 se DEVOLVIÓ ⇒ retiros 0, cargas 5.000 (la devolución no es carga), netwin 5.000', r.body.from === NEXT && T.cargas === 1 && T.montoCargas === 5000 && T.retiros === 0 && T.montoRetiros === 0 && T.netwin === 5000 && T.primerasCargas === 0);
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: NEXT, nosave: '1' } });
+    t('M1 el retiro NO devuelto del mismo rango sigue contando (solo se excluye ESE payoutId)', r.body.totals.retiros === 1 && r.body.totals.montoRetiros === 3000);
+    // --- una fecha con hora explícita sigue funcionando igual
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D + 'T23:50:00-03:00', to: D + 'T23:50:00-03:00', nosave: '1' } });
+    t('A1 fecha con hora argentina explícita (23:50): mismo día y mismos montos', r.body.from === D && r.body.totals.montoCargas === 27000);
+    // --- A2 con campaña (alcance PUB1 = olga y gina): regalos sin userId entran por nombre
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D, campaign: 'pub1', nosave: '1' } }); T = r.body.totals;
+    t('A2 análisis por campaña: cargas 17.000 (olga + gina) y regalos 13.300 (los sin userId entran por nombre)', T.montoCargas === 17000 && T.promosTotal === 13300 && T.promos.refund.amt === 10500);
+    // --- cierre diario
+    r = await wr.call('GET /api/admin/datos-ia/daily', { query: { day: D, nosave: '1' } });
+    t('A1 cierre diario day=D: responde ESE día', r.code === 200 && r.body.dia === D && r.body.hoy.dia === D);
+    // retenidos del día: olga (7.000 − 3.000 = 4.000 de venta; regalos 1.500 + 500 + 300 + 2.000 = 4.300). Nuevos: nico y gina (20.000; regalos 9.000)
+    t('cierre del día: 1 retenido (venta 4.000, regalos 4.300) y 2 nuevos (20.000, regalos 9.000)', r.body.hoy.retenidos === 1 && r.body.hoy.nuevos === 2 && r.body.hoy.ventaRetenidos === 4000 && r.body.hoy.regalosRetenidos === 4300 && r.body.hoy.depositosNuevos === 20000 && r.body.hoy.regalosNuevos === 9000);
+    // historia de olga hasta D: cargó 20.000 + 600 + 7.000 = 27.600; retiró 3.000; regalos de toda la vida 4.300
+    t('A2 "lo que costó antes": olga cargó 27.600, retiró 3.000 y recibió 4.300 en regalos de toda la vida (con los sin userId)', r.body.historico.clientes === 1 && r.body.historico.depositos === 27600 && r.body.historico.retiros === 3000 && r.body.historico.regalos === 4300 && r.body.historico.neto === 20300);
+    r = await wr.call('GET /api/admin/datos-ia/daily', { query: { day: NEXT, nosave: '1' } });
+    t('M1 cierre del día siguiente: nico retenido con retiro devuelto ⇒ retiros 0, venta 5.000', r.body.dia === NEXT && r.body.hoy.retenidos === 1 && r.body.hoy.retirosRetenidos === 0 && r.body.hoy.ventaRetenidos === 5000 && r.body.historico.retiros === 0 && r.body.historico.depositos === 15000);
+    r = await wr.call('GET /api/admin/datos-ia/daily', { query: { nosave: '1' } });
+    t('cierre sin fecha = AYER en Argentina', r.body.dia === S.dateKeyART(new Date(Date.now() - 86400000)));
+    // --- comparativa y panorama: sus fechas también
+    wr.st.cfg.otherpagestats = [{ id: 'o1', label: 'Otra', from: D, to: D, firstDeposits: 5, usersEntered: 10, deposits: 9, depositsSum: 1000 }];
+    r = await wr.call('POST /api/admin/datos-ia/compare', { body: { otherId: 'o1' } });
+    t('A1 comparativa (fechas de la entrada guardada): compara ESE día', r.code === 200 && r.body.ours.from === D && r.body.ours.to === D && r.body.ours.totals.montoCargas === 27000);
+    r = await wr.call('POST /api/admin/datos-ia/compare', { body: { otherId: 'o1', day: NEXT } });
+    t('A1 comparativa de un día elegido: ese día', r.body.ours.from === NEXT && r.body.day === NEXT);
+    wr.st.cfg.adspendtotal = { amount: 90000, since: D };
+    r = await wr.call('GET /api/admin/datos-ia/projection', { query: { spend: '100000', days: '30', nosave: '1' } });
+    t('A1 panorama "desde el inicio" con fecha guardada: la base arranca ESE día (no el anterior)', r.code === 200 && r.body.base.from === D && r.body.base.totals.montoCargas >= 32000);
+    // --- helper
+    t('A1 helper único: YYYY-MM-DD = mediodía argentino; con hora se respeta; basura = inválida', S.parseDay('2026-12-02').toISOString() === '2026-12-02T15:00:00.000Z' && S.dateKeyART('2026-12-02') === '2026-12-02' && S.dateKeyART(S.parseDay('2026-12-02')) === '2026-12-02' && S.dateKeyART(new Date('2026-12-02T02:30:00Z')) === '2026-12-01' && isNaN(S.parseDay('')) && isNaN(S.parseDay({ $gt: '' })) && isNaN(S.parseDay('2026-13-45')));
+    t('A1 server: ninguna fecha de afuera pasa por `new Date(...)` directo en el bloque', !/new Date\((_diaStr\(|q\.|b\.|day \|\||st\.since|req\.)/.test(SRC) && (SRC.match(/_diaDay\(/g) || []).length === 5);
+    // --- M2: todas las consultas con tope de tiempo
+    const noCap = log.filter((x) => x.maxTimeMS !== S.MAX_MS);
+    t('M2 las ' + log.length + ' consultas de Datos IA llevan tope de tiempo (60 s)', log.length > 60 && noCap.length === 0 && S.MAX_MS === 60000);
+    // --- M2: un solo cálculo a la vez y la moneda no recalcula
+    wr = world({ datosIa: true, real: mk() }); log.length = 0;
+    const [x1, x2] = await Promise.all([wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D, nosave: '1' } }), wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D, nosave: '1' } })]);
+    const one = log.length;
+    t('M2 dos pedidos iguales a la vez comparten UN cálculo', x1.code === 200 && x2.code === 200 && one > 0 && x1.body.totals.montoCargas === 27000 && x2.body.totals.montoCargas === 27000 && log.filter((x) => x.coll === 'transactions' && x.kind === 'distinct').length === 1);
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D, nosave: '1', cur: 'usd', usdRate: '1000' } });
+    t('M2 cambiar la moneda NO vuelve a consultar la base: mismos números, textos en USDT', log.length === one && r.body.moneda.cur === 'usd' && r.body.totals.montoCargas === 27000 && /US\$ 27/.test(JSON.stringify(r.body.informe)) && !/US\$/.test(JSON.stringify(x1.body.informe)));
+    const dq = log.length; await wr.call('GET /api/admin/datos-ia/daily', { query: { day: D, nosave: '1' } }); const dq1 = log.length; r = await wr.call('GET /api/admin/datos-ia/daily', { query: { day: D, nosave: '1', cur: 'usd', usdRate: '1000' } });
+    t('M2 cierre diario: la segunda vez (y en otra moneda) sale de la memoria', dq1 > dq && log.length === dq1 && /US\$/.test(r.body.lectura.join(' ')));
+    // --- M2: una consulta que pasa el tope ⇒ aviso claro (503), no 500 crudo
+    const slow = mk(); slow.Transaction.aggregate = () => { const e = new Error('operation exceeded time limit'); e.code = 50; const q = { option: () => q, maxTimeMS: () => q, allowDiskUse: () => q, then: (a, b) => Promise.reject(e).then(a, b) }; return q; };
+    wr = world({ datosIa: true, real: slow });
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D } }); r2 = await wr.call('GET /api/admin/datos-ia/daily', { query: { day: D } });
+    t('M2 consulta cortada por tiempo: 503 QUERY_TIMEOUT en análisis y cierre, y no queda guardada como buena', r.code === 503 && r.body.code === 'QUERY_TIMEOUT' && r2.code === 503 && wr.st.snaps.length === 0);
+    r = await wr.call('GET /api/admin/datos-ia/analysis', { query: { from: D, to: D } });
+    t('M2 después de un corte se puede volver a pedir (no queda la promesa fallida en memoria)', r.code === 503 && wr.st.fails.length === 3);
+    const QF = between(srv, 'function _queryFail(res, e, tag) {', '\n}');
+    t('server: _queryFail real contesta 503 QUERY_TIMEOUT al código 50 de Mongo y 500 al resto', /_isMaxTime\(e\)/.test(QF) && /status\(503\)/.test(QF) && /QUERY_TIMEOUT/.test(QF) && /status\(500\)/.test(QF) && /e\.code === 50/.test(between(srv, 'function _isMaxTime(e) {', '}')) && (SRC.match(/_queryFail\(res, e, /g) || []).length === 6);
+  }
 
   // ---- /api/config/access ----
   const ACC = between(srv, "app.get('/api/config/access'", '\n});');
   t('/api/config/access: publica `activity` = datosIa O fraudRadar y nace en false', /features: \{ sorteos: false, activity: false \}/.test(ACC) && /isOn\('datosIa'\)/.test(ACC) && /isOn\('fraudRadar'\)/.test(ACC));
+
+  // ============ A3: los índices TTL se crean (el campo NO lleva además `index: true`) ============
+  { const ms = read('src/models/AppSession.js'), md = read('src/models/DatosIaSnapshot.js');
+    t('A3 AppSession: `startedAt` sin index:true y con su TTL de 180 días', !/startedAt: \{[^}]*index: true/.test(ms) && /schema\.index\(\{ startedAt: 1 \}, \{ expireAfterSeconds: 180 \* 24 \* 3600 \}\)/.test(ms));
+    t('A3 DatosIaSnapshot: `createdAt` sin index:true y con su TTL de 2 años', !/createdAt: \{[^}]*index: true/.test(md) && /schema\.index\(\{ createdAt: 1 \}, \{ expireAfterSeconds: 730 \* 24 \* 3600 \}\)/.test(md)); }
 
   // ============ 4) PWA: activity.js real con un navegador simulado ============
   const ACT = read('public/js/activity.js');
@@ -245,8 +381,9 @@ const quiet = { info() {}, warn() {}, error() {} };
   const hs = [...new Set((secHtml.match(/on(?:click|change)="([a-zA-Z_$][\w$]*)\(/g) || []).map((x) => x.replace(/^on(?:click|change)="/, '').slice(0, -1)))];
   t('panel: todos los handlers de la sección están en window', hs.length > 10 && hs.every((f) => new RegExp('window\\.' + f + '\\s*=').test(adm)));
   t('panel: estilos de Datos IA bajo .dia (no pisan los de Sorteos)', /\.dia \{ --p-bg/.test(css) && /\.srt-adm \.dia-kpi/.test(css));
+  t('panel: al abrir Datos IA se calcula UNA cosa (el panorama); llenar las fechas ya no dispara un análisis', /if \(!_diaInited\) \{\n\s*diaPreset\(30, 'day'\);[^\n]*\n\s*_diaInited = true;/.test(adm) && /if \(_diaProjBusy === qs && auto\) return;/.test(adm));
   const asw = read('public/admin-sw.js');
-  t('panel: versión del SW del panel subida', /v98/.test(asw));
+  t('panel: versión del SW del panel subida', /CACHE_VERSION = 'v99'/.test(asw));
 
   console.log(bad ? `❌ DATOS IA: ${bad} con error (${ok} OK)` : `DATOS IA + medidor (#233) OK · ${ok} verificaciones`);
   process.exit(bad ? 1 : 0);

@@ -7,7 +7,7 @@ const schema = new mongoose.Schema({
   userId: { type: String, required: true, index: true },
   username: { type: String, default: null },
   dateKey: { type: String, required: true, index: true },   // YYYY-MM-DD hora argentina (día de inicio)
-  startedAt: { type: Date, default: Date.now, index: true },
+  startedAt: { type: Date, default: Date.now }, // SIN `index:true`: su índice es el TTL de abajo (dos índices sobre el mismo campo ⇒ Mongo deja el simple y el TTL no se crea)
   lastPingAt: { type: Date, default: Date.now },
   pings: { type: Number, default: 1 },
   installed: { type: Boolean, default: false },              // app instalada (standalone)

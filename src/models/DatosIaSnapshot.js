@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const schema = new mongoose.Schema({
   id: { type: String, required: true, unique: true, index: true },
   kind: { type: String, enum: ['analysis', 'projection', 'compare', 'daily'], required: true, index: true }, // daily = cierre diario de la base retenida (#499)
-  createdAt: { type: Date, default: Date.now, index: true },
+  createdAt: { type: Date, default: Date.now }, // SIN `index:true`: su índice es el TTL de abajo (dos índices sobre el mismo campo ⇒ el TTL no se crea)
   by: { type: String, default: null },
   params: { type: mongoose.Schema.Types.Mixed, default: {} },
   summary: { type: mongoose.Schema.Types.Mixed, default: {} },   // números clave (chicos) para la lista

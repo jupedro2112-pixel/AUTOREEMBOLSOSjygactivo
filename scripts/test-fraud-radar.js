@@ -17,6 +17,7 @@ const between = (text, a, b) => { const i = text.indexOf(a); if (i < 0) return '
 const mkRes = () => ({ code: 200, body: null, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } });
 const quiet = { info() {}, warn() {}, error() {} };
 const FR = require(path.join(root, 'src', 'services', 'fraudRadar'));
+const MM = require('./_mini-mongo');
 const DAY = 86400000, NOW = Date.parse('2026-12-05T15:00:00Z');
 const ago = (d) => new Date(NOW - d * DAY);
 const keys = (a) => a.reasons.map((r) => r.key).sort().join(',');
@@ -41,6 +42,8 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
   t('titular que solo le cargó a él: sin alerta', ev(U(), { bankIn: [{ fromName: 'JUAN GOMEZ', fromKey: 'JUAN GOMEZ' }] }, X({ bankKey: M({ 'JUAN GOMEZ': ['ana'] }) })).score === 0);
   a = ev(U(), { pays: [{ status: 'paid', amount: 100, createdAt: ago(1), resolvedCbu: '0000003100099999999999' }] }, X({ wdCbu: M({ '9999999999': ['ana', 'otro'] }) }));
   t('retira al mismo CBU que otra cuenta: +35', keys(a) === 'cbu_wd_shared' && a.score === 35 && /otro/.test(a.reasons[0].evidence));
+  a = ev(U(), { pays: [{ status: 'paid', amount: 100, createdAt: ago(2), cbu: '0000003100011111111111' }, { status: 'paid', amount: 100, createdAt: ago(1), resolvedCbu: '0000003100099999999999' }] }, X({ wdCbu: M({ '9999999999': ['ana', 'otro'] }) }));
+  t('la evidencia muestra el CBU COMPARTIDO (…999999), no el primero que usó (…111111)', /…999999/.test(a.reasons[0].evidence) && !/111111/.test(a.reasons[0].evidence) && a.linked.join() === 'otro');
   a = ev(U({ fcmTokens: [{ token: 'tk1' }] }), {}, X({ token: M({ tk1: ['ana', 'clon'] }) }));
   t('mismo celular por token: +40, alerta sola = medio', keys(a) === 'device_shared' && a.score === 40 && a.level === 'medio' && /token de notificaciones/.test(a.reasons[0].evidence));
   a = ev(U({ deviceIds: ['dev-abcdef123456'], lastDevice: { model: 'SM-A12', os: 'android' } }), {}, X({ deviceId: M({ 'dev-abcdef123456': ['clon2', 'ana'] }) }));
@@ -51,8 +54,10 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
   a = ev(U(), { bankIn: [{ fromName: 'UNO UNO', fromCUIT: '20111111111' }, { fromName: 'DOS DOS', fromCUIT: '20222222222' }, { fromName: 'TRES TRES', fromCUIT: '20333333333' }] });
   t('3 titulares distintos le cargan: +20', keys(a) === 'third_party_payers' && a.score === 20);
   t('2 titulares distintos: no alcanza', ev(U(), { bankIn: [{ fromName: 'UNO UNO' }, { fromName: 'DOS DOS' }] }).score === 0);
-  a = ev(U(), { bankIn: [{ fromName: 'ANA PEREZ' }], pays: [{ status: 'pending_review', amount: 100, createdAt: ago(1), titular: 'Carlos Lopez', lookupName: 'LOPEZ CARLOS ALBERTO' }] });
-  t('retira a nombre de otra persona: +30', keys(a) === 'wd_other_person' && a.score === 30);
+  a = ev(U(), { bankIn: [{ fromName: 'ANA PEREZ' }], pays: [{ status: 'pending_review', amount: 100, createdAt: ago(1), titular: 'Ana Perez', lookupName: 'LOPEZ CARLOS ALBERTO' }] });
+  t('retira a nombre de otra persona (según el BANCO, aunque haya escrito su propio nombre): +30', keys(a) === 'wd_other_person' && a.score === 30 && /LOPEZ CARLOS/.test(a.reasons[0].evidence));
+  t('M4 sin el nombre que devuelve el banco la regla NO aplica (el titular escrito a mano no prueba nada)', ev(U(), { bankIn: [{ fromName: 'ANA PEREZ' }], pays: [{ status: 'pending_review', amount: 100, createdAt: ago(1), titular: 'mi mama Carla Lopez' }] }).score === 0);
+  t('M4 banco dice que el CBU es del mismo titular: sin alerta aunque haya escrito otro nombre', ev(U(), { bankIn: [{ fromName: 'ANA PEREZ' }], pays: [{ status: 'paid', amount: 100, createdAt: ago(1), titular: 'Carlos Lopez', lookupName: 'PEREZ ANA MARIA' }] }).score === 0);
   t('mismo nombre en otro orden / con segundo nombre: NO es otra persona', FR.sameName('PEREZ ANA MARIA', 'Ana Pérez') === true && FR.sameName('ANA PEREZ', 'CARLOS LOPEZ') === false && FR.sameName('', 'X') === true);
   a = ev(U(), { dep: { total: 10000, n: 1 }, gift: { total: 9000, n: 4 }, pays: [{ status: 'pending_review', amount: 15000, createdAt: ago(1) }] });
   t('abuso de regalos (regalos ≥ 80% de lo cargado y pide retirar): +25', keys(a) === 'bonus_abuse' && a.score === 25);
@@ -89,12 +94,56 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
       bankStates: ['auto_charged', 'manual_charged']
     };
     const r = await FR.scan(deps, { days: 7 });
-    t('scan: revisa a los 3, saca al marcado legítimo y deja al bloqueado al final', r.scanned === 3 && r.truncated === false && r.alerts.map((x) => x.username).join() === 'ana,blk' && r.days === 7);
+    t('scan: revisa a los 3, saca al marcado legítimo (va aparte) y deja al bloqueado al final', r.scanned === 3 && r.truncated === false && r.alerts.map((x) => x.username).join() === 'ana,blk' && r.legit.map((x) => x.username).join() === 'legit' && r.days === 7);
     t('scan: los candidatos se buscan por Transaction.timestamp (indexado) y solo role user', calls.find((c) => c[0] === 'Tx.distinct')[1].timestamp && calls.find((c) => c[0] === 'User.find')[1].role === 'user');
     t('scan: las transferencias del banco se filtran por los estados del #152', JSON.stringify(calls.find((c) => c[0] === 'Bank.find')[1].matchStatus) === JSON.stringify({ $in: ['auto_charged', 'manual_charged'] }));
     t('scan: los regalos no cuentan dos veces la ruleta (excluye source daily_roulette) ni las fallidas', calls.filter((c) => c[0] === 'Tx.aggregate').some((c) => /daily_roulette/.test(JSON.stringify(c[1])) && /failed/.test(JSON.stringify(c[1]))));
     const empty = await FR.scan(Object.assign({}, deps, { Transaction: { distinct: async () => [] }, PendingPayout: { distinct: async () => [] } }), {});
     t('scan sin movimiento: 0 revisados, sin más consultas', empty.scanned === 0 && empty.alerts.length === 0);
+  }
+
+  // ============ 3b) scan REAL sobre una base en memoria: regalos sin userId, "legítimo" con evidencia nueva, topes ============
+  {
+    const log = [];
+    const when = new Date(Date.now() - 2 * DAY);
+    const mkU = (n, extra) => Object.assign({ id: 'u-' + n, username: n, role: 'user', createdAt: new Date(Date.now() - 60 * DAY), phoneVerified: true, phoneKey: 'tel-' + n }, extra || {});
+    const users = [mkU('gina'), mkU('hugo'), mkU('leo', { fcmToken: 'tk-leo' }), mkU('mara', { fcmToken: 'tk-leo' }), mkU('nora', { fcmToken: 'tk-leo' })];
+    let n = 0; const tx = (u, type, amount, extra) => Object.assign({ id: 't' + (++n), userId: 'u-' + u, username: u, type, amount, status: 'completed', timestamp: when, metadata: null }, extra || {});
+    const TX = [
+      tx('gina', 'deposit', 10000), Object.assign(tx('gina', 'refund', 9000), { userId: null }),     // regalo SIN userId (reembolso)
+      tx('hugo', 'deposit', 10000), tx('hugo', 'bonus', 9000),                                       // el mismo caso CON userId
+      Object.assign(tx('gina', 'bonus', 7777), { userId: null, status: 'failed' }),                  // fallido: no cuenta
+      Object.assign(tx('otraGina', 'refund', 5000), { userId: null, username: 'ginA' }),             // otro usuario (otro nombre): no se mezcla
+      tx('gina', 'deposit', 4000, { metadata: { source: 'payout_refund', payoutId: 'x' } }),         // devolución de un retiro: NO es carga
+      tx('leo', 'deposit', 1000), tx('mara', 'deposit', 1000), tx('nora', 'deposit', 1000)
+    ];
+    const pays = ['gina', 'hugo'].map((u) => ({ id: 'pp-' + u, userId: 'u-' + u, username: u, amount: 9000, status: 'pending_review', cbu: '0000003100011111111111', createdAt: when })); // los dos retiran al mismo CBU (para pasar los 30 puntos)
+    const deps = () => ({ User: MM.collection('users', users, log), Transaction: MM.collection('transactions', TX, log), PendingPayout: MM.collection('pendingpayouts', pays, log), BankMovement: MM.collection('bankmovements', [{ id: 'bm1', matchedUserId: 'u-nora', matchedUsername: 'nora', direction: 'Inbound', matchStatus: 'auto_charged', fromCUIT: '20111111112', fromCBU: '0000003100033333333333', fromKey: 'cuit:20111111112', fromName: 'NORA N', amount: 1000, createdAt: when }], log) /* una carga del banco: así corren también los 3 cruces por titular */, DailyRouletteSpin: MM.collection('spins', [], log), bankStates: ['auto_charged'] });
+    let r = await FR.scan(deps(), { days: 30 });
+    const by = (u) => r.alerts.find((x) => x.username === u) || r.legit.find((x) => x.username === u);
+    t('A2 hugo (bono CON userId): abuso de regalos, regalos 9.000 sobre cargas 10.000', !!by('hugo') && keys(by('hugo')) === 'bonus_abuse,cbu_wd_shared' && by('hugo').gifts.total === 9000 && by('hugo').deposits.total === 10000);
+    t('A2 gina (el mismo caso, pero el regalo es un REEMBOLSO guardado SIN userId): también abuso de regalos, 9.000', !!by('gina') && keys(by('gina')) === 'bonus_abuse,cbu_wd_shared' && by('gina').gifts.total === 9000 && by('gina').gifts.n === 1);
+    t('M1 la devolución de un retiro rechazado NO cuenta como carga (gina: 1 carga de 10.000)', by('gina').deposits.n === 1 && by('gina').deposits.total === 10000);
+    t('M2 las ' + log.length + ' consultas del escaneo llevan tope de tiempo (60 s)', log.length >= 8 && log.filter((x) => x.coll === 'bankmovements' && x.kind === 'aggregate').length >= 3 && log.every((x) => x.maxTimeMS === FR.MAX_MS) && FR.MAX_MS === 60000);
+    const wd = log.find((x) => x.coll === 'pendingpayouts' && x.kind === 'aggregate' && /resolvedCbu/.test(JSON.stringify(x.detail)));
+    t('M2 el cruce de CBU de retiro va acotado por fecha (createdAt tiene índice), no recorre toda la colección', !!wd && !!wd.detail[0].$match.createdAt && !!wd.detail[0].$match.createdAt.$gte);
+    // --- "legítimo": sale de la lista, queda en `legit`, y vuelve con evidencia nueva
+    t('leo, mara y nora comparten celular: los tres alertan', ['leo', 'mara', 'nora'].every((u) => r.alerts.some((x) => x.username === u)) && by('leo').linked.sort().join() === 'mara,nora');
+    users[2].fraudReview = { status: 'legit', by: 'jefe', seenKeys: ['device_shared'], seenLinked: ['mara', 'nora'] };
+    r = await FR.scan(deps(), { days: 30 });
+    t('marcado legítimo y SIN novedades: fuera de la lista, pero visible en `legit`', !r.alerts.some((x) => x.username === 'leo') && r.legit.length === 1 && r.legit[0].username === 'leo' && r.legit[0].review.status === 'legit');
+    users.push(mkU('otto', { fcmToken: 'tk-leo' })); TX.push(tx('otto', 'deposit', 1000));
+    r = await FR.scan(deps(), { days: 30 });
+    let leo = r.alerts.find((x) => x.username === 'leo');
+    t('legítimo + una cuenta vinculada NUEVA: vuelve a la lista marcado `wasLegit` y dice cuál', !!leo && leo.wasLegit === true && leo.newEvidence.accounts.join() === 'otto' && leo.newEvidence.rules.length === 0 && r.legit.length === 0);
+    users.pop(); TX.pop(); pays.push({ id: 'pp-leo', userId: 'u-leo', username: 'leo', amount: 100, status: 'paid', cbu: '0000003100011111111111', createdAt: when });
+    r = await FR.scan(deps(), { days: 30 }); leo = r.alerts.find((x) => x.username === 'leo');
+    t('legítimo + una REGLA nueva (ahora retira al mismo CBU que gina y hugo): vuelve con la regla nueva', !!leo && leo.wasLegit === true && leo.newEvidence.rules.join() === 'cbu_wd_shared' && leo.newEvidence.accounts.sort().join() === 'gina,hugo');
+    pays.pop();
+    users[2].fraudReview = { status: 'legit', by: 'jefe' }; users.push(mkU('otto', { fcmToken: 'tk-leo' })); TX.push(tx('otto', 'deposit', 1000));
+    r = await FR.scan(deps(), { days: 30 });
+    t('una marca legítima VIEJA (sin lo que se vio) no vuelve sola: queda en `legit`', !r.alerts.some((x) => x.username === 'leo') && r.legit.some((x) => x.username === 'leo'));
+    t('freshEvidence: `no_phone` no cuenta como regla nueva', FR.freshEvidence({ reasons: [{ key: 'device_shared' }, { key: 'no_phone' }], linked: ['a'] }, { seenKeys: ['device_shared'], seenLinked: ['a'] }) === null);
   }
 
   // ============ 4) bloque REAL de server.js con dobles ============
@@ -106,7 +155,7 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
     const o = Object.assign({ on: false, role: 'admin' }, opt || {});
     const routes = {}; const hooks = []; const st = { scans: 0, cases: 0, updates: [], flagReads: 0 };
     const app = { get: (p, ...h) => { routes['GET ' + p] = h; }, post: (p, ...h) => { routes['POST ' + p] = h; } };
-    const fake = { scan: async (deps, op) => { st.scans++; st.deps = deps; if (o.slow) await new Promise((r) => setTimeout(r, 30)); if (o.fail) throw new Error('boom'); return { days: op.days, scanned: 1, alerts: [] }; }, caseFile: async (deps, id) => { st.cases++; return id === 'no' ? null : { user: { id } }; }, RULES: FR.RULES };
+    const fake = { scan: async (deps, op) => { st.scans++; st.deps = deps; if (o.slow) await new Promise((r) => setTimeout(r, 30)); if (o.timeout) { const e = new Error('operation exceeded time limit'); e.code = 50; throw e; } if (o.fail) throw new Error('boom'); return { days: op.days, scanned: 1, alerts: [] }; }, caseFile: async (deps, id) => { st.cases++; return id === 'no' ? null : { user: { id } }; }, RULES: FR.RULES };
     // eslint-disable-next-line no-new-func
     new Function('app', 'require', 'featureFlags', '_isGeneralAdminReq', 'authMiddleware', 'adminMiddleware', 'User', 'Transaction', 'PendingPayout', 'BankMovement', 'DailyRouletteSpin', 'BANK_IDENTITY_STATES', '_bankMultiAccountForUser', 'logger', 'onFeaturesChanged', SRC)(
       app, () => fake, { isOn: async (k) => { st.flagReads++; return k === 'fraudRadar' && o.on; } }, (req) => req.user.role === 'admin', 'AUTH', 'ADMIN',
@@ -139,6 +188,12 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
   t('una revisión vacía la memoria (el próximo pedido vuelve a escanear)', w.st.scans === 3);
   r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'u1' }, body: { status: 'clear', note: { $gt: '' } } });
   t('revisión "clear": status null; una nota que no es texto se ignora', r1.code === 200 && w.st.updates[1][1].$set.fraudReview.status === null && w.st.updates[1][1].$set.fraudReview.note === '');
+  r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'u1' }, body: { status: 'legit', seenKeys: ['device_shared', 'inventada', { $gt: '' }, 'device_shared'], seenLinked: ['beto', { a: 1 }, '', 'x'.repeat(61), 'beto'] } });
+  up = w.st.updates[w.st.updates.length - 1];
+  t('revisión "legit": guarda lo que se vio (solo reglas que existen y nombres de texto, sin repetir)', r1.code === 200 && up[1].$set.fraudReview.status === 'legit' && JSON.stringify(up[1].$set.fraudReview.seenKeys) === '["device_shared"]' && JSON.stringify(up[1].$set.fraudReview.seenLinked) === '["beto"]');
+  r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'u1' }, body: { status: 'watch', seenKeys: ['device_shared'] } });
+  t('revisión "watch": no guarda lo visto', !('seenKeys' in w.st.updates[w.st.updates.length - 1][1].$set.fraudReview));
+  w.st.updates.length = 2;
   r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'u1' }, body: { status: 'block' } });
   t('estado inválido: 400 y no escribe', r1.code === 400 && w.st.updates.length === 2);
   r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'no' }, body: { status: 'legit' } });
@@ -146,6 +201,8 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
   t('cliente inexistente: 404 en revisión y en caso', r1.code === 404 && r2.code === 404);
   w = world({ on: true, fail: true }); r1 = await w.call('GET /api/admin/fraud/alerts'); r2 = await w.call('GET /api/admin/fraud/alerts');
   t('si el escaneo falla: 500 y el siguiente pedido vuelve a intentar (no queda trabado)', r1.code === 500 && r2.code === 500 && w.st.scans === 2);
+  w = world({ on: true, timeout: true }); r1 = await w.call('GET /api/admin/fraud/alerts');
+  t('M2 escaneo cortado por el tope de tiempo: 503 QUERY_TIMEOUT (no un 500 crudo)', r1.code === 503 && r1.body.code === 'QUERY_TIMEOUT');
   t('al apagar la llave se suelta la memoria (hook registrado)', w.hooks.length === 1 && (() => { try { w.hooks[0]({ changed: ['fraudRadar'], after: { fraudRadar: false } }); w.hooks[0]({ changed: ['sorteos'], after: {} }); return true; } catch (_) { return false; } })());
 
   // ============ 5) modelo y panel ============
@@ -157,6 +214,7 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
   t('panel: ningún onclick armado con datos (los botones van por data-fr-*)', !/onclick=/.test(FB) && /data-fr-act=/.test(FB) && /data-fr-uid="' \+ escapeHtml\(userId\)/.test(FB) && /addEventListener\('click', _frOnClick\)/.test(FB));
   t('panel: ítem del menú oculto de fábrica, con llave y solo admin general', /data-section="fraud" data-feature="fraudRadar" data-admin-only="1" style="display:none"/.test(html) && /el\.dataset\.adminOnly === '1' && currentAdmin\?\.role !== 'admin'\) on = false/.test(adm));
   t('panel: entrar a la sección exige admin general y llave prendida ANTES de cargar nada', /if \(section === 'fraud' \|\| section === 'datosIa'\) \{\s*if \(currentAdmin\?\.role !== 'admin'\)[^\n]*return; \}\s*if \(!_featureOnOrToast\(/.test(adm));
+  t('panel: filtro "Marcados legítimos" y aviso de evidencia nueva', /<option value="legit">Marcados legítimos<\/option>/.test(html) && /lv === 'legit'\) list = \(_frData\.legit \|\| \[\]\)/.test(FB) && /a\.wasLegit \?/.test(FB) && /body\.seenKeys = \(al\.reasons \|\| \[\]\)\.map/.test(FB));
   t('panel: sección, lista, resumen y modal del caso con ids únicos', ['fraudSection', 'frList', 'frSummary', 'frDays', 'frLevel', 'frCaseModal', 'frCaseBody'].every((id) => (html.match(new RegExp('id="' + id + '"', 'g')) || []).length === 1));
   // el render real, con un nombre de usuario malicioso
   {

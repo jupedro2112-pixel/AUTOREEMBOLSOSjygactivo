@@ -1346,7 +1346,14 @@ reales recortados del código), `node scripts/test-sorteos-front.js` (módulo de
    retiros pedidos, transferencias del banco que lo fondearon (`BankMovement.matchStatus ∈ BANK_IDENTITY_STATES`).
 3. Cruces agrupados en Mongo (solo vuelven valores compartidos por 2+ cuentas): CUIT / CBU / `fromKey` de origen (identidad #152),
    CBU de retiro (últimos 10 dígitos), token de avisos, `deviceIds`, `phoneKey`, referidos.
-4. `evaluate` por cliente; se listan los de 30+ puntos; los marcados `legit` no aparecen; los bloqueados van al final.
+4. `evaluate` por cliente; se listan los de 30+ puntos; los bloqueados van al final. Un cliente marcado `legit` va aparte
+   (`legit[]`, filtro "Marcados legítimos") y vuelve a `alerts[]` con `wasLegit:true` + `newEvidence{rules,accounts}` solo si hay
+   evidencia NUEVA respecto de `fraudReview.seenKeys` / `seenLinked` (lo que el panel mandó al marcarlo): `freshEvidence()`.
+   Sin ese registro (marca vieja) no vuelve solo.
+5. Regalos y dueño de una Transaction: los reembolsos y el botón Bonus se guardan SOLO con `username` ⇒ toda consulta de regalos
+   usa `ownedBy(ids, names)` (`userId` O `userId` vacío + `username`). `wd_other_person` usa solo `PendingPayout.lookupName`.
+6. Todas las consultas van con `maxTimeMS` (`MAX_MS` = 60 s, envoltorio `timed()`); si vence, la ruta contesta `503 QUERY_TIMEOUT`
+   (`_queryFail`). El cruce de CBU de retiro va acotado a 180 días por `createdAt` (indexado).
 
 ### 13.3 Endpoints (después de `authMiddleware`; todos `authMiddleware, adminMiddleware, _fraudGate`)
 `GET /api/admin/fraud/alerts?days=&fresh=1` · `GET /api/admin/fraud/case/:id` · `POST /api/admin/fraud/review/:id` (`legit|watch|clear`).
@@ -1371,7 +1378,9 @@ reales recortados del código), `node scripts/test-sorteos-front.js` (módulo de
   (panorama de inversión), `dailyRetained` (cierre diario de la base retenida), `review` (proyección vs. real). Solo lee; los
   modelos le llegan por parámetro (`_datosIaModels()`).
 - `server.js`, bloque `// ===== #233 DATOS IA` … `// ===== fin #233 DATOS IA =====`.
-- Modelos nuevos: `AppSession` (una por sesión de uso, TTL 180 d) y `DatosIaSnapshot` (historial de cálculos, TTL 2 años).
+- Modelos nuevos: `AppSession` (una por sesión de uso, TTL 180 d sobre `startedAt`) y `DatosIaSnapshot` (historial de cálculos,
+  TTL 2 años sobre `createdAt`). ⚠️ El campo del TTL NO lleva `index: true`: con los dos, Mongo deja el índice simple y el TTL no
+  se crea (pasó en la primera versión; verificado en mongod que ahora quedan con `expireAfterSeconds`).
 - Config propias (claves en minúsculas): `usdtrate`, `adspend`, `adspendtotal`, `otherpagestats`, `projectioncalibration`,
   `datosiapin`. Se leen / escriben con **`_diaGet` / `_diaSet` (estrictos: tiran si la base falla)**, no con `getConfig` / `setConfig`.
 - Panel: `#datosIaSection` (clase `.dia`, estilos propios bajo `.dia`), funciones `dia*` / `_dia*`. `_diaKpi(label, val, sub, delta)`
@@ -1389,17 +1398,31 @@ La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
 `/projection` · `/daily` · `/history` · `/history/:id` · `/history/:id/review` · `/history/:id/note` · `/calibration`.
 
 ### 14.4 Medidor (`POST /api/activity/ping`, `public/js/activity.js`)
-- Corre con `datosIa` **o** `fraudRadar`. Con las dos apagadas la ruta responde `{ok:false, off:true}` sin tocar la base y la app no
-  llama: `GET /api/config/access` devuelve `features.activity` y `activity.js` solo avisa si es `true`.
+- Corre con `datosIa` **o** `fraudRadar`. Con las dos apagadas `_pingOff` responde `{ok:false, off:true}` ANTES del login (ni una
+  consulta) y la app no llama: `GET /api/config/access` devuelve `features.activity` y `activity.js` solo avisa si es `true`.
+- Cadena de la ruta: `_pingOff` → `_pingIpLimiter` (900/min por IP) → `authMiddleware` → `_pingUserLimiter` (4/min por usuario) →
+  ruta. Está EXCLUIDA del `generalLimiter` (`skip`): no gasta el cupo general por IP. Los límites son por instancia (memoria).
 - Solo `role:'user'`. Guarda `User.lastDevice` y `User.deviceIds` (últimos 6; índice sparse). `AppSession` solo con `datosIa`
-  (pausa > 3 min = sesión nueva; **no es atómico**: dos avisos simultáneos del mismo usuario pueden abrir dos sesiones — es
-  estadística, no plata).
+  (pausa > 3 min = sesión nueva). La sesión nueva se crea con id determinístico `s-<userId>-<tramo de 3 min>`: dos avisos
+  simultáneos chocan con el índice único de `id` (E11000) y el segundo solo suma un ping. El usuario se escribe UNA vez, con un
+  update de pipeline y `$literal` (lo que manda el celular es dato: un modelo que empiece con `$` no se interpreta como campo).
 - Bonos vigentes del informe: `_diaPromoConfig()` (bono app hgcash, bono general #224 "va el mayor", reembolsos, ruleta).
 
 ### 14.5 Trampas
 - La ruleta en plata se cuenta desde `DailyRouletteSpin` (`status:'credited'`), no desde Transaction (acá no deja); `PROMO_TX`
   excluye `metadata.source:'daily_roulette'`. Si se replica algo que haga dejar Transaction a la ruleta, no sacar esa exclusión.
-- "Retiros" incluye los rechazados y devueltos (igual que en V): el netwin del informe puede quedar algo por debajo del real.
+- **Fechas:** toda fecha que llega de afuera (panel o config guardada) pasa por `_diaDay` (= `datosIa.parseDay`): `YYYY-MM-DD` =
+  mediodía ARGENTINO de ese día. **Nunca `new Date('YYYY-MM-DD')`** (medianoche UTC = 21:00 del día anterior en Argentina: la
+  primera versión calculaba el día anterior). `dateKeyART('YYYY-MM-DD')` devuelve el texto tal cual.
+- **Retiros devueltos:** "retiros" excluye el retiro cuyo `metadata.payoutId` tiene una devolución (`payout_refund`):
+  `refundedPayoutIds()` + `notRefunded()`. No se resta el total de devoluciones. Un flujo nuevo que devuelva un retiro tiene que
+  dejar `metadata.source:'payout_refund'` + `metadata.payoutId`, o ese retiro seguirá contando.
+- **Regalos sin `userId`** (reembolsos, botón Bonus): se buscan con `ownedBy(ids, names)`; no volver a filtrar solo por `userId`.
+- **Memoria y tope:** `_shared(key, fn)` = 5 min de memoria + un solo cálculo a la vez por clave. La MONEDA no entra en la clave
+  (los números son en pesos; los textos se arman al devolver). Toda consulta va con `maxTimeMS` 60 s (`timed()`); vencida ⇒
+  `503 QUERY_TIMEOUT` (`_queryFail`). Una consulta nueva de estos servicios tiene que usar los modelos envueltos, no `models.X` directo.
+- Los tests corren el servicio real sobre `scripts/_mini-mongo.js` (mini Mongo en memoria: tira si se usa un operador que no
+  conoce ⇒ si se agrega uno al servicio, sumarlo ahí).
 - `adspend` / `otherpagestats` son listas que se leen, modifican y guardan enteras: dos admins guardando a la vez pueden pisarse
   (solo el admin general escribe ahí).
 - Un bono automático NUEVO de la carga tiene que sumarse a `_diaPromoConfig` si se quiere que el panorama lo considere.

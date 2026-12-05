@@ -166,6 +166,9 @@ const generalLimiter = rateLimit({
     const sess = getAdminApiSessionCookie(req);
     return sess ? ('sess:' + sess) : req.ip;
   },
+  // #233: el medidor de uso (1 aviso por minuto por app abierta) tiene sus PROPIOS límites (por IP y por usuario, más abajo): no
+  // gasta este cupo, que comparten todos los clientes detrás de una misma IP.
+  skip: (req) => req.method === 'POST' && String(req.originalUrl || '').split('?')[0] === '/api/activity/ping',
   // NOTA: acá había `validate: { keyGeneratorIpFallback: false }`. La versión de
   // express-rate-limit instalada NO conoce esa opción → tiraba un
   // ERR_ERL_UNKNOWN_VALIDATION con stack completo en CADA arranque (ruido que
@@ -27062,6 +27065,13 @@ const fraudRadar = require('./src/services/fraudRadar');
 let _fraudCache = { at: 0, days: 0, data: null };
 let _fraudBusy = null; // { days, p }: un solo escaneo a la vez por instancia (dos clics seguidos comparten el mismo)
 const _fraudDeps = () => ({ User, Transaction, PendingPayout, BankMovement, DailyRouletteSpin, bankStates: BANK_IDENTITY_STATES, bankMulti: (uid) => _bankMultiAccountForUser(uid, { withBlocked: true }) });
+// Una consulta que pasa el tope de tiempo (`maxTimeMS` de los servicios, 60 s) la corta la base: se contesta con un aviso claro
+// en vez de un 500 crudo. Lo usan Alertas de estafa y Datos IA.
+function _isMaxTime(e) { return !!e && (e.code === 50 || e.codeName === 'MaxTimeMSExpired' || /MaxTimeMSExpired|exceeded time limit/i.test(String(e.message || ''))); }
+function _queryFail(res, e, tag) {
+  if (_isMaxTime(e)) { logger.warn(tag + ': la consulta pasó el tope de tiempo y se cortó'); return res.status(503).json({ error: 'La consulta tardó demasiado y se cortó (más de 60 segundos). Probá con un período más corto o de nuevo en unos minutos.', code: 'QUERY_TIMEOUT' }); }
+  logger.error(tag + ': ' + (e && e.message)); return res.status(500).json({ error: 'Error del servidor' });
+}
 const _fraudGate = async (req, res, next) => {
   try {
     if (!(await featureFlags.isOn('fraudRadar'))) return res.status(404).json({ error: 'Alertas de estafa está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
@@ -27086,25 +27096,31 @@ app.get('/api/admin/fraud/alerts', authMiddleware, adminMiddleware, _fraudGate, 
       p.catch(() => {}).then(() => { if (_fraudBusy && _fraudBusy.p === p) _fraudBusy = null; });
     }
     res.json(await _fraudBusy.p);
-  } catch (e) { logger.error('[fraude] alerts: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[fraude] alerts'); }
 });
 app.get('/api/admin/fraud/case/:id', authMiddleware, adminMiddleware, _fraudGate, async (req, res) => {
   try {
     const c = await fraudRadar.caseFile(_fraudDeps(), String(req.params.id));
     if (!c) return res.status(404).json({ error: 'Cliente no encontrado' });
     res.json(c);
-  } catch (e) { logger.error('[fraude] caso: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[fraude] caso'); }
 });
-// Revisión de una alerta: 'legit' (revisado: no se vuelve a mostrar) | 'watch' (en observación) | 'clear' (borra la revisión).
-// Solo anota: no bloquea ni cambia nada más de la cuenta.
+// Revisión de una alerta: 'legit' (revisado: sale de la lista) | 'watch' (en observación) | 'clear' (borra la revisión).
+// Solo anota: no bloquea ni cambia nada más de la cuenta. Con 'legit' el panel manda lo que se estaba viendo (`seenKeys` = reglas,
+// `seenLinked` = cuentas vinculadas): si después aparece una regla o una cuenta que NO estaba, el cliente vuelve a la lista.
 app.post('/api/admin/fraud/review/:id', authMiddleware, adminMiddleware, _fraudGate, async (req, res) => {
   try {
     const st = String((req.body && req.body.status) || ''); if (!['legit', 'watch', 'clear'].includes(st)) return res.status(400).json({ error: 'Estado inválido.' });
     const note = (req.body && typeof req.body.note === 'string') ? req.body.note.trim().slice(0, 300) : '';
     const at = new Date();
     const line = `[${req.user.username}] ${st === 'legit' ? 'revisado: legítimo' : (st === 'watch' ? 'en observación' : 'revisión borrada')}${note ? ' — ' + note : ''}`;
+    const rv = { status: st === 'clear' ? null : st, by: req.user.username, at, note };
+    if (st === 'legit' && req.body && Array.isArray(req.body.seenKeys)) {
+      rv.seenKeys = [...new Set(req.body.seenKeys.filter((k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(fraudRadar.RULES, k)))].slice(0, 30);
+      rv.seenLinked = Array.isArray(req.body.seenLinked) ? [...new Set(req.body.seenLinked.filter((n) => typeof n === 'string' && n.length > 0 && n.length <= 60))].slice(0, 60) : [];
+    }
     const r = await User.updateOne({ id: String(req.params.id), role: 'user' },
-      { $set: { fraudReview: { status: st === 'clear' ? null : st, by: req.user.username, at, note } }, $push: { fraudNotes: { $each: [{ at, note: line }], $slice: -50 } } });
+      { $set: { fraudReview: rv }, $push: { fraudNotes: { $each: [{ at, note: line }], $slice: -50 } } });
     if (!(r.matchedCount || r.n)) return res.status(404).json({ error: 'Cliente no encontrado' });
     _fraudCache = { at: 0, days: 0, data: null };
     logger.info(`[fraude] ${req.user.username} marcó ${req.params.id} como ${st}`);
@@ -27187,6 +27203,8 @@ async function _diaGet(key, def) { const d = await Config.findOne({ key: String(
 async function _diaSet(key, value) { const k = String(key).toLowerCase(); await Config.findOneAndUpdate({ key: k }, { key: k, value, updatedAt: new Date() }, { upsert: true }); }
 function _diaMoneyOpts(q) { const cur = q && q.cur === 'usd' ? 'usd' : 'ars'; const usdRate = Number(q && q.usdRate) > 0 ? Number(q.usdRate) : 0; return { cur, usdRate }; }
 const _diaStr = (v, max) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, max || 60) : '');
+// TODA fecha que llega de afuera (panel o config guardada) pasa por acá: 'YYYY-MM-DD' = el mediodía ARGENTINO de ese día.
+const _diaDay = (v) => datosIa.parseDay(_diaStr(v, 40));
 // CLAVE propia (además del login del panel). `Config['datosiapin']` = hash bcrypt (nunca la clave, nunca en el código). El panel
 // manda `x-datos-pin` (la guarda por pestaña). Sin clave configurada no se exige. Se carga / cambia / quita en COMANDOS → 🔒 Clave
 // de Datos IA; con una clave ya puesta, cambiarla o quitarla pide la ACTUAL. Si se olvida: borrar el doc `datosiapin` de Config.
@@ -27260,32 +27278,50 @@ app.post('/api/admin/datos-ia/usdt', async (req, res) => {
 const DIA_REAL_DEP = { type: 'deposit', status: { $nin: ['failed', 'cancelled'] }, 'metadata.source': { $nin: datosIa.GIFT_SOURCES } };
 // Base "desde el inicio" = desde la primera carga real registrada (tope 400 días)
 async function _diaFirstDepositDate() {
-  try { const d = await Transaction.findOne(DIA_REAL_DEP).sort({ timestamp: 1 }).select('timestamp').lean(); return d ? new Date(d.timestamp) : null; } catch (_) { return null; }
+  try { const d = await Transaction.findOne(DIA_REAL_DEP).sort({ timestamp: 1 }).select('timestamp').maxTimeMS(datosIa.MAX_MS).lean(); return d ? new Date(d.timestamp) : null; } catch (_) { return null; }
 }
 // MEDIDOR: la PWA avisa cada 60 s mientras está abierta y visible. Pausa > 3 min = sesión nueva (solo con `datosIa`). También guarda
 // qué teléfono usa (`lastDevice`) y el ID propio del celular (`deviceIds`, últimos 6) que cruzan las Alertas de estafa.
-// Con las dos llaves apagadas no toca la base (solo el authMiddleware de siempre).
-app.post('/api/activity/ping', authMiddleware, async (req, res) => {
+//  · APAGADO (las dos llaves): `_pingOff` contesta { ok:false, off:true } ANTES del login ⇒ ni una consulta a la base.
+//  · Límites PROPIOS (no gasta el general): por IP (holgado: muchos clientes comparten IP) y, ya con login, 4 por minuto por USUARIO.
+//  · Una sola escritura en el usuario (y solo si algo cambió); la sesión se abre con un id determinístico por tramo de 3 min:
+//    dos avisos simultáneos chocan contra el índice único de `id` y el segundo solo suma (no quedan sesiones duplicadas).
+const _pingOff = async (req, res, next) => {
+  try { if ((await featureFlags.isOn('datosIa')) || (await featureFlags.isOn('fraudRadar'))) return next(); } catch (_) {}
+  res.json({ ok: false, off: true });
+};
+const _pingLimited = (req, res) => res.status(429).json({ ok: false, limited: true });
+const _pingIpLimiter = rateLimit({ windowMs: 60 * 1000, max: 900, standardHeaders: false, legacyHeaders: false, handler: _pingLimited });
+const _pingUserLimiter = rateLimit({ windowMs: 60 * 1000, max: 4, standardHeaders: false, legacyHeaders: false, keyGenerator: (req) => 'ping:' + String(req.user && req.user.userId), handler: _pingLimited });
+app.post('/api/activity/ping', _pingOff, _pingIpLimiter, authMiddleware, _pingUserLimiter, async (req, res) => {
   try {
-    const [sessOn, radarOn] = await Promise.all([featureFlags.isOn('datosIa'), featureFlags.isOn('fraudRadar')]);
-    if ((!sessOn && !radarOn) || req.user.role !== 'user') return res.json({ ok: false, off: true });
+    const sessOn = await featureFlags.isOn('datosIa');
+    if (req.user.role !== 'user') return res.json({ ok: false, off: true });
     const userId = req.user.userId; const now = new Date(); const b = req.body || {};
     try {
       const d = b.device;
       if (d && typeof d === 'object' && !Array.isArray(d)) {
         const did = (typeof d.id === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(d.id)) ? d.id : null;
-        const dev = { os: _diaStr(d.os, 10), model: _diaStr(d.model, 60), w: Math.round(Number(d.w) || 0), h: Math.round(Number(d.h) || 0), dpr: Math.round((Number(d.dpr) || 0) * 100) / 100, app: d.app === true, id: did, at: now };
-        await User.updateOne({ id: userId, $or: [{ lastDevice: null }, { 'lastDevice.model': { $ne: dev.model } }, { 'lastDevice.app': { $ne: dev.app } }, { 'lastDevice.id': { $ne: did } }, { 'lastDevice.at': { $lt: new Date(now.getTime() - 86400000) } }] }, { $set: { lastDevice: dev } });
-        if (did) await User.updateOne({ id: userId, deviceIds: { $ne: did } }, { $push: { deviceIds: { $each: [did], $slice: -6 } } });
+        const px = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 && n <= 20000 ? n : 0; };
+        const dprN = Number(d.dpr);
+        const dev = { os: _diaStr(d.os, 10), model: _diaStr(d.model, 60), w: px(d.w), h: px(d.h), dpr: Number.isFinite(dprN) && dprN > 0 && dprN <= 10 ? Math.round(dprN * 100) / 100 : 0, app: d.app === true, id: did, at: now };
+        const changed = [{ lastDevice: null }, { 'lastDevice.model': { $ne: dev.model } }, { 'lastDevice.app': { $ne: dev.app } }, { 'lastDevice.id': { $ne: did } }, { 'lastDevice.at': { $lt: new Date(now.getTime() - 86400000) } }];
+        // `$literal`: lo que manda el celular se guarda como DATO (un modelo que empiece con "$" no se interpreta como campo).
+        const set = { lastDevice: { $literal: dev } };
+        if (did) {
+          changed.push({ deviceIds: { $ne: did } });
+          set.deviceIds = { $cond: [{ $in: [did, { $ifNull: ['$deviceIds', []] }] }, '$deviceIds', { $slice: [{ $concatArrays: [{ $ifNull: ['$deviceIds', []] }, [did]] }, -6] }] };
+        }
+        await User.updateOne({ id: userId, $or: changed }, [{ $set: set }]);
       }
     } catch (_) {}
     if (sessOn) {
       const mode = _diaStr(b.mode, 10) || null;
-      const last = await AppSession.findOne({ userId }).sort({ lastPingAt: -1 }).select('id lastPingAt').lean();
-      if (last && now - new Date(last.lastPingAt) < 3 * 60 * 1000) {
-        await AppSession.updateOne({ id: last.id }, { $set: { lastPingAt: now, mode }, $inc: { pings: 1 } });
-      } else {
-        await AppSession.create({ id: uuidv4(), userId, username: req.user.username, dateKey: datosIa.dateKeyART(now), startedAt: now, lastPingAt: now, pings: 1, installed: b.installed === true, mode });
+      const upd = await AppSession.updateOne({ userId, lastPingAt: { $gte: new Date(now.getTime() - 3 * 60 * 1000) } }, { $set: { lastPingAt: now, mode }, $inc: { pings: 1 } });
+      if (!(upd && (upd.matchedCount || upd.n))) {
+        const sid = 's-' + userId + '-' + Math.floor(now.getTime() / 180000);
+        try { await AppSession.create({ id: sid, userId, username: req.user.username, dateKey: datosIa.dateKeyART(now), startedAt: now, lastPingAt: now, pings: 1, installed: b.installed === true, mode }); }
+        catch (e) { if (e && e.code === 11000) await AppSession.updateOne({ id: sid }, { $set: { lastPingAt: now, mode }, $inc: { pings: 1 } }); else throw e; }
       }
     }
     res.json({ ok: true });
@@ -27324,7 +27360,8 @@ const _diaYmd = (v) => { const s = _diaStr(v, 10); return /^\d{4}-\d{2}-\d{2}$/.
 app.get('/api/admin/datos-ia/analysis', async (req, res) => {
   try {
     const q = req.query || {}; const campaign = _diaStr(q.campaign, 40);
-    const to = q.to ? new Date(_diaStr(q.to, 40)) : new Date(); const from = q.from ? new Date(_diaStr(q.from, 40)) : new Date(to.getTime() - 29 * 86400000);
+    // Fechas: SIEMPRE por `_diaDay` ('YYYY-MM-DD' = ese día argentino; `new Date('YYYY-MM-DD')` daba el día anterior).
+    const to = q.to ? _diaDay(q.to) : new Date(); const from = q.from ? _diaDay(q.from) : new Date(to.getTime() - 29 * 86400000);
     if (isNaN(from) || isNaN(to) || from > to) return res.status(400).json({ error: 'Fechas inválidas' });
     if ((to - from) > 400 * 86400000) return res.status(400).json({ error: 'Máximo 400 días' });
     const sb = await _diaSpendByDay(from, to, campaign);
@@ -27340,7 +27377,7 @@ app.get('/api/admin/datos-ia/analysis', async (req, res) => {
     const summary = { registros: out.totals.registros, primerasCargas: out.totals.primerasCargas, cargas: out.totals.cargas, montoCargas: out.totals.montoCargas, netwin: out.totals.netwin, d30: out.retention.d30, pctSiguieron: out.repeat.pctSiguieron, veredicto: out.informe.veredicto.nivel };
     const snapshotId = q.nosave ? null : await _diaSnapshot('analysis', req.user.username, params, { totals: out.totals, retention: out.retention, repeat: out.repeat, growth: out.growth, informe: out.informe }, summary);
     res.json({ success: true, snapshotId, ...out });
-  } catch (e) { logger.error('[datos-ia] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[datos-ia]'); }
 });
 app.get('/api/admin/datos-ia/spend', async (req, res) => { try { res.json({ success: true, items: (await _diaGet('adSpend', [])) || [] }); } catch (e) { res.status(500).json({ error: 'Error' }); } });
 app.post('/api/admin/datos-ia/spend', async (req, res) => {
@@ -27372,23 +27409,23 @@ app.post('/api/admin/datos-ia/compare', async (req, res) => {
     const other = b.otherId ? ((await _diaGet('otherPageStats', [])) || []).find((e) => e && e.id === b.otherId) || null : null;
     if (!other) return res.status(400).json({ error: 'Falta la otra página (elegí una entrada guardada)' });
     if (b.day && !day) return res.status(400).json({ error: 'Fechas inválidas' });
-    const from = new Date(day || _diaYmd(b.from) || other.from), to = new Date(day || _diaYmd(b.to) || other.to);
+    const from = _diaDay(day || _diaYmd(b.from) || other.from), to = _diaDay(day || _diaYmd(b.to) || other.to);
     if (isNaN(from) || isNaN(to) || from > to || (to - from) > 400 * 86400000) return res.status(400).json({ error: 'Fechas inválidas' });
     const ours = await datosIa.analyze(_datosIaModels(), { from, to, granularity: 'day', campaign });
     const comparison = datosIa.compare(ours, other);
     const params = { key: ['cmp', other.id, day || '', ours.from, ours.to, campaign].join('|'), otherId: other.id, otherLabel: other.label, day, from: ours.from, to: ours.to, campaign: campaign || null };
     const snapshotId = await _diaSnapshot('compare', req.user.username, params, { comparison, oursTotals: ours.totals, oursRetention: ours.retention }, { verdict: comparison.verdict, nivel: comparison.nivel });
     res.json({ success: true, snapshotId, ours, comparison, day });
-  } catch (e) { logger.error('[datos-ia/compare] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[datos-ia/compare]'); }
 });
 // GASTO TOTAL desde que empezó la página → costo promedio por cliente (gasto total / clientes que cargaron alguna vez).
-async function _diaDepositorsCount() { return (await Transaction.distinct('userId', DIA_REAL_DEP)).length; }
+async function _diaDepositorsCount() { return (await Transaction.distinct('userId', DIA_REAL_DEP).maxTimeMS(datosIa.MAX_MS)).length; }
 app.get('/api/admin/datos-ia/spend-total', async (req, res) => {
   try {
     const st = (await _diaGet('adSpendTotal', null)) || null;
     const n = await _diaDepositorsCount(); const amount = st ? Number(st.amount) || 0 : 0;
     res.json({ success: true, amount, amountUsd: st && st.amountUsd || null, rate: st && st.rate || null, since: st ? st.since || null : null, updatedAt: st ? st.updatedAt : null, clientesTotales: n, costoPromedio: amount > 0 && n ? Math.round(amount / n) : null });
-  } catch (e) { res.status(500).json({ error: 'Error' }); }
+  } catch (e) { _queryFail(res, e, '[datos-ia/spend-total]'); }
 });
 app.post('/api/admin/datos-ia/spend-total', async (req, res) => {
   try {
@@ -27408,7 +27445,7 @@ app.get('/api/admin/datos-ia/projection', async (req, res) => {
     const to = new Date(); let from; const baseMode = q.baseMode === 'dias' ? 'dias' : 'inicio';
     const st = (await _diaGet('adSpendTotal', null)) || null;
     if (baseMode === 'inicio') { // siempre desde que la plataforma empezó a recibir clientes (primera carga real). Una fecha más vieja se recorta a esa.
-      const fd = await _diaFirstDepositDate(); const since = st && st.since ? new Date(st.since) : null;
+      const fd = await _diaFirstDepositDate(); const since = st && st.since ? _diaDay(st.since) : null;
       from = since && !isNaN(since) ? since : (fd || new Date(to.getTime() - 29 * 86400000)); if (fd && from < fd) from = fd;
       if (from > to) from = new Date(to.getTime() - 29 * 86400000);
       if (to - from > 400 * 86400000) from = new Date(to.getTime() - 400 * 86400000); }
@@ -27430,7 +27467,7 @@ app.get('/api/admin/datos-ia/projection', async (req, res) => {
     const params = { key: ['proj', qs('spend') || 0, qs('days') || 30, baseMode, baseDays, spendBase, qs('cac'), campaign, qs('organicPct'), qs('futBonus'), qs('futRefund'), qs('futRec'), money.cur].join('|'), baseMode, baseFrom: base.from, baseTo: base.to, baseSpend: spendBase, organicPct: qs('organicPct') || null, futBonus: qs('futBonus') || null, futRefund: qs('futRefund') || null, futRec: qs('futRec') || null, cur: money.cur, usdRate: money.usdRate || null, spend: Number(qs('spend')) || 0, days: Math.max(1, Math.min(365, parseInt(qs('days'), 10) || 30)), baseDays, cac: Number(qs('cac')) || null, campaign: campaign || null, calibration, startsAt: datosIa.dateKeyART(new Date()) };
     const snapshotId = q.nosave ? null : await _diaSnapshot('projection', req.user.username, params, projection, { clientesNuevos: projection.base.clientesNuevos, venta: projection.base.total.venta, netwin: projection.base.netwin, neto: projection.base.total.neto, resultado: projection.base.resultado, roi: projection.base.roi });
     res.json({ success: true, snapshotId, calibration, base: { from: base.from, to: base.to, totals: base.totals, repeat: base.repeat }, projection });
-  } catch (e) { logger.error('[datos-ia/projection] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[datos-ia/projection]'); }
 });
 // CIERRE DIARIO de la base retenida (ayer por defecto; sin clientes nuevos). Costo por cliente = el promedio histórico.
 app.get('/api/admin/datos-ia/daily', async (req, res) => {
@@ -27444,7 +27481,7 @@ app.get('/api/admin/datos-ia/daily', async (req, res) => {
     const params = { key: ['daily', out.dia, cac || '', money.cur].join('|'), day: out.dia, cac, cur: money.cur };
     const snapshotId = q.nosave ? null : await _diaSnapshot('daily', req.user.username, params, { hoy: out.hoy, porAntiguedad: out.porAntiguedad, historico: out.historico, promedio30: out.promedio30, lectura: out.lectura }, { retenidos: out.hoy.retenidos, nuevos: out.hoy.nuevos, ventaRetenidos: out.hoy.ventaRetenidos, netoRetenidos: out.hoy.netoRetenidos });
     res.json({ success: true, snapshotId, ...out });
-  } catch (e) { logger.error('[datos-ia/daily] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[datos-ia/daily]'); }
 });
 // Historial de cálculos + revisión de proyecciones contra lo real + calibración
 app.get('/api/admin/datos-ia/history', async (req, res) => {
@@ -27469,7 +27506,7 @@ app.post('/api/admin/datos-ia/history/:id/review', async (req, res) => {
     if (!review) return res.status(400).json({ error: 'Esta proyección no se puede revisar' });
     await DatosIaSnapshot.updateOne({ id: snap.id }, { $set: { review } });
     res.json({ success: true, review, real: { from: real.from, to: real.to, totals: real.totals, repeat: real.repeat } });
-  } catch (e) { logger.error('[datos-ia/review] ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+  } catch (e) { _queryFail(res, e, '[datos-ia/review]'); }
 });
 // Nota del owner sobre un cálculo guardado ("qué se analizó / cómo terminó")
 app.post('/api/admin/datos-ia/history/:id/note', async (req, res) => {

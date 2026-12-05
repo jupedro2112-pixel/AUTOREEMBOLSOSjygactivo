@@ -9,6 +9,7 @@
 ## Sesión 2026-12-04
 
 ### 225c. 🛠️ Segunda auditoría de SORTEOS (sobre #225b) — PWA v81 · admin-sw v94
+- **#225g (prueba real de CARGASGIROX):** un quincenal del mes anterior sin pagar (siempre pasa con el de los últimos días: se revela el 1°) no aparecía en el panel ⇒ no había botón "Acreditar" (la ruta sí pagaba). `GET /api/admin/sorteos` devuelve además `prevMidDraws` (actas `mid` del período anterior) y el panel las muestra en "Quincenales del mes anterior".
 - **#225f (prueba real en giroxNARDO):** el titular propio también se reconoce con las palabras en otro orden ("MARTINEZ LUCIA BELEN" = "Lucia Belen Martinez"). OJO con la lista a mano de titulares propios: el modelo Config guarda las keys en minúsculas, así que cargada a mano en la base la key es `ourholders` (con `ourHolders` no se lee).
 - **#225e bis (prueba real):** el titular PROPIO de la casa se reconoce aunque el banco lo informe con otra puntuación o espacios ("S.A." vs "SA"): `_holderCompactEq`. Antes, clientes con una transferencia cuyo origen era nuestra cuenta podían quedar excluidos del sorteo como "multicuenta por banco".
 - **#225d (hallado por la prueba real de punta a punta):** el admin inicial que siembra el arranque en una base NUEVA no podía entrar ("Credenciales inválidas"): la clave se hasheaba dos veces (`bcrypt.hash` en el arranque + el pre-save del modelo). Ahora va en claro al `create`. No afecta a una base con el admin ya creado.

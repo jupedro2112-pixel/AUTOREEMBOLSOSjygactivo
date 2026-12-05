@@ -6,6 +6,54 @@ window.VIP = window.VIP || {};
 
 VIP.auth = (function () {
 
+    // #231 (réplica del #115 de VIPCARGAS): registro SÓLO CON INVITACIÓN — apagado de fábrica (registro abierto, como siempre).
+    // Con el modo prendido en el panel y un visitante SIN invitación (ni link de referido ni atribución de publicidad), la
+    // pantalla de ingreso esconde "Registrarse" y muestra el aviso del panel (/sys_register_invite). Con invitación el
+    // registro se ve igual que siempre. Esto es solo lo que se VE: el filtro real está en el server (send-register-otp y
+    // register responden 403 INVITE_ONLY). La config pública se pide al arrancar, sin sesión (GET /api/config/access).
+    let _registrationMode = 'open';
+    let _accessConfig = null;
+    function _visitorHasInvite() {
+        let viaRef = false, viaAd = false;
+        try { viaRef = !!new URLSearchParams(location.search).get('ref'); } catch (_) {}
+        try { if (window._vipRefLocked) viaRef = true; } catch (_) {}
+        try {
+            const saved = JSON.parse(localStorage.getItem('vip_ref') || 'null');
+            if (saved && saved.code && Date.now() - saved.at < 30 * 86400000) viaRef = true;
+        } catch (_) {}
+        try { const ri = document.getElementById('registerReferralCode'); if (ri && ri.value.trim()) viaRef = true; } catch (_) {}
+        try { viaAd = !!(VIP.campaign && VIP.campaign.getActive && VIP.campaign.getActive()); } catch (_) {}
+        return viaRef || viaAd;
+    }
+    function _applyRegistrationMode(j) {
+        try {
+            if (!j) return;
+            _registrationMode = j.registrationMode === 'invite' ? 'invite' : 'open';
+            const invite = _registrationMode === 'invite' && !_visitorHasInvite();
+            if (document.body && document.body.classList) document.body.classList.toggle('reg-invite', invite);
+            const note = document.getElementById('lgInviteNote');
+            if (note) {
+                note.textContent = invite ? (j.registerInviteText || '🔒 El registro es sólo con invitación.') : '';
+                note.style.display = invite ? '' : 'none';
+            }
+        } catch (_) {}
+    }
+    try {
+        fetch(((VIP.config && VIP.config.API_URL) || '') + '/api/config/access', { cache: 'no-store' })
+            .then(function (r) { return r && r.ok ? r.json() : null; })
+            .then(function (j) {
+                if (!j) return;
+                _accessConfig = j;
+                _applyRegistrationMode(j);
+                // El link de referido guardado y la atribución de publicidad se terminan de leer un instante después
+                // de cargar la página: se vuelve a mirar para no esconderle el registro a un invitado.
+                if (_registrationMode === 'invite') {
+                    setTimeout(function () { _applyRegistrationMode(_accessConfig); }, 700);
+                    setTimeout(function () { _applyRegistrationMode(_accessConfig); }, 2500);
+                }
+            }).catch(function () {});
+    } catch (_) {}
+
     // Aplica Advanced Matching al pixel cuando el backend devolvió los hashes
     // (data.user.metaMatching). Idempotente: si se llama varias veces con el
     // mismo matching no duplica eventos. Nunca rompe la UI.
@@ -138,7 +186,13 @@ VIP.auth = (function () {
             const response = await fetch(`${VIP.config.API_URL}/api/auth/send-register-otp`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ phone: phone.full, username, metaEventId })
+                // #231: la invitación viaja también en el pedido del SMS (con "sólo con invitación" el server no manda el
+                // código a quien no trae una).
+                body: JSON.stringify({
+                    phone: phone.full, username, metaEventId,
+                    referralCode: referralCode || undefined,
+                    campaignCode: attribution ? attribution.code : undefined
+                })
             });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) {
@@ -730,12 +784,12 @@ VIP.auth = (function () {
         const skipPhoneBtn = document.getElementById('changePasswordSkipPhoneBtn');
         if (skipPhoneBtn) skipPhoneBtn.style.display = verifiedPhone ? 'none' : '';
 
-        // Campo "contraseña actual": se MUESTRA en todo cambio voluntario (#229). El
-        // server la exige cuando no hay OTP de por medio (sin teléfono nuevo); si el
-        // usuario agrega un teléfono con OTP no hace falta. Por eso el `required`
-        // nativo queda solo con teléfono ya verificado (caso que nunca pasa por OTP);
-        // sin teléfono verificado la validación está en el submit. En el cambio
-        // obligatorio de primer ingreso no se pide.
+        // Campo "contraseña actual": se MUESTRA en todo cambio voluntario (#229) y,
+        // desde el #230 (M1), se EXIGE en todo cambio voluntario (también si se agrega
+        // un teléfono con SMS): el server la pide siempre fuera del cambio obligatorio.
+        // El `required` nativo queda solo con teléfono ya verificado (como estaba); en
+        // el resto la validación está en el submit. En el cambio obligatorio de primer
+        // ingreso no se pide.
         const currentPwGroup = document.getElementById('currentPasswordGroup');
         const currentPwInput = document.getElementById('currentPasswordInput');
         const showCurrentPw = !VIP.state.passwordChangePending;
@@ -859,10 +913,11 @@ VIP.auth = (function () {
             return;
         }
 
-        // Cambio voluntario SIN teléfono nuevo (no hay OTP que pruebe identidad) → se
-        // exige la contraseña actual (#229; el server lo rechaza igual si falta).
+        // Cambio voluntario → SIEMPRE con la contraseña actual (el server lo rechaza igual si
+        // falta). #230 (M1): también cuando se agrega un teléfono con SMS — el código prueba
+        // el teléfono nuevo, no que quien pide el cambio es el dueño de la cuenta.
         const currentPassword = (document.getElementById('currentPasswordInput')?.value || '');
-        if (!VIP.state.passwordChangePending && !currentPassword && (verifiedPhone || !whatsappFull)) {
+        if (!VIP.state.passwordChangePending && !currentPassword) {
             errorDiv.textContent = 'Ingresá tu contraseña actual';
             errorDiv.classList.add('show');
             return;
@@ -946,7 +1001,8 @@ VIP.auth = (function () {
             _vipChangePwdPending = {
                 newPassword,
                 phone: whatsappFull,
-                closeAllSessions
+                closeAllSessions,
+                currentPassword // #230 (M1): la piden también el paso del código y la entrada temporal
             };
             const form = document.getElementById('changePasswordForm');
             const otpStep = document.getElementById('changePasswordOtpStep');
@@ -1095,6 +1151,7 @@ VIP.auth = (function () {
             closeAllSessions: _vipChangePwdPending.closeAllSessions,
             phone: _vipChangePwdPending.phone,
             otpCode: code,
+            currentPassword: _vipChangePwdPending.currentPassword,
             errorDiv: otpErr
         });
         if (verifyBtn) { verifyBtn.disabled = false; verifyBtn.textContent = '✅ Verificar y Guardar'; }
@@ -1182,7 +1239,9 @@ VIP.auth = (function () {
                     newPassword: _vipChangePwdPending.newPassword,
                     phone: _vipChangePwdPending.phone,
                     whatsapp: _vipChangePwdPending.phone,
-                    closeAllSessions: _vipChangePwdPending.closeAllSessions
+                    closeAllSessions: _vipChangePwdPending.closeAllSessions,
+                    // #230 (M1): el server la exige fuera del cambio obligatorio.
+                    currentPassword: _vipChangePwdPending.currentPassword || undefined
                 })
             });
             const data = await response.json().catch(() => ({}));
@@ -1191,6 +1250,45 @@ VIP.auth = (function () {
                 if (otpErr) {
                     otpErr.textContent = (data && data.error) || 'No se pudo completar la entrada temporal';
                     otpErr.classList.add('show');
+                }
+                return;
+            }
+
+            // #230 (M1): la cuenta ya tenía un teléfono verificado → el server cambió
+            // SOLO la contraseña y no lo tocó. No hay modo temporal ni código: se cierra
+            // como un cambio común.
+            if (data && data.phoneKept) {
+                const closedAll = !!_vipChangePwdPending.closeAllSessions;
+                VIP.state.passwordChangePending = false;
+                VIP.state.sessionPassword = _vipChangePwdPending.newPassword;
+                if (VIP.state.currentUser) {
+                    if (data.phone) VIP.state.currentUser.phone = data.phone;
+                    VIP.state.currentUser.phoneVerified = true;
+                    VIP.state.currentUser.phoneVerificationPending = false;
+                }
+                if (data.token) {
+                    VIP.state.currentToken = data.token;
+                    localStorage.setItem('userToken', data.token);
+                }
+                _vipChangePwdPending = null;
+                _stopChangePwdResendCooldown();
+                const kForm = document.getElementById('changePasswordForm');
+                const kOtp = document.getElementById('changePasswordOtpStep');
+                if (kOtp) kOtp.style.display = 'none';
+                if (kForm) kForm.style.display = '';
+                const kNp = document.getElementById('newPasswordInput');
+                if (kNp) kNp.value = '';
+                const kCp = document.getElementById('confirmPasswordInput');
+                if (kCp) kCp.value = '';
+                const kCur = document.getElementById('currentPasswordInput');
+                if (kCur) kCur.value = '';
+                VIP.ui.hideModal('changePasswordModal');
+                VIP.ui.showToast('✅ Contraseña guardada. Tu teléfono verificado sigue siendo el mismo.', 'success');
+                if (closedAll && !data.token) {
+                    setTimeout(() => {
+                        localStorage.removeItem('userToken');
+                        location.reload();
+                    }, 2000);
                 }
                 return;
             }
@@ -1600,6 +1698,8 @@ VIP.auth = (function () {
         maybeOfferSmsVerification,
         refreshVerifyPhoneBanner,
         applyRegisterModalMode,
+        getRegistrationMode: function () { return _registrationMode; }, // #231
+        getAccessConfig: function () { return _accessConfig; }, // #231
         handleVerifyPhoneSend,
         handleVerifyPhoneConfirm,
         handleLogin,

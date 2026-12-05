@@ -815,20 +815,44 @@
                             <div id="giftRolloverMsg" style="font-size:12px;margin-top:8px;color:#aaa;"></div>
                         </div>
 
-                        <!-- #225 FUNCIONES NUEVAS: interruptores (solo admin general). Todo arranca APAGADO. -->
+                        <!-- #225 FUNCIONES NUEVAS: interruptores (solo admin general). Las funciones nuevas arrancan APAGADAS; #231: "notificaciones automáticas de siempre" viene PRENDIDO. -->
                         <div class="panel-subheader" style="margin-top: 24px; display:none;" id="featuresHeader">
                             <h3>🧩 Funciones nuevas — prender / apagar</h3>
                         </div>
                         <div class="cbu-form" id="featuresForm" style="display:none;">
                             <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
                                 Cada función nueva tiene su interruptor. <b>Apagada</b> = sus pantallas se esconden (en el panel y en la app del cliente), sus rutas responden "función apagada"
-                                y sus motores automáticos no hacen nada (sin avisos, sin sorteos, sin premios). <b>Todo arranca apagado</b>.
-                                Los cambios tardan hasta 30 segundos en tomar en todas las instancias. Sorteos tiene además su propia llave "Sorteos visibles en la app" dentro de la sección 🏆 Sorteos.
+                                y sus motores automáticos no hacen nada (sin avisos, sin sorteos, sin premios). <b>Las funciones nuevas arrancan apagadas</b>.
+                                Los cambios tardan hasta 30 segundos en tomar en todas las instancias. Sorteos tiene además su propia llave "Sorteos visibles en la app" dentro de la sección 🏆 Sorteos.<br>
+                                <b>Excepción:</b> "Notificaciones automáticas de SIEMPRE" viene <b>prendido</b> porque es lo que ya funcionaba (plantillas programadas, reglas automáticas y encuesta).
+                                Si lo apagás, esos envíos automáticos dejan de salir hasta que lo vuelvas a prender; lo que mandás a mano (redactar notificación, lotes, cronograma) no cambia.
+                                Ojo: una plantilla programada "una sola vez" cuya hora pasó con esto apagado sale apenas lo prendas.
                             </p>
                             <div id="featuresList" style="display:flex;flex-direction:column;gap:8px;"></div>
                             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;">
                                 <button type="button" class="btn-primary" id="featuresSaveBtn" onclick="saveFeatures()">💾 Guardar funciones</button>
                                 <span id="featuresState" style="font-size:11.5px;color:#9ab;"></span>
+                            </div>
+                        </div>
+
+                        <!-- #231 REGISTRO de clientes: abierto o sólo con invitación (réplica del #115 de VIPCARGAS; solo admin general). De fábrica: ABIERTO. -->
+                        <div class="panel-subheader" style="margin-top: 24px; display:none;" id="registrationModeHeader">
+                            <h3>👤 Registro de clientes</h3>
+                        </div>
+                        <div class="cbu-form" id="registrationModeForm" style="display:none;">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                <b>Registro ABIERTO</b> (como hasta ahora): cualquiera crea su cuenta desde la app, verificando su celular por SMS.<br>
+                                <b>🔒 SÓLO CON INVITACIÓN</b>: desde la app sólo se registra quien trae el <b>código de referido</b> de un cliente real o llega por un
+                                <b>link de publicidad</b> con campaña activa (igual tiene que verificar el celular por SMS). A los demás se les esconde "Registrarse" y no se les manda el SMS.
+                                <b>Iniciar sesión sigue abierto</b> para los que ya son clientes, y las altas hechas desde el panel no cambian.
+                                El aviso que ve la gente se edita en Comandos → <code>/sys_register_invite</code>. El cambio tarda hasta 30 segundos en tomar en todas las instancias.
+                            </p>
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                                <label style="margin:0;display:flex;align-items:center;gap:8px;cursor:pointer;flex:1 0 100%;padding:8px 10px;border:1px solid rgba(212,175,55,.35);border-radius:10px;background:rgba(212,175,55,.05);">
+                                    <input type="checkbox" id="regInviteChk" style="width:auto;"> <b>🔒 Registro SÓLO CON INVITACIÓN</b> (desmarcado = registro abierto)
+                                </label>
+                                <button type="button" class="btn-primary" id="regModeSaveBtn" onclick="saveRegistrationMode()">💾 Guardar registro</button>
+                                <span id="regModeState" style="font-size:11.5px;color:#9ab;"></span>
                             </div>
                         </div>
 

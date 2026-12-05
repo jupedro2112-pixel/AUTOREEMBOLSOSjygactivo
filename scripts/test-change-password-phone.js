@@ -1,7 +1,7 @@
 /**
  * #229 (réplica #114 de VIPCARGAS) — celular OPCIONAL en el cambio de contraseña (también en el voluntario) + "Omitir por ahora".
  * Test en frío (sin DB ni red): carga public/js/auth.js con un DOM mínimo simulado y recorre los casos del formulario; además
- * verifica en texto que el server sigue exigiendo la contraseña actual cuando no hay OTP, que el retiro sigue exigiendo el
+ * verifica en texto que el server exige la contraseña actual en todo cambio voluntario (#230), que el retiro sigue exigiendo el
  * celular verificado, y que el HTML / app.js / versiones del SW quedaron alineados.
  * Uso: node scripts/test-change-password-phone.js
  */
@@ -81,7 +81,7 @@ const errText = () => el('passwordError').textContent;
   t('voluntario sin celular verificado: la ayuda avisa que el retiro lo pide', /RETIRAR/.test(el('changePasswordWhatsAppHint').innerHTML));
   t('voluntario sin celular verificado: botón Omitir visible', el('changePasswordSkipPhoneBtn').style.display === '');
   t('voluntario sin celular verificado: se muestra "contraseña actual"', el('currentPasswordGroup').style.display === '');
-  t('voluntario sin celular verificado: "contraseña actual" sin required nativo (con OTP no hace falta)', !el('currentPasswordInput').hasAttribute('required'));
+  t('voluntario sin celular verificado: "contraseña actual" sin required nativo (la exige el submit)', !el('currentPasswordInput').hasAttribute('required'));
 
   reset({ verified: true, pending: false });
   t('voluntario con celular verificado: el campo del celular NO se ve', el('changePasswordWhatsAppGroup').style.display === 'none');
@@ -124,14 +124,18 @@ const errText = () => el('passwordError').textContent;
   t('sin celular + cerrar sesiones: guarda el token nuevo y no recarga', ctx.VIP.state.currentToken === 'tok-nuevo' && lsSet.userToken === 'tok-nuevo' && !lsSet.__reloaded && posts('/api/auth/change-password')[0].body.closeAllSessions === true);
 
   // ---------- 3) Voluntario, sin celular verificado, CON celular → SMS como siempre ----------
+  // #230 (M1): también con celular nuevo se exige la contraseña actual (antes no).
   reset({ phone: '1122334455', current: '' });
+  await A.handleChangePassword({ preventDefault() {} });
+  t('voluntario con celular nuevo y sin contraseña actual: frena sin pedir el SMS (#230)', errText() === 'Ingresá tu contraseña actual' && fetchCalls.length === 0);
+  reset({ phone: '1122334455', current: 'vieja123' });
   nextResponse = () => ({ status: 200, json: { success: true, phone: '+54****4455' } });
   await A.handleChangePassword({ preventDefault() {} });
   const p3 = posts('/api/auth/change-password/send-otp');
-  t('voluntario con celular nuevo: pide el SMS (sin exigir contraseña actual)', p3.length === 1 && p3[0].body.phone === '+541122334455' && posts('/api/auth/change-password').length === 0);
+  t('voluntario con celular nuevo: pide el SMS', p3.length === 1 && p3[0].body.phone === '+541122334455' && posts('/api/auth/change-password').length === 0);
   t('voluntario con celular nuevo: pasa al paso del código', el('changePasswordOtpStep').style.display === '' && el('changePasswordForm').style.display === 'none');
 
-  reset({ phone: '12345', current: '' });
+  reset({ phone: '12345', current: 'vieja123' });
   await A.handleChangePassword({ preventDefault() {} });
   t('celular corto: error claro y sin pedidos', /más de 10 dígitos/.test(errText()) && /vacío/.test(errText()) && fetchCalls.length === 0);
 
@@ -185,7 +189,7 @@ const errText = () => el('passwordError').textContent;
   // server: sin OTP y fuera del cambio obligatorio, la contraseña actual es obligatoria
   const i0 = srv.indexOf("app.post('/api/auth/change-password', authMiddleware"), i1 = srv.indexOf("app.post('/api/auth/change-password/send-otp'");
   const route = i0 > 0 && i1 > i0 ? srv.slice(i0, i1) : '';
-  t('server: /change-password exige la contraseña actual sin OTP (fuera del obligatorio)', /if \(!isPhoneChange && user\.mustChangePassword !== true\) \{[\s\S]{0,500}bcrypt\.compare\(String\(currentPassword\), user\.password\)[\s\S]{0,300}BAD_CURRENT_PASSWORD/.test(route));
+  t('server: /change-password exige la contraseña actual en todo cambio voluntario, antes del OTP (#230)', route.indexOf('if (user.mustChangePassword !== true) {') > 0 && route.indexOf('if (user.mustChangePassword !== true) {') < route.indexOf('verifyOTP(') && !/!isPhoneChange && user\.mustChangePassword/.test(route) && /if \(user\.mustChangePassword !== true\) \{[\s\S]{0,500}bcrypt\.compare\(String\(currentPassword\), user\.password\)[\s\S]{0,300}BAD_CURRENT_PASSWORD/.test(route));
   t('server: sin teléfono no marca phoneVerified', (route.match(/user\.phoneVerified = true/g) || []).length === 1 && route.indexOf('user.phoneVerified = true') > route.indexOf('if (!otpResult.valid)'));
   t('server: el retiro sigue exigiendo el celular verificado', (srv.match(/code: 'PHONE_VERIFICATION_REQUIRED'/g) || []).length >= 1);
 

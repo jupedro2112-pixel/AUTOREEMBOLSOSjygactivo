@@ -5881,6 +5881,67 @@ app.post('/api/upload/presigned-url', authMiddleware, async (req, res) => {
   }
 });
 
+// ===== #231 REGISTRO POR INVITACIÓN (réplica del #115 de VIPCARGASANTINOagostonuevo, adaptada al registro con SMS de acá) =====
+// Config['registrationMode'] = 'open' (DE FÁBRICA: cualquiera se registra desde la app, con SMS obligatorio — como siempre) |
+// 'invite' (SÓLO CON INVITACIÓN: desde la app solo se registra quien trae el código de referido de un cliente real o llega por
+// un link de publicidad con campaña activa). Iniciar sesión sigue abierto siempre y las altas hechas por el panel / por un
+// publicista no cambian. Se elige en COMANDOS → "👤 Registro de clientes" (solo admin general); el aviso que ve la gente se
+// edita en COMANDOS → /sys_register_invite. El SMS obligatorio (#166) NO se toca: la invitación es un filtro ANTERIOR al SMS
+// (así tampoco se gasta un SMS en alguien que no va a poder registrarse).
+// Cache de 30 s por instancia (la PWA pide /api/config/access en cada apertura): un cambio tarda como mucho 30 s en tomar en
+// las demás instancias. Si la base no contesta se conserva el ÚLTIMO valor leído (no se "abre" el registro por un corte).
+const REGISTER_INVITE_DEFAULT = '🔒 El registro es sólo con invitación, por seguridad. Pedile el link a quien te recomendó o entrá por nuestra publicidad oficial. Si ya sos cliente, iniciá sesión con tu usuario y clave.';
+const REG_MODE_TTL_MS = 30 * 1000;
+let _regModeCache = { at: 0, v: 'open' };
+async function getRegistrationMode(fresh) {
+  const now = Date.now();
+  if (!fresh && _regModeCache.at && now - _regModeCache.at < REG_MODE_TTL_MS) return _regModeCache.v;
+  try {
+    const doc = await Config.findOne({ key: 'registrationMode' }).lean();
+    const v = (doc && doc.value === 'invite') ? 'invite' : 'open';
+    _regModeCache = { at: now, v };
+    return v;
+  } catch (e) {
+    logger.warn(`[registration-mode] no se pudo leer (${e.message}); sigue como estaba: ${_regModeCache.v}`);
+    return _regModeCache.v;
+  }
+}
+// El aviso NUNCA queda vacío: si alguien vació /sys_register_invite en COMANDOS se usa el texto de fábrica (un aviso vacío no
+// puede transformarse en "dejar pasar").
+async function _registerInviteText() {
+  let txt = null;
+  try { txt = await renderSystemCommand('/sys_register_invite', REGISTER_INVITE_DEFAULT, {}); } catch (_) { txt = null; }
+  return (txt && String(txt).trim()) ? String(txt) : REGISTER_INVITE_DEFAULT;
+}
+// Devuelve null si el registro puede seguir; si no, el texto del aviso (la ruta responde 403 INVITE_ONLY).
+// Si la base falla al validar la invitación, TIRA (la ruta responde error): ni deja pasar ni dice "sin invitación".
+async function _inviteOnlyBlocks(referralCode, campaignCode) {
+  if ((await getRegistrationMode()) !== 'invite') return null;
+  const ref = typeof referralCode === 'string' ? referralCode.toUpperCase().trim() : '';
+  const camp = typeof campaignCode === 'string' ? campaignCode.toUpperCase().trim() : '';
+  if (ref && /^[A-Z0-9_-]{3,24}$/.test(ref) && await User.exists({ referralCode: ref })) return null;
+  if (camp && /^[A-Z0-9_-]{3,40}$/.test(camp) && await Campaign.exists({ code: camp, isActive: true })) return null;
+  return _registerInviteText();
+}
+app.get('/api/admin/registration-mode', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    res.json({ success: true, mode: await getRegistrationMode(true), canEdit: _isGeneralAdminReq(req) });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/registration-mode', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    const mode = req.body && req.body.mode;
+    if (mode !== 'open' && mode !== 'invite') return res.status(400).json({ error: 'Modo inválido (open | invite).' });
+    const saved = await setConfig('registrationMode', mode);
+    if (!saved) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
+    _regModeCache = { at: Date.now(), v: mode };
+    logger.info(`[registration-mode] ${mode === 'invite' ? 'SÓLO CON INVITACIÓN' : 'ABIERTO'} por ${req.user.username}`);
+    res.json({ success: true, mode });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ===== fin #231 REGISTRO POR INVITACIÓN =====
+
 // Registro de usuario
 app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) => {
   try {
@@ -5900,6 +5961,9 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
       return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
     }
     
+    // #231: registro SÓLO CON INVITACIÓN (apagado de fábrica). Va ANTES del SMS para no gastar el código.
+    { const _inv = await _inviteOnlyBlocks(referralCode, campaignCode); if (_inv) return res.status(403).json({ error: _inv, code: 'INVITE_ONLY' }); }
+
     // #166 (owner 2026-09-18): el SMS vuelve a ser OBLIGATORIO para crear la cuenta.
     // Sin teléfono verificado no hay cuenta → un celular = una cuenta (phoneKey único
     // entre verificados) y el retiro ya nace habilitado.
@@ -6992,6 +7056,26 @@ app.post('/api/auth/change-password', authMiddleware, authLimiter, async (req, r
       return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres' });
     }
 
+    // #230 (M1) Defensa contra robo de token: en TODO cambio que no sea el obligatorio
+    // de primer ingreso se exige la contraseña actual, ANTES de tocar nada (y antes de
+    // gastar el código SMS). Antes se salteaba cuando venía un teléfono nuevo con OTP:
+    // ese código solo prueba que quien pide el cambio tiene ESE teléfono, no que es el
+    // dueño de la cuenta (con un token robado alcanzaba para cambiar clave y teléfono).
+    if (user.mustChangePassword !== true) {
+      const currentPassword = req.body && req.body.currentPassword;
+      let currentOk = false;
+      if (currentPassword) {
+        try {
+          currentOk = await bcrypt.compare(String(currentPassword), user.password);
+        } catch (e) {
+          currentOk = false;
+        }
+      }
+      if (!currentOk) {
+        return res.status(401).json({ error: 'La contraseña actual es incorrecta', code: 'BAD_CURRENT_PASSWORD' });
+      }
+    }
+
     // Determinar si el usuario YA tiene un teléfono verificado vía OTP.
     // Solo en ese caso se permite cambiar la contraseña sin volver a verificar nada.
     const hasVerifiedPhone = !!(user.phone && user.phoneVerified === true);
@@ -7055,24 +7139,6 @@ app.post('/api/auth/change-password', authMiddleware, authLimiter, async (req, r
       user.smsConsent = true;
       // Mantener `whatsapp` sincronizado para compatibilidad con vistas que lo siguen leyendo.
       user.whatsapp = requestedPhone;
-    }
-
-    // Defensa contra robo de token: si NO es un cambio de teléfono (donde el
-    // OTP ya prueba identidad) y NO es el cambio obligatorio de primer ingreso,
-    // exigir la contraseña actual antes de permitir el cambio.
-    if (!isPhoneChange && user.mustChangePassword !== true) {
-      const currentPassword = req.body && req.body.currentPassword;
-      let currentOk = false;
-      if (currentPassword) {
-        try {
-          currentOk = await bcrypt.compare(String(currentPassword), user.password);
-        } catch (e) {
-          currentOk = false;
-        }
-      }
-      if (!currentOk) {
-        return res.status(401).json({ error: 'La contraseña actual es incorrecta', code: 'BAD_CURRENT_PASSWORD' });
-      }
     }
 
     // Asignar contraseña en texto plano; el middleware pre-save del modelo la hasheará
@@ -7181,6 +7247,11 @@ app.post('/api/auth/change-password/send-otp', authMiddleware, sensitiveLimiter,
 // estado `phoneVerificationPending: true`. Genera un `pendingAccessCode` al azar
 // (6 dígitos). El usuario puede usar la app pero NO puede retirar hasta verificar
 // el teléfono por SMS (lo exige /api/withdrawal/request).
+// #230 (M1): (a) fuera del cambio OBLIGATORIO exige la contraseña actual, igual que
+// /api/auth/change-password (antes alcanzaba un token robado para cambiar la clave);
+// (b) una cuenta con teléfono YA verificado no se toca: se cambia solo la clave y NO
+// hay modo temporal ni código (antes quedaba `phoneVerified=false` con el teléfono del
+// pedido y el `phoneKey` del anterior). Responde `phoneKept:true` en ese caso.
 app.post('/api/auth/change-password/pending', authMiddleware, authLimiter, async (req, res) => {
   try {
     const { newPassword, whatsapp, phone, closeAllSessions } = req.body;
@@ -7208,21 +7279,45 @@ app.post('/api/auth/change-password/pending', authMiddleware, authLimiter, async
       });
     }
 
-    // Código de acceso temporal al azar (6 dígitos).
-    const pendingCode = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    // #230 (M1): mismo bloque que /api/auth/change-password — sin la contraseña actual
+    // no se cambia nada, salvo en el cambio obligatorio de primer ingreso.
+    if (user.mustChangePassword !== true) {
+      const currentPassword = req.body && req.body.currentPassword;
+      let currentOk = false;
+      if (currentPassword) {
+        try {
+          currentOk = await bcrypt.compare(String(currentPassword), user.password);
+        } catch (e) {
+          currentOk = false;
+        }
+      }
+      if (!currentOk) {
+        return res.status(401).json({ error: 'La contraseña actual es incorrecta', code: 'BAD_CURRENT_PASSWORD' });
+      }
+    }
+
+    // #230 (M1): teléfono ya verificado ⇒ esta ruta NO lo toca (ni `phone`, ni
+    // `phoneVerified`, ni `phoneKey`, ni `whatsapp`): un número verificado solo se
+    // reemplaza con el SMS del número nuevo (ruta principal / verify-phone).
+    const keepVerifiedPhone = !!(user.phone && user.phoneVerified === true);
+
+    // Código de acceso temporal al azar (6 dígitos). Solo si queda en modo temporal.
+    const pendingCode = keepVerifiedPhone ? null : String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 
     user.password = newPassword;
     user.passwordChangedAt = new Date();
     user.mustChangePassword = false;
-    user.pendingAccessCode = pendingCode;
-    // El usuario entra, pero queda con verificación de teléfono pendiente:
-    // no podrá retirar hasta verificar por SMS.
-    user.phoneVerificationPending = true;
-    user.phoneVerified = false;
-    if (requestedPhone) {
-      // Guardar el teléfono como NO verificado.
-      user.phone = requestedPhone;
-      user.whatsapp = requestedPhone;
+    if (!keepVerifiedPhone) {
+      user.pendingAccessCode = pendingCode;
+      // El usuario entra, pero queda con verificación de teléfono pendiente:
+      // no podrá retirar hasta verificar por SMS.
+      user.phoneVerificationPending = true;
+      user.phoneVerified = false;
+      if (requestedPhone) {
+        // Guardar el teléfono como NO verificado.
+        user.phone = requestedPhone;
+        user.whatsapp = requestedPhone;
+      }
     }
 
     if (closeAllSessions) {
@@ -7245,10 +7340,15 @@ app.post('/api/auth/change-password/pending', authMiddleware, authLimiter, async
     }
 
     res.json({
-      message: 'Contraseña cambiada. Entraste en modo temporal.',
-      temporaryAccess: true,
+      message: keepVerifiedPhone
+        ? 'Contraseña cambiada. Tu teléfono verificado no se modificó.'
+        : 'Contraseña cambiada. Entraste en modo temporal.',
+      temporaryAccess: !keepVerifiedPhone,
       pendingAccessCode: pendingCode,
-      phoneVerificationPending: true,
+      phoneVerificationPending: !keepVerifiedPhone,
+      phoneKept: keepVerifiedPhone,
+      phoneVerified: keepVerifiedPhone,
+      phone: keepVerifiedPhone ? user.phone : (requestedPhone || user.phone || null),
       sessionsClosed: closeAllSessions || false,
       token: freshToken
     });
@@ -7835,6 +7935,9 @@ app.post('/api/auth/send-register-otp', sensitiveLimiter, smsIpLimiter, async (r
     if (!validateInternationalPhone(normalizedPhone)) {
       return res.status(400).json({ error: 'Número de teléfono inválido. Usa formato internacional con código de país (ej: +5491155551234)' });
     }
+
+    // #231: registro SÓLO CON INVITACIÓN (apagado de fábrica) — sin invitación no se manda (ni se cobra) el SMS.
+    { const _inv = await _inviteOnlyBlocks(req.body.referralCode, req.body.campaignCode); if (_inv) return res.status(403).json({ error: _inv, code: 'INVITE_ONLY' }); }
 
     // Validar username si fue proporcionado
     if (username) {
@@ -14351,6 +14454,13 @@ async function initializeData() {
       description: 'Mensaje automático al cliente cuando, al confirmar el pago, NO alcanza el saldo para descontar el retiro (se jugó las fichas en el mientras). El chat se cierra. Variables: ${amount} (lo que pidió), ${balance} (saldo actual). Si lo dejás vacío, no se envía.',
       type: 'message',
       response: '⚠️ No pudimos completar tu retiro de ${amount} porque tu saldo cambió y ya no alcanza. Tu saldo actual es ${balance}. 💡 Si querés retirar, solicitá un nuevo retiro con el monto correcto disponible. ¡Gracias!'
+    },
+    {
+      // #231 registro sólo con invitación
+      name: '/sys_register_invite',
+      description: 'Registro SÓLO CON INVITACIÓN (COMANDOS → 👤 Registro de clientes): aviso que ve quien quiere registrarse sin código de referido ni link de publicidad. Sin variables. Si lo dejás vacío se muestra el texto de fábrica.',
+      type: 'message',
+      response: REGISTER_INVITE_DEFAULT
     },
     // #225 SORTEOS (sólo se usan con la función Sorteos prendida en COMANDOS → Funciones nuevas)
     { name: '/sys_sorteo_explain', description: 'Sorteos → "🏆 Explicación del sorteo" que manda Soporte desde el chat (botón del panel). Variables (de la config de Sorteos): {mensual}, {gran} (una línea por sorteo con fechas y premios), {puntos}, {tickets}, {pts}, {ptsper}, {requisitos}, {extra} (SORTEO EXTRA), {pago}.', type: 'message', response: SORTEO_EXPLAIN_DEFAULT },
@@ -23325,6 +23435,7 @@ setTimeout(async () => {
 // Evaluar todas las reglas cada 5 min.
 async function _runNotifRulesEvaluator() {
   try {
+    if (!(await featureFlags.isOn('legacyNotifs'))) return; // #231: se apaga en COMANDOS → 🧩 Funciones (viene PRENDIDO)
     const result = await notificationRulesService.evaluateAllRules({
       models: _notifRulesModels,
       sendPushFn: _notifRulesSendFn,
@@ -23356,6 +23467,7 @@ const EncuestaVote = require('./src/models/EncuestaVote');
 
 async function _runEncuestaTick() {
   try {
+    if (!(await featureFlags.isOn('legacyNotifs'))) return; // #231: se apaga en COMANDOS → 🧩 Funciones (viene PRENDIDO)
     const cfg = mergeEncuestaConfig(await getConfig('encuestaPlanConfig'));
     const r = await encuestaService.tick({
       cfg: cfg,
@@ -26881,9 +26993,18 @@ app.get('/api/admin/reactivacion/stats', authMiddleware, adminMiddleware, async 
 // ============================================================
 // #225 FUNCIONES NUEVAS — interruptores en COMANDOS → "🧩 Funciones nuevas — prender / apagar" (modelo: BUFFALOGIROX #208)
 // ============================================================
-// Todas arrancan APAGADAS (`featureFlags.DEFAULTS`, hoy sólo `sorteos`). Sólo el admin general las prende/apaga; el resto del staff
+// Las funciones NUEVAS arrancan APAGADAS (`featureFlags.DEFAULTS`, hoy `sorteos`). Sólo el admin general las prende/apaga; el resto del staff
 // las lee (para esconder del menú lo apagado). Cada motor/ruta consulta `featureFlags.isOn(nombre)` (cache 30 s por instancia: un
 // cambio tarda como mucho 30 s en tomar en todas).
+// #231: `legacyNotifs` (notificaciones automáticas de siempre: plantillas programadas + reglas + encuesta) es la única llave que nace
+// PRENDIDA, porque ese sistema ya corría acá. `onFeaturesChanged(fn)` registra un aviso para cuando una llave cambia (réplica del #115
+// de VIPCARGAS; hoy nadie lo usa: queda listo para las funciones que necesiten limpiar algo al apagarse). Corre SOLO en la instancia
+// que recibió el guardado y un hook que falla no frena el guardado.
+const _featureHooks = [];
+function onFeaturesChanged(fn) { if (typeof fn === 'function') _featureHooks.push(fn); }
+async function _onFeaturesChanged(info, by) {
+  for (const fn of _featureHooks) { try { await fn(info, by); } catch (e) { logger.warn(`[features] hook falló: ${e.message}`); } }
+}
 app.get('/api/admin/features', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     res.json({ success: true, features: await featureFlags.getAll(), defaults: featureFlags.DEFAULTS, labels: featureFlags.LABELS, canEdit: _isGeneralAdminReq(req) });
@@ -26894,15 +27015,23 @@ app.post('/api/admin/features', authMiddleware, adminMiddleware, async (req, res
     if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
     const patch = (req.body && typeof req.body.features === 'object' && req.body.features) ? req.body.features : (req.body || {});
     const info = await featureFlags.set(patch, req.user.username);
-    if (info.changed.length) logger.info(`[features] ${req.user.username}: ${info.changed.map(k => k + '=' + (info.after[k] ? 'ON' : 'OFF')).join(', ')}`);
+    if (info.changed.length) {
+      logger.info(`[features] ${req.user.username}: ${info.changed.map(k => k + '=' + (info.after[k] ? 'ON' : 'OFF')).join(', ')}`);
+      await _onFeaturesChanged(info, req.user.username);
+    }
     res.json({ success: true, features: info.after, changed: info.changed });
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
 });
 // Estado público (sin sesión) de las funciones que cambian lo que la PWA muestra. Mismo path que en las apps gemelas.
 app.get('/api/config/access', async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const out = { features: { sorteos: false } };
+  const out = { registrationMode: 'open', registerInviteText: null, features: { sorteos: false } };
   try { out.features.sorteos = await featureFlags.isOn('sorteos'); } catch (_) {}
+  // #231: modo de registro (la PWA esconde "Registrarse" si es sólo con invitación y el visitante no trae una).
+  try {
+    out.registrationMode = await getRegistrationMode();
+    if (out.registrationMode === 'invite') out.registerInviteText = await _registerInviteText();
+  } catch (_) {}
   res.json(out);
 });
 

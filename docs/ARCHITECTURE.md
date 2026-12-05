@@ -180,10 +180,17 @@ modelos); sus migraciones corren únicamente si algo llamara a ese connectDB.
   publisher_admin: lockdown contra `PUBLISHER_ADMIN_ALLOWED_PATHS`. mustChangePassword:
   solo deja pasar `MUST_CHANGE_PASSWORD_ALLOWED_PATHS` (admins se auto-limpian).
 - **Cambio de contraseña (`POST /api/auth/change-password`) — el celular es OPCIONAL (#229):** en el obligatorio (ya lo
-  era) y en el voluntario. Sin teléfono nuevo no hay OTP ⇒ el server exige `currentPassword` (salvo `mustChangePassword`);
-  con teléfono nuevo va el OTP y no se pide la actual. La PWA muestra "Contraseña actual" en todo cambio voluntario y el
-  botón "⏭ Omitir por ahora" (`VIP.auth.skipPhoneAndContinue`) cuando no hay celular verificado. Quien no lo verifica no
-  puede RETIRAR (`PHONE_VERIFICATION_REQUIRED`). "Cerrar todas las sesiones" devuelve un `token` nuevo para la sesión que pide el cambio.
+  era) y en el voluntario. **La contraseña actual es obligatoria en TODO cambio voluntario (#230):** si
+  `mustChangePassword !== true` el server exige `currentPassword` (401 `BAD_CURRENT_PASSWORD`) ANTES de mirar el SMS, haya o
+  no teléfono nuevo (el OTP prueba el teléfono nuevo, no al dueño de la cuenta). La PWA muestra "Contraseña actual" en todo
+  cambio voluntario y el botón "⏭ Omitir por ahora" (`VIP.auth.skipPhoneAndContinue`) cuando no hay celular verificado. Quien
+  no lo verifica no puede RETIRAR (`PHONE_VERIFICATION_REQUIRED`). "Cerrar todas las sesiones" devuelve un `token` nuevo para
+  la sesión que pide el cambio.
+  **Entrada temporal (`POST /api/auth/change-password/pending`, cuando el SMS no llega):** misma regla de la contraseña actual
+  (#230). Sin celular verificado: guarda el del pedido como NO verificado, `phoneVerificationPending:true` y un
+  `pendingAccessCode` de 6 dígitos (sirve para entrar mientras siga pendiente). Con celular YA verificado: cambia solo la clave
+  y NO toca `phone` / `phoneVerified` / `phoneKey` (`phoneKept:true`). ⚠️ Toda ruta nueva que cambie la clave o el celular con
+  solo el JWT tiene que pedir la contraseña actual (o un OTP al celular YA verificado), salvo el cambio obligatorio.
 - Middlewares de rol: `adminMiddleware` (admin/depositor/withdrawer/comunidad),
   `depositorMiddleware` (admin/depositor/comunidad), `withdrawerMiddleware`
   (admin/withdrawer), `publisherAdminMiddleware`. Acciones sensibles re-chequean
@@ -237,6 +244,12 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
 - **Registro**: `POST /api/auth/register` — desde #166 (2026-09-18) **SMS OBLIGATORIO**:
   `phone` + `otpCode` (de `send-register-otp`), número único por `phoneKey` entre
   verificados, la cuenta nace `phoneVerified:true`. `register-quick` (sin SMS) responde 410.
+  **Sólo con invitación (#231, apagado de fábrica):** `Config['registrationMode']` = `open` | `invite` (COMANDOS → 👤 Registro de
+  clientes, solo admin general; cache 30 s, ante un corte de la base conserva el último valor). Con `invite`,
+  `_inviteOnlyBlocks(referralCode, campaignCode)` corta `send-register-otp` y `register` (antes del SMS) con `403 INVITE_ONLY`
+  salvo código de referido de un cliente real o campaña activa. Aviso: `/sys_register_invite` (vacío ⇒ texto de fábrica, nunca
+  "dejar pasar"). La PWA lo lee de `GET /api/config/access` y esconde "Registrarse" (`body.reg-invite`). ⚠️ Un camino NUEVO de
+  alta pública tiene que llamar a `_inviteOnlyBlocks` antes de gastar un SMS o crear nada.
   La atribución de pauta va por `campaignCode` en `/register`. Crea en JUGAYGANA
   PRIMERO; guarda atribución, fbc/fbp, registrationIp. Crea ChatStatus solo el flujo
   público (los usuarios creados por admin/publisher NO — evita chats vacíos).
@@ -652,11 +665,11 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
 
 | Motor | Frecuencia | Estado | Idempotencia |
 |---|---|---|---|
-| `_runNotifRulesEvaluator` (reglas push) | 5 min | activo (reglas refund/tier inertes: PlayerStats no portado) | lastFiredAt + ventana |
-| `_runEncuestaTick` | 5 min | pushes sí, **bonos apagados** (`bDays=[]`) | EncuestaFire.slotKey único |
+| `_runNotifRulesEvaluator` (reglas push) | 5 min | activo si `featureFlags.legacyNotifs` (#231, PRENDIDO de fábrica) (reglas refund/tier inertes: PlayerStats no portado) | lastFiredAt + ventana |
+| `_runEncuestaTick` | 5 min | activo si `featureFlags.legacyNotifs`; pushes sí, **bonos apagados** (`bDays=[]`) | EncuestaFire.slotKey único |
 | `_runInactividadTick` | 6 h | **APAGADO** (`INACTIVIDAD_DISABLED=true`) | InactividadFire.fireKey único |
 | `_runBonusStrategy` | 10 min | **APAGADO** (`BONUS_STRATEGY_DISABLED=true`) | step en StrategyEnrollment |
-| `_runDueSchedules` (ScheduledNotif) | 60 s | activo | lastRunAt |
+| `_runDueSchedules` (ScheduledNotif) | 60 s | activo si `featureFlags.legacyNotifs` (una "once" vencida con la llave apagada sale al prenderla) | lastRunAt |
 | `_schedTick` (campañas programadas / tandas, #190) | 60 s | activo | claim posicional `parts.$.status scheduled→sending`; colgada >15 min → error |
 | `_pollPayingPayouts` | 45 s | activo (confirma pagos si el webhook no llegó) | handlePayoutStatusWebhook idempotente |
 | `_runFcmPrune` | 24 h | activo | flag anti-overlap en memoria |
@@ -1166,10 +1179,15 @@ Un camino nuevo que cambie la cuenta en uso a mano tiene que llamar a `_bankSwit
 ## 12. Sorteos (#225, réplica del #271 → #271d de BUFFALOGIROX) + interruptores de funciones nuevas — APAGADO de fábrica
 
 ### 12.1 Interruptores (`src/services/featureFlags.js`)
-`Config['features'] = { sorteos }`. `DEFAULTS` (todo `false`) + `LABELS`; `getAll()` con cache de 30 s por proceso (cada instancia de EB
-relee sola), `isOn(nombre)`, `set(patch, quién)` (lee la base fresca, solo flags conocidos y booleanos), sin base ⇒ apagado.
+`Config['features'] = { sorteos, legacyNotifs }`. `DEFAULTS` + `LABELS`; `getAll()` con cache de 30 s por proceso (cada instancia de EB
+relee sola), `isOn(nombre)`, `set(patch, quién)` (lee la base fresca, solo flags conocidos y booleanos), sin base ⇒ valores de fábrica.
+Las funciones NUEVAS nacen en `false` (`sorteos`). **`legacyNotifs` (#231) es la excepción: nace en `true`** porque es el sistema de
+notificaciones automáticas que ya corría (reglas + encuesta + plantillas programadas, ver §7); apagarlo frena esos tres motores y no
+toca lo manual. No copiar ese patrón para una función nueva.
 Rutas: `GET /api/admin/features` (todo el staff; el panel esconde del menú los ítems `data-feature` apagados con `applyFeatureNav`),
-`POST /api/admin/features` (solo `_isGeneralAdminReq` = rol `admin`), `GET /api/config/access` (público: `{features:{sorteos}}`).
+`POST /api/admin/features` (solo `_isGeneralAdminReq` = rol `admin`; al cambiar algo llama a los hooks de `onFeaturesChanged(fn)`, solo
+en la instancia que guardó — hoy sin usos), `GET /api/config/access` (público, sin caché:
+`{registrationMode, registerInviteText, features:{sorteos}}`; la PWA lo pide al arrancar desde `auth.js`).
 Panel: COMANDOS → "🧩 Funciones nuevas — prender / apagar" (`loadFeaturesCard` / `saveFeatures`; `_featureOnOrToast` frena la entrada a
 una sección apagada). Para sumar una función: `DEFAULTS` + `LABELS`, y que sus rutas/motores consulten `isOn`.
 

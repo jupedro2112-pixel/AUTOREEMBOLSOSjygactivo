@@ -1089,6 +1089,9 @@ router.delete('/strategy/schedules/:id', requireAdmin, async (req, res) => {
 // Worker: cada minuto revisa las programaciones y dispara las que corresponden.
 async function _runDueSchedules() {
   try {
+    // #231 (réplica del #115 de VIPCARGAS): las plantillas programadas son parte de las notificaciones automáticas de siempre →
+    // corren mientras `featureFlags.legacyNotifs` esté prendido (viene PRENDIDO de fábrica; se apaga en COMANDOS → 🧩 Funciones).
+    if (!(await require('../services/featureFlags').isOn('legacyNotifs'))) return;
     const { hhmm, ymd, dow } = _argParts();
     const now = new Date();
     const schedules = await ScheduledNotif.find({ enabled: true }).lean();

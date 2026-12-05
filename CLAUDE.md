@@ -61,7 +61,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 - `docs/1girox/` — documentación y código de referencia de la Partner API (1girox / jugaygana.io).
   No lo importa nadie; es el mapa de la mudanza (ver la nota de arriba).
-- `src/services/featureFlags.js` — interruptores de funciones nuevas (#225; hoy solo `sorteos`, APAGADO de fábrica). `src/services/sorteos.js` — reglas de los sorteos.
+- `src/services/featureFlags.js` — interruptores (#225): `sorteos` (función nueva, APAGADA de fábrica) y `legacyNotifs` (#231: las notificaciones
+  automáticas de siempre — reglas, encuesta y plantillas programadas —, **PRENDIDA de fábrica**; no copiar ese patrón para una función nueva).
+  `src/services/sorteos.js` — reglas de los sorteos.
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#202; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
 - `src/services/platform.js` — fachada de plataforma + motor de mudanza (#197). `src/services/giroxService.js` — cliente de la
   Partner API (jugaygana.io). `src/models/PlatformMigration.js` — libro de la mudanza.
@@ -166,6 +168,12 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   en los clientes. No asumir respuestas inmediatas; reusar los clientes existentes.
 - **Registro con SMS obligatorio (#166):** `/api/auth/register` exige phone+otpCode; un celular
   = una cuenta (`phoneKey`). `register-quick` está cerrado (410). No reabrir "sin SMS" sin el owner.
+- **Registro sólo con invitación (#231, apagado de fábrica):** `Config['registrationMode']` (COMANDOS → 👤 Registro de clientes). Todo camino
+  NUEVO de alta pública llama a `_inviteOnlyBlocks(referralCode, campaignCode)` ANTES de mandar un SMS o crear algo (403 `INVITE_ONLY`).
+  Es un filtro anterior al SMS, no lo reemplaza. Test: `node scripts/test-registration-mode.js`.
+- **Cambiar la clave o el celular con solo el JWT (#230):** fuera del cambio obligatorio (`mustChangePassword`), `/api/auth/change-password`
+  y `/change-password/pending` exigen `currentPassword` SIEMPRE (también con teléfono nuevo + OTP: ese código no prueba quién es el dueño),
+  y `/pending` no toca un celular ya verificado. No agregar una ruta que cambie clave/celular sin esa prueba. Test: `node scripts/test-change-password-guard.js`.
 - **Roles:** `user`, `admin` (todo), `depositor` (solo cargas), `withdrawer` (solo
   retiros), `publisher_admin` (solo crea usuarios de su publicista — lockdown via
   `PUBLISHER_ADMIN_ALLOWED_PATHS`).

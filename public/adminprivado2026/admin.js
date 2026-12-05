@@ -6101,6 +6101,8 @@ async function loadCBUConfig() {
     loadGeneralDepositBonusCfg();
     // #225 Funciones nuevas (interruptores, solo admin general)
     loadFeaturesCard();
+    // #231 Registro de clientes: abierto / sólo con invitación (solo admin general)
+    loadRegistrationMode();
 }
 
 // ---- #224 Bono general de carga (COMANDOS; réplica #267/#268 de BUFFALOGIROX) ----
@@ -16610,7 +16612,7 @@ async function loadFeaturesCard() {
             </label>`).join('');
         const st = document.getElementById('featuresState');
         const on = Object.keys(f).filter((k) => f[k]);
-        if (st) st.textContent = on.length ? ('Prendidas: ' + on.join(', ')) : 'Todas apagadas.';
+        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => (k === 'legacyNotifs' ? 'notificaciones automáticas de siempre' : k)).join(', ')) : 'Todas apagadas.';
     } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
 }
 async function saveFeatures() {
@@ -16633,6 +16635,35 @@ function _featureOnOrToast(name, label) {
     return false;
 }
 window.saveFeatures = saveFeatures; window.loadFeaturesCard = loadFeaturesCard;
+
+// ====== #231 Registro de clientes: abierto / sólo con invitación (réplica del #115 de VIPCARGAS). Solo admin general. ======
+async function loadRegistrationMode() {
+    const form = document.getElementById('registrationModeForm'); const header = document.getElementById('registrationModeHeader');
+    const hide = () => { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; };
+    try {
+        const r = await authFetch('/api/admin/registration-mode');
+        if (!r.ok) { hide(); return; }
+        const j = await r.json();
+        if (!j.canEdit) { hide(); return; }
+        if (form) form.style.display = ''; if (header) header.style.display = '';
+        const chk = document.getElementById('regInviteChk'); if (chk) chk.checked = j.mode === 'invite';
+        const st = document.getElementById('regModeState');
+        if (st) st.textContent = j.mode === 'invite' ? 'Ahora: 🔒 SÓLO CON INVITACIÓN (referidos + publicidad; iniciar sesión abierto)' : 'Ahora: registro ABIERTO (con SMS, como siempre)';
+    } catch (_) { hide(); }
+}
+async function saveRegistrationMode() {
+    const chk = document.getElementById('regInviteChk'); const mode = (chk && chk.checked) ? 'invite' : 'open';
+    if (mode === 'invite' && !confirm('Vas a dejar el registro SÓLO CON INVITACIÓN.\n\nDesde la app solo va a poder registrarse quien traiga un código de referido o llegue por un link de publicidad. ¿Confirmás?')) return;
+    const btn = document.getElementById('regModeSaveBtn'); if (btn) btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/registration-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
+        const j = await r.json().catch(() => ({})); if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        showToast(mode === 'invite' ? '🔒 Registro SÓLO CON INVITACIÓN activado' : 'Registro ABIERTO', 'success');
+        loadRegistrationMode();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+window.saveRegistrationMode = saveRegistrationMode; window.loadRegistrationMode = loadRegistrationMode;
 
 // ===== #225 SORTEOS (réplica del #271 de BUFFALOGIROX; panel). Sólo con la función prendida (COMANDOS → 🧩 Funciones nuevas). =====
 // Distinto del origen: el rollover de los premios sale de COMANDOS → Rollover de regalos y bonos ("Premios de sorteos"), lo apostado se

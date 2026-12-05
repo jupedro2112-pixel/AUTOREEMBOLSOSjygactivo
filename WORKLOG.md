@@ -8,6 +8,93 @@
 
 ## Sesión 2026-12-05
 
+### 231. 👤 Registro SÓLO CON INVITACIÓN (apagado de fábrica) + llave "Notificaciones automáticas de siempre" en 🧩 Funciones nuevas — réplica del #115 de VIPCARGASANTINOagostonuevo, adaptada — PWA v83 · admin-sw v97
+- **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** El registro nace ABIERTO (con SMS, como siempre) y la llave nueva nace
+  PRENDIDA (las notificaciones automáticas siguen saliendo como hoy). Lo único que se ve tras el deploy: una tarjeta nueva y un
+  tilde nuevo en COMANDOS (solo admin general).
+- **Registro sólo con invitación** — `Config['registrationMode']` = `'open'` (de fábrica) | `'invite'`. Con `invite`, desde la app solo
+  se registra quien trae el **código de referido de un cliente real** (`User.referralCode`) o llega por un **link de publicidad con
+  campaña activa** (`Campaign.isActive:true`). `_inviteOnlyBlocks(referralCode, campaignCode)` corta en `POST /api/auth/send-register-otp`
+  (no se manda ni se cobra el SMS) y en `POST /api/auth/register` (ANTES de verificar el código): `403 {code:'INVITE_ONLY', error:<aviso>}`.
+  **El SMS obligatorio (#166) no se toca:** la invitación es un filtro anterior; con invitación igual hay que verificar el celular.
+  Iniciar sesión sigue abierto y las altas del panel / publicista no cambian. `register-quick` sigue cerrado (410).
+  - Panel: COMANDOS → **"👤 Registro de clientes"** (`loadRegistrationMode` / `saveRegistrationMode`, `GET/POST /api/admin/registration-mode`;
+    solo admin general, pide confirmación al activar). Aviso editable: COMANDOS → `/sys_register_invite` (sembrado en `initializeData`).
+  - PWA: `auth.js` pide `GET /api/config/access` al arrancar (ahora devuelve `{registrationMode, registerInviteText, features:{sorteos}}`);
+    con `invite` y un visitante SIN invitación (ni `?ref=`, ni link de referido guardado, ni atribución de publicidad) pone
+    `body.reg-invite` → se esconde "Registrarse" (`#registerBtnWrap`, `#adServiceRegisterBtn`) y se muestra `#lgInviteNote`. La
+    invitación ahora viaja también en el pedido del SMS (`referralCode` / `campaignCode` en `send-register-otp`).
+    `VIP.auth.getRegistrationMode()` / `getAccessConfig()`.
+- **Llave `legacyNotifs`** (`src/services/featureFlags.js`, **`true` de fábrica — la única que nace prendida**): con la llave apagada
+  `_runNotifRulesEvaluator` (reglas), `_runEncuestaTick` (encuesta) y `_runDueSchedules` (plantillas programadas `ScheduledNotif`)
+  no hacen nada. Lo manual (redactar notificación, lotes, cronograma) no depende de ella. Se ve en COMANDOS → 🧩 Funciones nuevas como
+  "Notificaciones automáticas de SIEMPRE". Tarda hasta 30 s en tomar en todas las instancias. Ojo: una plantilla "una sola vez" cuya
+  hora pasó con la llave apagada sale apenas se prende (así funciona ese worker desde siempre: `runAt <= ahora && sin lastRunAt`).
+- **`onFeaturesChanged(fn)`** (server.js, junto a `/api/admin/features`): aviso para cuando una llave cambia. Hoy no lo usa nadie;
+  queda listo para las funciones que tengan que limpiar algo al apagarse (en VIPCARGAS lo usa el piloto automático). Corre solo en la
+  instancia que recibió el guardado.
+- **Diferencias deliberadas con VIPCARGAS (#115):**
+  1. Allá `legacyNotifs` nace APAGADO (el owner apagó ese sistema al traer el Centro de avisos); acá nace PRENDIDO porque ese sistema
+     es el que hoy manda las notificaciones automáticas. Por lo mismo NO se movieron ítems del menú a "No se usa".
+  2. NO se agregaron las llaves `datosIa`, `fraudRadar`, `notifCenter`, `autopilot`, `stories`: esas funciones todavía no existen en
+     esta app; un tilde que no hace nada confunde. Cada una se suma a `DEFAULTS` (en `false`) cuando se traiga su función.
+  3. El aviso NUNCA queda vacío: si alguien vacía `/sys_register_invite`, se usa el texto de fábrica. En VIPCARGAS un aviso vacío
+     hace que `_inviteOnlyBlocks` devuelva `null` = **deja pasar a todos** (queda anotado como pendiente de aquel repo).
+  4. El modo se guarda en cache 30 s por instancia y, si la base no contesta, se conserva el último valor leído (allá se lee la base en
+     cada pedido y un error de lectura = "abierto"). `POST` rechaza un modo que no sea `open`/`invite` (allá cualquier otra cosa = abierto)
+     y responde error si no pudo guardar. Los códigos se validan por tipo y formato antes de consultar la base.
+  5. Si la base falla al validar una invitación, la ruta responde error (allá deja pasar).
+  6. Permiso: `_isGeneralAdminReq` (el mismo de las llaves), tarjeta oculta de fábrica y mostrada solo al admin general.
+- **Lo que NO hace:** no valida el formato del `?ref=` en la app (cualquier `?ref=` muestra el botón; el server igual frena un código
+  falso antes del SMS); quien solo tiene el código "de palabra" y no el link no ve el botón Registrarse (igual que en VIPCARGAS: el
+  aviso le dice que pida el link). El alta automática al iniciar sesión con una cuenta que ya existe en la plataforma no es un registro
+  y no se filtra.
+- **Archivos:** `server.js`, `src/services/featureFlags.js`, `src/routes/notificationRoutes.js`, `public/js/auth.js`, `public/index.html`
+  (`?v=83`), `public/firebase-messaging-sw.js` (v83), `public/adminprivado2026/admin.js`, `public/adminprivado2026/index.html`,
+  `public/admin-sw.js` (v97). Tests: `node scripts/test-registration-mode.js` (nuevo: ejecuta los bloques reales de server.js con
+  dobles + `auth.js` con DOM simulado); `scripts/test-sorteos-rules.js` ajustado (las llaves ahora son `sorteos` y `legacyNotifs`).
+- **Probar tras el deploy:** (1) sin tocar nada: registrarse funciona igual y COMANDOS → 🧩 Funciones nuevas muestra "Notificaciones
+  automáticas de SIEMPRE" en 🟢 ON. (2) COMANDOS → 👤 Registro de clientes → tildar y guardar → en una ventana privada, sin link, no
+  aparece "Registrarse" y se ve el aviso; con un link de referido (`/?ref=CÓDIGO`) aparece y deja registrarse. (3) Destildar y guardar.
+
+### 230. 🔐 Seguridad (M1): el cambio VOLUNTARIO de contraseña exige SIEMPRE la contraseña actual — también con celular nuevo + SMS y en la "entrada temporal"; la entrada temporal ya no le saca el celular verificado a nadie — PWA v83
+- **El problema (observación del #229, confirmada por la auditoría):** con solo un token válido (robado de un dispositivo, p. ej.)
+  se podía dejar afuera al dueño de la cuenta sin saber su clave, por dos caminos:
+  1. `POST /api/auth/change-password/pending` ("entrada temporal" cuando el SMS no llega) cambiaba la clave sin OTP ni contraseña
+     actual también en el cambio voluntario, devolvía un código de acceso temporal y, sobre una cuenta con celular verificado, ponía
+     `phoneVerified=false` y reemplazaba `phone` por el del pedido dejando el `phoneKey` del número anterior.
+  2. `POST /api/auth/change-password` con un teléfono nuevo + su código SMS no pedía la contraseña actual: el código solo prueba que
+     quien pide el cambio tiene ESE teléfono (el del atacante), no que es el dueño. Quedaban cambiados la clave y el celular verificado.
+- **Arreglo (server):** en las dos rutas, si `user.mustChangePassword !== true` se exige `currentPassword` con el mismo bloque
+  `bcrypt.compare` → `401 {code:'BAD_CURRENT_PASSWORD'}`. En la ruta principal el chequeo se movió ANTES del bloque del SMS (no se gasta
+  el código si falta la clave). En `/pending`, una cuenta con celular YA verificado no se toca: se cambia solo la clave, sin modo
+  temporal ni código (`phoneKept:true`, `temporaryAccess:false`, `pendingAccessCode:null`); un número verificado solo se reemplaza
+  verificando el nuevo por SMS. **El cambio OBLIGATORIO (`mustChangePassword`, alta por agente / link de acceso) sigue igual:** sin
+  contraseña actual, con o sin celular, con entrada temporal.
+- **Por qué "no tocar el verificado" y no "actualizar `phoneKey`":** `phoneKey` es la clave de "un celular = una cuenta" (#166) y
+  solo tiene sentido para un número VERIFICADO; escribirlo desde una ruta sin SMS dejaría reclamar un número ajeno. Dejar el celular
+  verificado como está es el cambio más chico y no abre nada: quien de verdad cambió de número lo verifica por SMS (ruta principal
+  o el aviso de verificación), que sí actualiza `phoneKey`.
+- **PWA (`auth.js`):** "Contraseña actual" ahora se exige en TODO cambio voluntario (antes solo sin teléfono nuevo), se guarda en el
+  estado pendiente y viaja en el paso del código y en la entrada temporal. Si el server responde `phoneKept`, se cierra como un cambio
+  común ("Tu teléfono verificado sigue siendo el mismo") en lugar de mostrar el panel del código temporal.
+- **Qué nota la gente:** quien cambia la clave desde ⚙️ y además carga un celular ahora tiene que poner su contraseña actual (el
+  campo ya estaba a la vista desde el #229). Un cliente con la app en caché vieja (hasta que tome la v83) que haga justo eso va a ver
+  "La contraseña actual es incorrecta" en el paso del código; se arregla recargando. El cambio obligatorio no cambia en nada.
+- **Archivos:** `server.js`, `public/js/auth.js`, `public/index.html` (`?v=83`), `public/firebase-messaging-sw.js` (v83). Tests:
+  `node scripts/test-change-password-guard.js` (nuevo: ejecuta las dos rutas reales con dobles y recorre `auth.js`; 17 de sus
+  verificaciones fallan contra el código anterior) y `scripts/test-change-password-phone.js` (ajustado a la regla nueva).
+- **Mismo arreglo en VIPCARGASANTINOagostonuevo** (#129h).
+- **Pendiente / fuera de alcance:** el código de acceso temporal (`pendingAccessCode`, 6 dígitos, sirve para entrar mientras el
+  celular esté pendiente) sigue existiendo para el cambio obligatorio; no se tocó.
+- **⚠️ MISMO ESCENARIO, OTRO CAMINO — NO arreglado, decisión del owner:** `POST /api/auth/verify-phone/confirm` (el "verificá tu
+  celular" de la app) deja REEMPLAZAR un celular ya verificado por otro con solo el JWT + el SMS al número NUEVO, sin contraseña
+  actual. Con un token robado: se pone un celular propio como verificado y después se usa "Recuperar contraseña" por SMS
+  (`request-password-reset` → `complete-password-reset`) → dueño afuera. Arreglo sugerido (no hecho: cambia una pantalla que hoy no
+  pide clave): si la cuenta YA tiene un celular verificado, exigir la contraseña actual (o un código al celular anterior) para
+  reemplazarlo; la primera verificación (cuenta sin celular verificado) queda como está. Existe igual en VIPCARGAS. También queda
+  igual que antes: en el cambio OBLIGATORIO la ruta principal sigue aceptando un celular nuevo con su SMS sin contraseña actual.
+
 ### 229. 🔐 Cambio de contraseña: el celular es OPCIONAL también en el cambio VOLUNTARIO + botón "Omitir por ahora" — réplica #114 de VIPCARGASANTINOagostonuevo — PWA v82
 - **Qué había acá antes:** dos de las tres partes del #114 de VIPCARGAS ya estaban (pedido del owner 2026-08-22): el celular opcional
   en el cambio OBLIGATORIO y "Cerrar todas las sesiones" con token nuevo para la sesión que pide el cambio. Faltaba la tercera: en el

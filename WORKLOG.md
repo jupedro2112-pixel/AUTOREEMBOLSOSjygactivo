@@ -42,6 +42,11 @@
 - Tests: `scripts/test-stories.js` pasa a 160 verificaciones (mutaciones nuevas para H1, H2, H3 y H5).
 
 ### 237. 📽️ Historias + 📖 Cronograma historias (réplica ADAPTADA del #117 de VIPCARGASANTINOagostonuevo) — APAGADA de fábrica · PWA v85 · admin-sw v103
+- **#237c — 2ª pasada del auditor (visto bueno para `main`), tres ajustes bajos:** (N1) un barrido GLOBAL de bonos de historia
+  (los diferidos de ~35 s / ~70 s y el del vigía de cada instancia) solo corre si la llave, leída sin memoria, está apagada en ese
+  momento: apagar y volver a prender en menos de ~70 s ya no da de baja bonos legítimos; (N2) en una carrera de reclamos, el bono
+  perdedor de historia se BORRA en vez de quedar `expired` (el cliente puede volver a reclamar esa historia); (N3) el cinturón de
+  las cargas reconoce "bono de historia" por código `historia` + id `st-…` (`_storyBonusIsStory`), no solo por el código.
 **Estado: rama `fase2-t5`, SIN commitear, pendiente de auditoría. No toca `platform.js` ni `jugaygana.js` ni ningún flujo de carga.**
 - **Qué es:** historias estilo Instagram en la app (botón "Historias" del header + anillo en el ingreso + visor a pantalla completa
   con reacciones). Las publica el admin general desde **📽️ Historias**; **📖 Cronograma historias** publica solas 5 historias de

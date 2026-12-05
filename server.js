@@ -2921,7 +2921,7 @@ async function _peekLoteBonusAmount(user, amount) {
     const now = new Date();
     const pb = await PromoBonus.findOne({ username: uname, status: 'active', expiresAt: { $gt: now }, autoApply: true, percent: { $gt: 0 } }).sort({ activatedAt: -1 }).lean();
     if (!pb || !_inDailyWindow(pb.applyFromMin, pb.applyToMin, now)) return 0;
-    if (pb.sourceRuleCode === 'historia' && !(await _storyBonusUsable(pb))) return 0; // #237b: mismo cinturón que claimAutoPromoPercent
+    if (_storyBonusIsStory(pb) && !(await _storyBonusUsable(pb))) return 0; // #237b: mismo cinturón que claimAutoPromoPercent
     return _loteBonusAmount(Number(amount), Number(pb.percent), _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || 0;
   } catch (_) { return 0; }
 }
@@ -24625,7 +24625,7 @@ async function claimAutoPromoPercent(user, usedBy) {
       return { pct: 0, claimed: false };
     }
     // #237b: un bono de HISTORIA solo se aplica con la llave prendida y su historia viva (si no, se da de baja y la carga entra sin él).
-    if (pb.sourceRuleCode === 'historia' && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };
+    if (_storyBonusIsStory(pb) && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };
     if (!_inDailyWindow(pb.applyFromMin, pb.applyToMin, now)) {
       const reason = `fuera de la franja horaria ${_fmtMinOfDay(pb.applyFromMin)}-${_fmtMinOfDay(pb.applyToMin)} (hora AR); el bono sigue vigente`;
       logger.info(`[promo-auto] ${uname}: bono de lote +${pb.percent}% NO se aplica — ${reason}`);
@@ -28106,12 +28106,16 @@ async function _storyBonusCancel(storyId) {
 // dejó pasar con la llave todavía en su memoria y (b) un bono que una carga rechazada por la plataforma devolvió a 'active'
 // después del primer barrido. Si la instancia muere antes, queda el cinturón de `_storyBonusUsable` (la carga no lo aplica).
 const STORY_SWEEP_DELAYS_MS = [35 * 1000, 70 * 1000];
+// #237c (2ª auditoría, N1): un barrido GLOBAL (todas las historias) solo corre si la llave, leída SIN memoria, está apagada AHORA.
+// Sin esto, apagar y volver a prender en menos de ~70 s (o la memoria vieja de otra instancia) daba de baja bonos legítimos
+// reclamados después de re-prender. Si la lectura falla, no se barre (queda el cinturón de `_storyBonusUsable`).
+async function _storyGlobalSweepOk() { try { return (await featureFlags.isOnFresh('stories')) === false; } catch (_) { return false; } }
 async function _storyBonusSweep(storyId, why) {
   let n = 0;
-  try { n = await _storyBonusCancel(storyId || null); } catch (e) { logger.warn(`[stories] barrido de bonos (${why}): ${e.message}`); }
+  try { if (storyId || await _storyGlobalSweepOk()) n = await _storyBonusCancel(storyId || null); } catch (e) { logger.warn(`[stories] barrido de bonos (${why}): ${e.message}`); }
   for (const ms of STORY_SWEEP_DELAYS_MS) {
     const t = setTimeout(() => {
-      _storyBonusCancel(storyId || null).then((k) => { if (k) logger.info(`[stories] barrido diferido (${why}): ${k} bonos de historia sin usar dados de baja`); }).catch(() => {});
+      Promise.resolve(storyId ? true : _storyGlobalSweepOk()).then((go) => (go ? _storyBonusCancel(storyId || null) : 0)).then((k) => { if (k) logger.info(`[stories] barrido diferido (${why}): ${k} bonos de historia sin usar dados de baja`); }).catch(() => {});
     }, ms);
     if (t && typeof t.unref === 'function') t.unref();
   }
@@ -28122,7 +28126,7 @@ async function _storyBonusSweep(storyId, why) {
 // dentro de la ventana. Si no, lo da de baja ahí mismo y la carga entra sin ese bono. Ante cualquier error: NO se aplica.
 async function _storyBonusUsable(pb) {
   try {
-    if (!pb || pb.sourceRuleCode !== 'historia') return true;
+    if (!_storyBonusIsStory(pb)) return true; // #237c (N3): código 'historia' + id `st-…`
     let ok = await featureFlags.isOnFresh('stories');
     if (ok) {
       const s = pb.sourceRuleId ? await Story.findOne({ id: pb.sourceRuleId }).select('id isActive bonusPct bonusUntil').lean() : null;
@@ -28176,7 +28180,11 @@ async function _storyBonusReconcile(uname, mineId, late) {
     // No se pudo borrar: una carga lo acaba de reservar. Queda como usado; el resto del cliente no se toca.
     return { alive: false, bestPct: pct, removed: false, usedMeanwhile: true };
   }
-  if (rest.length) await PromoBonus.updateMany({ id: { $in: rest.map((o) => o.id) }, status: 'active', usesCount: { $in: [0, null] } }, { $set: { status: 'expired' } });
+  // #237c (N2): los perdedores que son de HISTORIA y sin usos se BORRAN (el cliente puede volver a reclamar esa historia más
+  // adelante; marcarlos `expired` se la dejaba cerrada para siempre por el id fijo). Los que no son de historia solo se dan de baja.
+  const restStory = rest.filter((o) => _storyBonusIsStory(o)).map((o) => o.id), restOther = rest.filter((o) => !_storyBonusIsStory(o)).map((o) => o.id);
+  if (restStory.length) await PromoBonus.deleteMany({ id: { $in: restStory }, sourceRuleCode: 'historia', status: 'active', usesCount: { $in: [0, null] } });
+  if (restOther.length) await PromoBonus.updateMany({ id: { $in: restOther }, status: 'active', usesCount: { $in: [0, null] } }, { $set: { status: 'expired' } });
   return { alive: true, bestPct: pct, removed: false };
 }
 // El cliente toca "Reclamar" ⇒ queda un bono de carga automático para su PRÓXIMA carga (vence con el bono de la historia).

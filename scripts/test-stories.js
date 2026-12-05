@@ -260,7 +260,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     const B3 = await mk(); await claim(B3, cli(1)); B3.W.PromoBonus.docs.push({ id: 'l-x', username: 'x', percent: 10, status: 'active', sourceRuleCode: 'lote', usesCount: 0 });
     t('hay un aviso de cambio de llave registrado', B3.W.hooks.length === 1);
     await B3.W.hooks[0]({ changed: ['sorteos'], after: { stories: true } }); const still = B3.W.PromoBonus.docs[0].status;
-    await B3.W.hooks[0]({ changed: ['stories'], after: { stories: false } });
+    B3.W.flag = false; await B3.W.hooks[0]({ changed: ['stories'], after: { stories: false } });
     t('apagar la llave: bonos de historia sin usar dados de baja; otra llave no toca nada; los lotes comunes tampoco', still === 'active' && B3.W.PromoBonus.docs[0].status === 'expired' && B3.W.PromoBonus.docs[1].status === 'active');
     // mutaciones
     let Bm = await mk(BLOCK.replace("const why = others.map((o) => _storyBonusBlocker(o, pct));", 'const why = [];')); Bm.W.PromoBonus.docs.push({ id: 'l-3', username: 'cli3', percent: 50, montoFijoARS: 0, status: 'active', expiresAt: new Date(Date.now() + 1e7), applyScope: 'first', autoApply: true, usesCount: 0 });
@@ -340,17 +340,23 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
       t('H4 cinturón: historia borrada ⇒ tampoco', (await Bu.X._storyBonusUsable(pb)) === false && pb.status === 'expired');
       pb.status = 'active'; Bu.W.flagThrows = true;
       t('cinturón: si no puede leer la llave ⇒ no se aplica (y no lo da de baja a ciegas)', (await Bu.X._storyBonusUsable(pb)) === false && pb.status === 'active');
-      const g1 = /if \(pb\.sourceRuleCode === 'historia' && !\(await _storyBonusUsable\(pb\)\)\) return \{ pct: 0, claimed: false \};/.test(srv.slice(srv.indexOf('async function claimAutoPromoPercent'), srv.indexOf('async function revertAutoPromoPercent')));
+      const g1 = /if \(_storyBonusIsStory\(pb\) && !\(await _storyBonusUsable\(pb\)\)\) return \{ pct: 0, claimed: false \};/.test(srv.slice(srv.indexOf('async function claimAutoPromoPercent'), srv.indexOf('async function revertAutoPromoPercent')));
       const pk = srv.slice(srv.indexOf('async function _peekLoteBonusAmount'), srv.indexOf('function _generalBonusOthersManual'));
-      t('cinturón enganchado en claimAutoPromoPercent (antes de reservar) y en _peekLoteBonusAmount, solo para bonos de historia', g1 && /if \(pb\.sourceRuleCode === 'historia' && !\(await _storyBonusUsable\(pb\)\)\) return 0;/.test(pk) && srv.indexOf("if (pb.sourceRuleCode === 'historia' && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };") < srv.indexOf("upd = await PromoBonus.updateOne(\n        { id: pb.id, status: 'active' },"));
+      t('cinturón enganchado en claimAutoPromoPercent (antes de reservar) y en _peekLoteBonusAmount, solo para bonos de historia', g1 && /if \(_storyBonusIsStory\(pb\) && !\(await _storyBonusUsable\(pb\)\)\) return 0;/.test(pk) && srv.indexOf("if (_storyBonusIsStory(pb) && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };") < srv.indexOf("upd = await PromoBonus.updateOne(\n        { id: pb.id, status: 'active' },"));
       // barridos repetidos y vigía por instancia
       const Bs = await mk2(); const s2 = Bs.W.Story.docs[1].id; await claim(Bs, cli(1), s2); Bs.W.later.length = 0;
-      await Bs.W.hooks[0]({ changed: ['stories'], after: { stories: false } });
+      Bs.W.flag = false; await Bs.W.hooks[0]({ changed: ['stories'], after: { stories: false } });
       const delays = Bs.W.later.map((x) => x.ms).sort((a, b) => a - b);
       t('H2: al apagar se barre ya y se programan dos barridos más (~35 s y ~70 s)', Bs.W.PromoBonus.docs[0].status === 'expired' && delays.join() === '35000,70000');
       Bs.W.PromoBonus.docs[0].status = 'active'; // una carga rechazada lo devolvió a active, u otra instancia dejó pasar un reclamo
       await Bs.W.later[0].fn(); await new Promise((x) => setTimeout(x, 5));
       t('H2/H4: el barrido diferido da de baja el que revivió después del primero', Bs.W.PromoBonus.docs[0].status === 'expired');
+      // #237c (N1): si la llave se volvió a PRENDER antes del barrido diferido, ese barrido global NO toca los bonos nuevos
+      Bs.W.PromoBonus.docs[0].status = 'active'; Bs.W.flag = true;
+      await Bs.W.later[1].fn(); await new Promise((x) => setTimeout(x, 5));
+      t('N1: llave re-prendida ⇒ el barrido diferido global no da de baja un bono legítimo', Bs.W.PromoBonus.docs[0].status === 'active');
+      Bs.W.flagThrows = true; await Bs.W.later[1].fn(); await new Promise((x) => setTimeout(x, 5)); Bs.W.flagThrows = false;
+      t('N1: si no se puede leer la llave, el barrido global no corre', Bs.W.PromoBonus.docs[0].status === 'active');
       const Bw = await mk2(); const s3 = Bw.W.Story.docs[1].id; await claim(Bw, cli(1), s3);
       t('H2: hay un vigía de la llave cada 20 s en cada instancia', Bw.W.intervals.some((x) => x.ms === 20000));
       await Bw.X._storiesFlagWatch(); const st1 = Bw.W.PromoBonus.docs[0].status; Bw.W.flag = false; await Bw.X._storiesFlagWatch(); const st2 = Bw.W.PromoBonus.docs[0].status;
@@ -421,7 +427,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('el bloque no llama a la plataforma ni escribe Transaction / saldo', !/\bplat\.|jugaygana\.|girox\.|Transaction\.|creditUserBalance|depositToUser|makeBonus|BankMovement\./.test(code));
     t('el bloque no escribe en disco ni baja URLs', !/\bfs\.|writeFile|multer|fetch\(|axios|https?\.get/.test(code));
     const main = srv.slice(0, srv.indexOf(A)) + srv.slice(srv.indexOf(Z));
-    t('fuera del bloque, server.js solo conoce historias por la llave pública de /api/config/access y por el cinturón del bono (2 llamadas)', !/\b_stor(y|ies)[A-Z]|\bStory(Media|View)?\.|\bSTORY_|storyAuto\b|storyImage\b/.test(main.replace(/_storyBonusUsable\(pb\)/g, '')) && (main.match(/_storyBonusUsable\(pb\)/g) || []).length === 2 && /out\.features\.stories = await featureFlags\.isOn\('stories'\)/.test(main));
+    t('fuera del bloque, server.js solo conoce historias por la llave pública de /api/config/access y por el cinturón del bono (2 llamadas)', !/\b_stor(y|ies)[A-Z]|\bStory(Media|View)?\.|\bSTORY_|storyAuto\b|storyImage\b/.test(main.replace(/_storyBonusIsStory\(pb\) && !\(await _storyBonusUsable\(pb\)\)/g, '')) && (main.match(/_storyBonusUsable\(pb\)/g) || []).length === 2 && /out\.features\.stories = await featureFlags\.isOn\('stories'\)/.test(main));
     t('los flujos de carga no conocen el bono de historia (lo aplica el camino de los lotes)', !/'historia'|[Ss]tory/.test(srv.slice(srv.indexOf("app.post('/api/admin/deposit'"), srv.indexOf("app.post('/api/admin/deposit'") + 30000).replace(/\/\/.*$/gm, '')) && (srv.match(/claimAutoPromoPercent\(/g) || []).length === 3);
     t('tope de lectura: un bono con código distinto de lote / ruleta se lee como máximo a 30%', /if \(!\['lote', 'ruleta'\]\.includes\(b\.sourceRuleCode\) && Number\(b\.percent\) > 30\) b\.percent = 30;/.test(srv));
     const ff = read('src/services/featureFlags.js');

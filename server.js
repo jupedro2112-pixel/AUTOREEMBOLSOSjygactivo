@@ -27118,6 +27118,12 @@ app.post('/api/admin/fraud/review/:id', authMiddleware, adminMiddleware, _fraudG
     if (st === 'legit' && req.body && Array.isArray(req.body.seenKeys)) {
       rv.seenKeys = [...new Set(req.body.seenKeys.filter((k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(fraudRadar.RULES, k)))].slice(0, 30);
       rv.seenLinked = Array.isArray(req.body.seenLinked) ? [...new Set(req.body.seenLinked.filter((n) => typeof n === 'string' && n.length > 0 && n.length <= 60))].slice(0, 60) : [];
+    } else if (st === 'legit') {
+      // Re-marcado "legítimo" sin lo visto (p. ej. desde el filtro "Marcados legítimos"): se conserva lo visto de la marca anterior,
+      // si no ese cliente no volvería a aparecer nunca aunque surja evidencia nueva.
+      const prev = await User.findOne({ id: String(req.params.id), role: 'user' }).select('fraudReview').lean();
+      const pr = prev && prev.fraudReview;
+      if (pr && pr.status === 'legit' && Array.isArray(pr.seenKeys)) { rv.seenKeys = pr.seenKeys; rv.seenLinked = Array.isArray(pr.seenLinked) ? pr.seenLinked : []; }
     }
     const r = await User.updateOne({ id: String(req.params.id), role: 'user' },
       { $set: { fraudReview: rv }, $push: { fraudNotes: { $each: [{ at, note: line }], $slice: -50 } } });

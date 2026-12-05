@@ -16828,7 +16828,7 @@ async function diaCompare(mode) {
     const id = document.getElementById('opSelect').value; if (!id) { showToast('Guardá primero los números de la otra página', 'error'); return; }
     const e = _diaOthers.find(function (x) { return x.id === id; }); if (!e) return;
     let day = null;
-    if (mode === 'random') { const a = new Date(e.from).getTime(), b = new Date(e.to).getTime(); day = _diaD(new Date(a + Math.floor(Math.random() * ((b - a) / 86400000 + 1)) * 86400000)); }
+    if (mode === 'random') { const a = new Date(e.from + 'T12:00:00-03:00').getTime(), b = new Date(e.to + 'T12:00:00-03:00').getTime(); /* mediodía ART: el día al azar cae DENTRO del rango */ day = _diaD(new Date(a + Math.floor(Math.random() * ((b - a) / 86400000 + 1)) * 86400000)); }
     if (mode === 'day') { day = document.getElementById('opDay').value; if (!day) { showToast('Elegí el día', 'error'); return; } }
     const out = document.getElementById('diaCompareOut'); out.innerHTML = '<div class="dia-note">Comparando…</div>';
     try {
@@ -17080,7 +17080,7 @@ async function fraudReview(userId, status) {
     else if (!window.confirm('¿Quitar la revisión de esta cuenta? Vuelve a aparecer en las alertas si corresponde.')) return;
     const body = { status, note };
     // Al marcar "legítimo" se manda lo que se estaba viendo (reglas y cuentas vinculadas): el server lo guarda para avisar si aparece algo NUEVO.
-    if (status === 'legit') { const al = ((_frData && _frData.alerts) || []).find((x) => x.userId === userId); if (al) { body.seenKeys = (al.reasons || []).map((x) => x.key); body.seenLinked = (al.linked || []).slice(0, 60); } }
+    if (status === 'legit') { const al = ((_frData && _frData.alerts) || []).concat((_frData && _frData.legit) || []).find((x) => x.userId === userId); if (al) { body.seenKeys = (al.reasons || []).map((x) => x.key); body.seenLinked = (al.linked || []).slice(0, 60); } }
     try { const r = await authFetch('/api/admin/fraud/review/' + encodeURIComponent(userId), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast(status === 'legit' ? '✅ Marcado como legítimo (vuelve solo si aparece evidencia nueva)' : (status === 'watch' ? '👁 En observación' : '↩ Revisión quitada'), 'success'); closeFraudCase(); loadFraud(true); } catch (e) { showToast('No se pudo: ' + e.message, 'error'); }
 }
 function _frOnClick(ev) {

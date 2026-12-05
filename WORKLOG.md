@@ -9,6 +9,10 @@
 ## Sesión 2026-12-05
 
 ### 233. 🧠 Datos IA + medidor de uso de la app — réplica del #116b de VIPCARGASANTINOagostonuevo, adaptada — APAGADO de fábrica — PWA v84 · admin-sw v99 (v98 antes de las correcciones de la auditoría)
+- **2ª pasada del auditor (visto bueno para `main`), admin-sw v100:** re-marcar "legítimo" desde el filtro "Marcados legítimos"
+  conserva lo visto (panel + server; si no, ese cliente no reaparecía nunca), y el "día al azar" de la comparativa cae dentro del
+  rango. Si la primera versión de esta rama llegó a arrancar contra alguna base de PRUEBAS, ahí quedaron `startedAt_1` /
+  `createdAt_1` sin TTL: correr una vez los `collMod` anotados en el WORKLOG 129i de VIPCARGAS. Producción no los necesita.
 - **Regla de este cambio: DESPLEGAR NO CAMBIA NADA.** Llave `datosIa` (`featureFlags`, COMANDOS → 🧩 Funciones nuevas, solo admin
   general), **`false` de fábrica**. Apagada: el ítem del menú no se ve, las 17 rutas `/api/admin/datos-ia/*` responden
   `404 {code:'FEATURE_OFF'}` sin leer la base, el medidor no escribe y **la app del cliente no manda ni un pedido**.

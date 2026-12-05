@@ -159,7 +159,8 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
     // eslint-disable-next-line no-new-func
     new Function('app', 'require', 'featureFlags', '_isGeneralAdminReq', 'authMiddleware', 'adminMiddleware', 'User', 'Transaction', 'PendingPayout', 'BankMovement', 'DailyRouletteSpin', 'BANK_IDENTITY_STATES', '_bankMultiAccountForUser', 'logger', 'onFeaturesChanged', SRC)(
       app, () => fake, { isOn: async (k) => { st.flagReads++; return k === 'fraudRadar' && o.on; } }, (req) => req.user.role === 'admin', 'AUTH', 'ADMIN',
-      { updateOne: async (f, u) => { st.updates.push([f, u]); return { matchedCount: f.id === 'no' ? 0 : 1 }; } }, {}, {}, {}, {}, ['auto_charged'], async () => null, quiet, (fn) => hooks.push(fn));
+      { updateOne: async (f, u) => { st.updates.push([f, u]); return { matchedCount: f.id === 'no' ? 0 : 1 }; },
+        findOne: (f) => ({ select: () => ({ lean: async () => (f.id === 'no' ? null : (st.prev || null)) }) }) }, {}, {}, {}, {}, ['auto_charged'], async () => null, quiet, (fn) => hooks.push(fn));
     const call = async (key, req) => { const h = routes[key]; const res = mkRes(); const r = Object.assign({ user: { role: o.role, username: 'jefe', userId: 'a1' }, query: {}, params: {}, body: {} }, req || {}); let passed = false; await h[2](r, res, () => { passed = true; }); if (passed) await h[3](r, res); return res; };
     return { routes, call, st, hooks, o };
   }
@@ -199,6 +200,15 @@ const ev = (u, d, x) => FR.evaluate(u, d || {}, x || X(), { days: 30, now: NOW }
   r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'no' }, body: { status: 'legit' } });
   r2 = await w.call('GET /api/admin/fraud/case/:id', { params: { id: 'no' } });
   t('cliente inexistente: 404 en revisión y en caso', r1.code === 404 && r2.code === 404);
+  w.st.prev = { fraudReview: { status: 'legit', seenKeys: ['device_shared'], seenLinked: ['beto'] } };
+  r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'u1' }, body: { status: 'legit', note: 'otra vez' } });
+  up = w.st.updates[w.st.updates.length - 1];
+  t('re-marcar "legit" SIN lo visto (filtro "Marcados legítimos") conserva lo visto de la marca anterior', r1.code === 200 && JSON.stringify(up[1].$set.fraudReview.seenKeys) === '["device_shared"]' && JSON.stringify(up[1].$set.fraudReview.seenLinked) === '["beto"]' && up[1].$set.fraudReview.note === 'otra vez');
+  w.st.prev = { fraudReview: { status: 'watch' } };
+  r1 = await w.call('POST /api/admin/fraud/review/:id', { params: { id: 'u1' }, body: { status: 'legit' } });
+  up = w.st.updates[w.st.updates.length - 1];
+  t('"legit" sin lo visto y sin marca legítima anterior: no inventa lo visto', r1.code === 200 && up[1].$set.fraudReview.seenKeys === undefined);
+  w.st.prev = null;
   w = world({ on: true, fail: true }); r1 = await w.call('GET /api/admin/fraud/alerts'); r2 = await w.call('GET /api/admin/fraud/alerts');
   t('si el escaneo falla: 500 y el siguiente pedido vuelve a intentar (no queda trabado)', r1.code === 500 && r2.code === 500 && w.st.scans === 2);
   w = world({ on: true, timeout: true }); r1 = await w.call('GET /api/admin/fraud/alerts');

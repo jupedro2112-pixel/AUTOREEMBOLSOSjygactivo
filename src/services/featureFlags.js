@@ -39,7 +39,11 @@ async function getAll() {
   const now = Date.now();
   if (_cache.v && now - _cache.at < TTL_MS) return _cache.v;
   let raw = null;
-  try { raw = await Config.get(KEY, null); } catch (_) { /* sin DB: valores de fábrica (funciones nuevas apagadas) */ }
+  try { raw = await Config.get(KEY, null); } catch (_) {
+    // #231: con la base caída se conserva el ÚLTIMO valor leído (una llave apagada a mano, p. ej. `legacyNotifs`, no puede
+    // volver sola a su valor de fábrica por un corte). Sin ninguna lectura previa: valores de fábrica.
+    if (_cache.v) { _cache = { at: now, v: _cache.v }; return _cache.v; }
+  }
   _cache = { at: now, v: _normalize(raw) };
   return _cache.v;
 }

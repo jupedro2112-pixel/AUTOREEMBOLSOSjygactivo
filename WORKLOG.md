@@ -87,13 +87,8 @@
 - **Mismo arreglo en VIPCARGASANTINOagostonuevo** (#129h).
 - **Pendiente / fuera de alcance:** el código de acceso temporal (`pendingAccessCode`, 6 dígitos, sirve para entrar mientras el
   celular esté pendiente) sigue existiendo para el cambio obligatorio; no se tocó.
-- **⚠️ MISMO ESCENARIO, OTRO CAMINO — NO arreglado, decisión del owner:** `POST /api/auth/verify-phone/confirm` (el "verificá tu
-  celular" de la app) deja REEMPLAZAR un celular ya verificado por otro con solo el JWT + el SMS al número NUEVO, sin contraseña
-  actual. Con un token robado: se pone un celular propio como verificado y después se usa "Recuperar contraseña" por SMS
-  (`request-password-reset` → `complete-password-reset`) → dueño afuera. Arreglo sugerido (no hecho: cambia una pantalla que hoy no
-  pide clave): si la cuenta YA tiene un celular verificado, exigir la contraseña actual (o un código al celular anterior) para
-  reemplazarlo; la primera verificación (cuenta sin celular verificado) queda como está. Existe igual en VIPCARGAS. También queda
-  igual que antes: en el cambio OBLIGATORIO la ruta principal sigue aceptando un celular nuevo con su SMS sin contraseña actual.
+- **#230b (tras la auditoría independiente) — mismo escenario por otro camino, ARREGLADO:** un celular YA verificado no se reemplaza desde la app: `verify-phone/send-otp` y `verify-phone/confirm` responden 403 `PHONE_ALREADY_VERIFIED` (antes de mandar / consumir el SMS). Con una sesión robada alcanzaba con verificar un número propio y después "Recuperar contraseña" por SMS dejaba afuera al dueño (el auditor lo ejecutó de punta a punta). No rompe ninguna pantalla: todas las entradas a verify-phone de la PWA son para cuentas SIN celular verificado; el que cambió de número sigue yendo a soporte, como hasta ahora. La primera verificación y la cuenta en modo temporal siguen igual. 
+- **⚠️ QUEDA ABIERTO — decisión del owner:** una cuenta SIN celular verificado: con una sesión robada se le puede verificar un celular ajeno (primera verificación) y después recuperar la clave por SMS y retirar. Cerrarlo exige pedir la contraseña actual en la primera verificación (cambia tres pantallas y deja sin retiro por su cuenta a los que entran "solo con usuario"). También queda igual que antes: en el cambio OBLIGATORIO la ruta principal acepta un celular nuevo con su SMS sin contraseña actual (inherente a ese estado). Aclaración: en el cambio OBLIGATORIO por "entrada temporal" con celular ya verificado, ahora solo se cambia la clave (antes desverificaba el celular).
 
 ### 229. 🔐 Cambio de contraseña: el celular es OPCIONAL también en el cambio VOLUNTARIO + botón "Omitir por ahora" — réplica #114 de VIPCARGASANTINOagostonuevo — PWA v82
 - **Qué había acá antes:** dos de las tres partes del #114 de VIPCARGAS ya estaban (pedido del owner 2026-08-22): el celular opcional

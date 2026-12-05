@@ -272,6 +272,16 @@ async function call(src, user, body) {
   await submit();
   t('PWA con teléfono verificado y sin contraseña actual: frena', errText() === 'Ingresá tu contraseña actual' && fetchCalls.length === 0);
 
+  // ---------- celular YA verificado: no se reemplaza desde verify-phone (sesión robada + SMS al número nuevo) ----------
+  {
+    const srv = read('server.js');
+    const cut = (from) => { const i = srv.indexOf(from); const j = srv.indexOf("\napp.", i + 10); return i > 0 && j > i ? srv.slice(i, j) : ''; };
+    const rSend = cut("app.post('/api/auth/verify-phone/send-otp'"), rConf = cut("app.post('/api/auth/verify-phone/confirm'");
+    const guard = /phoneVerified === true && \w+\.phone\) \{\s*return res\.status\(403\)\.json\(\{[^}]*code: 'PHONE_ALREADY_VERIFIED'/;
+    t('verify-phone/send-otp: cuenta con celular verificado ⇒ 403 PHONE_ALREADY_VERIFIED antes de mandar el SMS', guard.test(rSend) && rSend.search(guard) < rSend.search(/sendOTP|generateOTP|createOTP|requestOTP/i));
+    t('verify-phone/confirm: cuenta con celular verificado ⇒ 403 PHONE_ALREADY_VERIFIED antes de consumir el código', guard.test(rConf) && rConf.search(guard) < rConf.indexOf("verifyOTP(normalizedPhone, otpCode, 'verify-phone')"));
+  }
+
   // ---------- versiones de la PWA alineadas ----------
   const html = read('public/index.html'), sw = read('public/firebase-messaging-sw.js');
   const vs = [...new Set((html.match(/\?v=\d+/g) || []))];

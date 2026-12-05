@@ -8259,6 +8259,11 @@ app.post('/api/auth/verify-phone/send-otp', authMiddleware, sensitiveLimiter, sm
     // Si el usuario está intentando verificar su PROPIO número ya verificado,
     // no tiene sentido reenviar SMS — sólo le pedimos uno nuevo.
     const selfUser = await User.findOne({ id: req.user.userId }).select('phone phoneVerified').lean();
+    // #230b: un celular YA verificado no se reemplaza desde acá. Con una sesión robada alcanzaba con verificar un número
+    // propio (SMS al número NUEVO) y después "recuperar contraseña" por SMS dejaba afuera al dueño. El cambio de número va por soporte.
+    if (selfUser && selfUser.phoneVerified === true && selfUser.phone) {
+      return res.status(403).json({ error: 'Tu cuenta ya tiene un celular verificado. Para cambiarlo escribinos por el chat de soporte.', code: 'PHONE_ALREADY_VERIFIED' });
+    }
     if (selfUser && selfUser.phoneVerified === true && selfUser.phone === normalizedPhone) {
       return res.status(400).json({
         error: 'Ya tenés este número vinculado a tu cuenta. Si querés cambiarlo, ingresá uno nuevo.',
@@ -8302,6 +8307,13 @@ app.post('/api/auth/verify-phone/confirm', authMiddleware, sensitiveLimiter, asy
     const normalizedPhone = phone.trim();
     if (!validateInternationalPhone(normalizedPhone)) {
       return res.status(400).json({ error: 'Número de teléfono inválido' });
+    }
+
+    // #230b: un celular YA verificado no se reemplaza desde acá. Con una sesión robada alcanzaba con verificar un número
+    // propio (SMS al número NUEVO) y después "recuperar contraseña" por SMS dejaba afuera al dueño. El cambio de número va por soporte.
+    const _selfVp = await User.findOne({ id: req.user.userId }).select('phone phoneVerified').lean();
+    if (_selfVp && _selfVp.phoneVerified === true && _selfVp.phone) {
+      return res.status(403).json({ error: 'Tu cuenta ya tiene un celular verificado. Para cambiarlo escribinos por el chat de soporte.', code: 'PHONE_ALREADY_VERIFIED' });
     }
 
     const otpResult = await verifyOTP(normalizedPhone, otpCode, 'verify-phone');

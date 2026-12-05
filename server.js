@@ -26810,7 +26810,11 @@ function _holderCompactEq(a, b) {
   const c = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   const ca = c(a), cb = c(b);
   if (ca.length < 6 || cb.length < 6) return false;
-  return ca === cb || ca.includes(cb) || cb.includes(ca);
+  if (ca === cb || ca.includes(cb) || cb.includes(ca)) return true;
+  // #225f: las mismas palabras en otro orden ("MARTINEZ LUCIA BELEN" = "Lucia Belen Martinez"); hacen falta 2+ palabras.
+  const w = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().split(' ').filter((t) => t.length >= 2).sort();
+  const wa = w(a), wb = w(b);
+  return wa.length >= 2 && wa.length === wb.length && wa.join(' ') === wb.join(' ');
 }
 async function _sorteoOurHolders() {
   if (Date.now() - _sorteoOursCache.at < 60000) return _sorteoOursCache;

@@ -1473,6 +1473,8 @@ async function resolveReview(userId, { withdrawn, by, confirmDropped } = {}) {
   const m = await PlatformMigration.findOne({ userId }).lean();
   if (!m || m.status !== 'review') return { ok: false, error: 'Esa mudanza no está en revisión.' };
   if (withdrawn === true) {
+    // #226 (L2): revisión "RESOLVER A MANO" de un libro SIN monto: "sí se hizo" cargaría $0 y dejaría la pérdida escondida como resuelta.
+    if (_isHealManual(m) && (Number(m.amount) || 0) < MIN_MOVE_ARS) return { ok: false, code: 'HEAL_NO_AMOUNT', error: 'Esta mudanza no tiene el monto anotado: "SÍ se hizo" no cargaría nada. Mirá el retiro en el historial de JUGAYGANA, respondé "NO se hizo", tocá "Mudar ahora" y cargale a mano ese monto en jugaygana.io.' };
     const claimed = await PlatformMigration.findOneAndUpdate({ userId, status: 'review' },
       { $set: { status: 'deposit_pending', phase: 'withdrawn', by: by || null, withdrawnAt: new Date(), lockedAt: new Date(), reviewAutoUntil: null } }, { new: true });
     if (!claimed) return { ok: false, error: 'Otro proceso ya la tomó.' };
@@ -1510,9 +1512,12 @@ async function resolveReview(userId, { withdrawn, by, confirmDropped } = {}) {
     }
   }
   const lk = await _readLock(userId); // #226 (A4): ficha leída antes de escribir
-  if (wfAmount >= MIN_MOVE_ARS) _memNote(); // #226: se va a escribir una memoria
+  // #226 (L1): en la revisión "RESOLVER A MANO" el retiro ya se hizo hace rato: NO queda memoria de "puede aterrizar tarde" (si quedara
+  // y el cliente después juega justo ese monto, abriría una revisión común cuyo texto lleva a cargar encima de la carga manual).
+  const wfMem = wfAmount >= MIN_MOVE_ARS && !_isHealManual(m);
+  if (wfMem) _memNote(); // #226: se va a escribir una memoria
   const upd = await PlatformMigration.updateOne({ userId, status: 'review' }, { $set: { status: 'failed', phase: 'check', by: by || null, reviewAutoUntil: null, reviewIntactAt: null, lockedAt: new Date(),
-    wdFailBalance: wfAmount >= MIN_MOVE_ARS ? wfBalance : 0, wdFailAmount: wfAmount >= MIN_MOVE_ARS ? wfAmount : 0,
+    wdFailBalance: wfMem ? wfBalance : 0, wdFailAmount: wfMem ? wfAmount : 0,
     lastError: _isHealManual(m) ? `Revisión a mano resuelta por ${by || 'una persona'}: "no se hizo" (si el retiro era por otro monto, se carga a mano)` : 'Revisión: el retiro en JUGAYGANA NO se había hecho' } });
   if (!upd || !upd.matchedCount) return { ok: false, error: 'Otro proceso ya la resolvió.' };
   await _unlockUserAs(userId, lk);

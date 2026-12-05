@@ -207,6 +207,11 @@ las marcas nuevas; los libros que el motor nuevo dejó en `deposit_pending` los 
   propia para resolver; alta en jugaygana.io con respuesta perdida; el caso B1 del bono app ambiguo en la carga por banco no tiene e2e (solo test en frío).
 
 #### 226.12 Correcciones de la auditoría independiente (misma fecha, antes de ir a `main`) — admin-sw v96
+- **Última pasada del auditor (visto bueno para `main`) — dos ajustes bajos en `resolveReview`, con test en frío (L1, L2):**
+  (L1) "NO se hizo" en una revisión "RESOLVER A MANO" ya no deja la memoria `wdFail*` ("ese retiro puede aterrizar tarde"): ahí el
+  retiro ya se había hecho; con la memoria, si el cliente después jugaba justo ese monto se abría una revisión común cuyo texto
+  llevaba a cargar encima de la carga manual. (L2) "SÍ se hizo" en una revisión a mano de un libro SIN monto se rechaza
+  (`HEAL_NO_AMOUNT`): cargaba $0 y dejaba la pérdida escondida como "resuelta a mano".
 - **H2 — libro reseteado con un retiro ya anotado** (`failed`/`held` + fase `check` + `withdrawnAt` + monto o `oldTransferId`): es la
   OTRA cara de la misma carrera (el retiro se anotó y después el otro proceso pisó el libro a "fallida sin plata movida"). El motor
   viejo lo re-mudaba con $0 a los 2 minutos. Ahora `_healResetBook` (al entrar el usuario y paso b2' del tick) lo manda a revisión

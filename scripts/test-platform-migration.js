@@ -573,6 +573,7 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
       'H3: BALANCE_DROPPED de la revisión a mano con texto propio y coherente con el aviso :: ' + r.error);
     r = await plat.resolveReview('id-rs1', { withdrawn: false, by: 'jefe', confirmDropped: true });
     ok(r.ok && M('rs1').status === 'failed' && M('rs1').phase === 'check' && /resuelta por jefe/.test(M('rs1').lastError) && U('rs1').platformMigrating !== true, 'H3: confirmado ⇒ vuelve a "failed" con la constancia de quién la resolvió');
+    ok(!(Number(M('rs1').wdFailAmount) > 0) && !(Number(M('rs1').wdFailBalance) > 0), 'L1: "NO se hizo" en la revisión a mano NO deja memoria de retiro que "puede aterrizar tarde" (el retiro ya se había hecho) :: ' + JSON.stringify({ a: M('rs1').wdFailAmount, b: M('rs1').wdFailBalance }));
     al = nHand();
     await plat.migrationTick();
     ok(M('rs1').status === 'failed' && nHand() === al, 'H2: ya resuelta a mano ⇒ el tick NO la vuelve a mandar a revisión (marca `healSeenAt`)');
@@ -585,6 +586,8 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     r = await plat.migrateUser('id-rs7', { trigger: 'app_open' });
     const aRs7 = alerts.filter((x) => /RESOLVER A MANO/.test(x) && /@rs7/.test(x)).pop() || '';
     ok(r.status === 'review' && U('rs7').platform !== 'partner' && /NO guarda el monto/.test(aRs7) && /NO respondas "sí se hizo"/.test(aRs7) && !/exactamente/.test(aRs7), 'H2: sin monto en el libro pero con id de retiro ⇒ revisión a mano con pasos propios (sin opción "sí se hizo")');
+    r = await plat.resolveReview('id-rs7', { withdrawn: true, by: 'jefe' });
+    ok(!r.ok && r.code === 'HEAL_NO_AMOUNT' && M('rs7').status === 'review' && dpN('rs7').length === 0 && U('rs7').platform !== 'partner', 'L2: revisión a mano SIN monto ⇒ "sí se hizo" se rechaza (no termina "done" por $0 escondiendo la pérdida) :: ' + JSON.stringify(r));
     // la revisión NORMAL (retiro dudoso) conserva su texto de siempre
     old.withdrawMode = 'ambiguous'; addUser('rs6', 1000);
     r = await plat.migrateUser('id-rs6', { force: true });

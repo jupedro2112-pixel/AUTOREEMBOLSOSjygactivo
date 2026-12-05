@@ -26804,6 +26804,14 @@ async function _sorteoFrozenGet(fk) {
 // son un cliente. Salen de las cuentas hgcash y Finpro cargadas (incluida la de SSM), la config hgcash, el CBU que ve el cliente y,
 // opcional, `Config['ourHolders']` (lista de nombres o CUITs cargada a mano). Cache de 60 s. Si algo falla ⇒ lista vacía.
 let _sorteoOursCache = { at: 0, names: [], cuits: new Set() };
+// #225e (prueba real): mismo titular aunque cambie la puntuación / los espacios ("CUENTA PROPIA S.A." = "Cuenta Propia SA").
+// Sólo se usa para reconocer titulares NUESTROS (ante la duda, no se excluye a nadie del sorteo).
+function _holderCompactEq(a, b) {
+  const c = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const ca = c(a), cb = c(b);
+  if (ca.length < 6 || cb.length < 6) return false;
+  return ca === cb || ca.includes(cb) || cb.includes(ca);
+}
 async function _sorteoOurHolders() {
   if (Date.now() - _sorteoOursCache.at < 60000) return _sorteoOursCache;
   const names = [], cuits = new Set(); const dig = (x) => String(x || '').replace(/\D/g, '');
@@ -26834,7 +26842,7 @@ async function _sorteoBankMulti(ids) {
   for (const r of mine || []) {
     const x = r._id || {}; const c = dig(x.c);
     if (c) { if (!ours.cuits.has(c)) { cuitForms.add(String(x.c)); cuitForms.add(c); if (c.length === 11) cuitForms.add(c.slice(0, 2) + '-' + c.slice(2, 10) + '-' + c.slice(10)); } }
-    else if (x.k && !ours.names.some((o) => _nameMatch(x.k, o))) keys.add(x.k);
+    else if (x.k && !ours.names.some((o) => _nameMatch(x.k, o) || _holderCompactEq(x.k, o))) keys.add(x.k);
   }
   if (!keys.size && !cuitForms.size) return new Set();
   const or = []; if (keys.size) or.push({ fromKey: { $in: [...keys] } }); if (cuitForms.size) or.push({ fromCUIT: { $in: [...cuitForms] } });

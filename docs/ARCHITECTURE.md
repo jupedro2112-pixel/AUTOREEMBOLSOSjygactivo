@@ -1704,22 +1704,38 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Salidas que pasan por la función:** `GET /api/config/cbu`, `POST /api/cbu/request`, `POST /api/messages/welcome`, `POST /api/admin/send-cbu`.
   Los lectores de `Config['cbu']` que quedan son del panel / bancos (no le hablan al cliente).
 - **Modelo `User` (todos `select:false`, sin default):** `dni, dniSource ('manual'|'bank'|'comprobante'), dniAt, dniRef (mov:<id> / comp:<id> /
-  admin:<user>)`, `dniPrev*` (el anterior al reemplazo), `dniOther*` + `dniOtherCount` (documento distinto que NO pisó), `dniSharedSeen`,
-  `cbuMode, cbuModeBy, cbuModeAt`. Quien los necesite los pide con `+campo`.
-- **Aprender el DNI:** `_dniCbuLearnFromMovement(movementId, userId)` (4 puntos donde una transferencia queda acreditada) y
-  `_dniCbuComprobante(cfg, comp, payerDocs)`; los dos terminan en `_dniCbuApply` (plan de `dniCbu.planApply` + escritura condicional +
-  chequeo cruzado `SHARED_MAX = 3`). Normalización única: `dniCbu.dniFromIdDoc`.
-  - hgcash: `BankMovement.fromCUIT`. Finpro: clave inequívoca de origen (`FP_ORIGIN_KEYS`) o Coelsa por `fromCBU`; clave genérica ⇒ consulta.
-  - Descartes: documento igual a `toCUIT`, a una cuenta nuestra (`_dniCbuOwn`), empresa, verificador malo, vínculo `legacy_name` / `close_link`.
-- **Comprobantes:** `analyzeComprobante(content, { payerDoc:true })` solo con la función activa (texto y esquema extendidos; sin `opts` el
-  pedido es el de siempre). Destino = CBU / alias especial ⇒ `bankMatchStatus:'special_cbu'`, `toApiBank:false`, sin `hgcashMatchFromComprobante`.
+  admin:<user>)`, `dniPrev*` (el anterior al reemplazo), `dniOther*` + `dniOtherCount` (documento distinto que NO pisó; el contador es
+  de ESE documento), `dniSharedSeen`, `cbuMode, cbuModeBy, cbuModeAt`. Quien los necesite los pide con `+campo`. Índices parciales
+  `dni_exists_1` / `cbuMode_exists_1` (`$exists:true`).
+- **Lo NUESTRO (`_dniCbuOwn`)**: documentos (`ownDocs` + CUIT de cuentas Finpro + `_dniCbuOwnAuto`: `toCUIT` de entrantes y `fromCUIT` de
+  salientes de los últimos 120 días, memoria 15 min, `maxTimeMS`), nombres de titulares (config, hgcash, Finpro, los que informa el
+  banco) y CBU/alias (el de todos, cuentas con API, la especial).
+- **Aprender el DNI** (todo termina en `_dniCbuApply`: plan de `dniCbu.planApply` + escritura condicional + chequeo cruzado):
+  - **Banco** — `_dniCbuLearnFromMovement(movementId, userId)`, un solo enganche: `hgcashAutoCarga` cuando NO es `assign`. Reglas en
+    `dniCbu.docFromMovement`: entrante, `auto_charged` + `chargeSource:'auto'`, vinculado a ese usuario. hgcash: `fromCUIT`. Finpro:
+    clave de `FP_ORIGIN_KEYS` en `raw` (anidada; se saltean objetos cuyo nombre indica destino / cuenta; dos valores distintos ⇒ nada), o
+    `fromCUIT` con `fromCUITSource === 'coelsa:<ese documento>'`, o consulta a Coelsa (`needLookup`).
+  - **Comprobante** — `_dniCbuLearnFromComprobante`, reglas en `dniCbu.docFromComprobante(r, own)`: destino nuestro leído
+    (`accountIn`: sufijo de ≥ 6 dígitos o alias), origen no nuestro, nombre del ordenante presente y `nameLike` falso contra los
+    nuestros y contra el destinatario, documento válido, distinto del destinatario y no nuestro.
+  - Descartes comunes: empresa, verificador malo, igual a `toCUIT` / documento del destinatario, documento nuestro.
+- **Comprobantes — orden en `analyzeComprobanteFromMessage`:** `_dniCbuComprobanteDest` (solo configuración) → `Comprobante.create`
+  (con `special_cbu` si va a la especial) → `_dniCbuAfterComprobante(...)` SIN await (notas + DNI) → matcheo del banco (salvo especial).
+- **Finpro — marca:** `_finproIngestIncoming` guarda `fromCUITSource` si el aviso trae `fromCuitSource:'coelsa'` (solo lo pone el webhook
+  tras `lookupPayerCached`, con la llave prendida). Un aviso posterior que cambia `fromCUIT` pone su marca o la quita en la misma escritura.
 - **Rutas (`/api/admin/dni-cbu/*`, 404 `FEATURE_OFF` con la llave apagada):** `GET|POST config` (admin), `GET user/:userId` (admin, depositor,
   withdrawer), `POST user/:userId/mode` (admin, depositor), `POST user/:userId/dni` (admin), `POST backfill` (admin).
+- **Notas internas del chat:** las reciben todos los roles del panel (incluida `comunidad`) ⇒ no llevan el DNI, ni enmascarado.
 
 **Trampas:**
 - Todo lugar NUEVO que muestre o valide el CBU frente al cliente pasa por `_cbuForUser`; no leer `Config['cbu']` directo.
 - No guardar nunca un CUIT/CUIL en `User.dni`, ni sacar el DNI de texto libre: siempre `dniFromIdDoc` sobre un campo de ORIGEN.
+- No ampliar `LINK_SOURCES` / `LINK_STATES` (vínculos a mano) ni aflojar "destino nuestro leído" del comprobante sin que el owner lo
+  pida: son las defensas contra anotar el documento de un tercero o el NUESTRO (incidente de la auditoría: comprobante de un pago nuestro).
+- Un documento de Finpro sin marca o sin clave inequívoca no se usa; no volver a deducir "vino de Coelsa" por descarte.
+- No poner `await` a `_dniCbuAfterComprobante` / `_dniCbuLearnFromMovement` en los flujos de carga.
 - No sumar el CBU especial a `Config['cbu']`, `ownCbus`, la rotación ni las cuentas de un banco: dejaría de ser "sin carga automática".
 - `special_cbu` es un valor nuevo de `Comprobante.bankMatchStatus`: quien liste comprobantes "sin matchear" tiene que saber que existe.
-- El DNI no va en claro a logs, notas, webhooks, exports ni respuestas a la app (`maskDni`).
+- El DNI no va en claro a logs, notas, webhooks, exports ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).
+- Límite: el DNI "por el banco" es el de quien pagó (ver WORKLOG #242, límites conocidos).
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).

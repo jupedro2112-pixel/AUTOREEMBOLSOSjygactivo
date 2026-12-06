@@ -194,104 +194,180 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   t('mutación: comprobante con más rango que el banco → se nota', pfails(mut(svcSrc, 'comprobante: 1, bank: 2, manual: 3', 'comprobante: 3, bank: 2, manual: 1')));
 
   // =====================================================================================================================
-  // 5) FUENTE BANCO: solo el documento del ORIGINANTE; nunca el del destinatario ni el nuestro
+  // 5) FUENTE BANCO: solo el documento del ORIGINANTE de una ENTRANTE cargada sola; nunca el del destinatario ni el nuestro
   // =====================================================================================================================
   const own = D.ownDocSet([e30, mkCuit('20', 30111222), '27999888']);
   const mv = (o) => Object.assign({ movementId: 'm1', direction: 'Inbound', matchStatus: 'auto_charged', chargeSource: 'auto', matchedUserId: 'u1' }, o);
+  const fpm = (o) => mv(Object.assign({ provider: 'finpro', fromCBU: CBU_ALL }, o));
+  const MK = (c) => 'coelsa:' + String(c).replace(/\D/g, '');
   const bankBattery = (X) => {
     const O = X.ownDocSet([e30, mkCuit('20', 30111222), '27999888']);
     return [
-      X.docFromMovement(mv({ fromCUIT: fmtCuit(c20), toCUIT: e30 }), 'u1', O).dni === '12345678',                // hgcash: fromCUIT
-      X.docFromMovement(mv({ fromCUIT: c27 }), 'u1', O).field.includes('fromCUIT'),
-      !X.docFromMovement(mv({ fromCUIT: null, toCUIT: c20 }), 'u1', O).dni,                                      // solo viene el del DESTINATARIO ⇒ nada
-      !X.docFromMovement(mv({ fromCUIT: '', fromName: 'JUAN 12345678' }), 'u1', O).dni,                         // nunca del nombre / texto libre
-      !X.docFromMovement(mv({ fromCUIT: c20, toCUIT: fmtCuit(c20) }), 'u1', O).dni,                              // origen == destinatario del mismo movimiento
-      !X.docFromMovement(mv({ fromCUIT: '12345678', toCUIT: c20 }), 'u1', O).dni,                                // mismo DNI con otra forma
-      !X.docFromMovement(mv({ fromCUIT: mkCuit('20', 30111222) }), 'u1', O).dni,                                 // documento de una cuenta NUESTRA
-      !X.docFromMovement(mv({ fromCUIT: '30111222' }), 'u1', O).dni,                                             // … aunque venga como DNI
-      !X.docFromMovement(mv({ fromCUIT: mkCuit('27', 27999888) }), 'u1', O).dni,                                 // nuestro cargado como DNI, llega como CUIL
-      !X.docFromMovement(mv({ fromCUIT: e30 }), 'u1', O).dni,                                                    // empresa
-      !X.docFromMovement(mv({ fromCUIT: badDv }), 'u1', O).dni,                                                  // verificador malo
-      !X.docFromMovement(mv({ fromCUIT: c20 }), 'u2', O).dni,                                                    // vinculado a OTRO usuario
-      !X.docFromMovement(mv({ fromCUIT: c20, matchedUserId: null }), 'u1', O).dni,
-      !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'pending' }), 'u1', O).dni,                            // no acreditado
-      !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'needs_review' }), 'u1', O).dni,
-      !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'shadow_matched' }), 'u1', O).dni,
-      !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'legacy_name' }), 'u1', O).dni, // vínculo por nombre leído por la IA: no
-      !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'close_link' }), 'u1', O).dni,
-      !X.docFromMovement(mv({ fromCUIT: c20, chargeSource: null }), 'u1', O).dni,
-      X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'assigned' }), 'u1', O).dni === '12345678',
-      X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'manual_link' }), 'u1', O).dni === '12345678',
-      X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'legacy_amount' }), 'u1', O).dni === '12345678',
-      !X.docFromMovement(mv({ fromCUIT: c20, direction: 'Outbound' }), 'u1', O).dni,                             // saliente: jamás
-      !X.docFromMovement(null, 'u1', O).dni && !X.docFromMovement(mv({ fromCUIT: c20 }), '', O).dni,
-      !X.docFromMovement(mv({ provider: 'otro', fromCUIT: c20 }), 'u1', O).dni,
+      /* 0*/ X.docFromMovement(mv({ fromCUIT: fmtCuit(c20), toCUIT: e30 }), 'u1', O).dni === '12345678',                // hgcash: fromCUIT
+      /* 1*/ X.docFromMovement(mv({ fromCUIT: c27 }), 'u1', O).field.includes('fromCUIT'),
+      /* 2*/ !X.docFromMovement(mv({ fromCUIT: null, toCUIT: c20 }), 'u1', O).dni,                                      // solo viene el del DESTINATARIO ⇒ nada
+      /* 3*/ !X.docFromMovement(mv({ fromCUIT: '', fromName: 'JUAN 12345678' }), 'u1', O).dni,                         // nunca del nombre / texto libre
+      /* 4*/ !X.docFromMovement(mv({ fromCUIT: c20, toCUIT: fmtCuit(c20) }), 'u1', O).dni,                              // origen == destinatario del mismo movimiento
+      /* 5*/ !X.docFromMovement(mv({ fromCUIT: '12345678', toCUIT: c20 }), 'u1', O).dni,                                // mismo DNI con otra forma
+      /* 6*/ !X.docFromMovement(mv({ fromCUIT: mkCuit('20', 30111222) }), 'u1', O).dni,                                 // documento de una cuenta NUESTRA
+      /* 7*/ !X.docFromMovement(mv({ fromCUIT: '30111222' }), 'u1', O).dni,                                             // … aunque venga como DNI
+      /* 8*/ !X.docFromMovement(mv({ fromCUIT: mkCuit('27', 27999888) }), 'u1', O).dni,                                 // nuestro cargado como DNI, llega como CUIL
+      /* 9*/ !X.docFromMovement(mv({ fromCUIT: e30 }), 'u1', O).dni,                                                    // empresa
+      /*10*/ !X.docFromMovement(mv({ fromCUIT: badDv }), 'u1', O).dni,                                                  // verificador malo
+      /*11*/ !X.docFromMovement(mv({ fromCUIT: c20 }), 'u2', O).dni,                                                    // vinculado a OTRO usuario
+      /*12*/ !X.docFromMovement(mv({ fromCUIT: c20, matchedUserId: null }), 'u1', O).dni,
+      /*13*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'pending' }), 'u1', O).dni,                            // no acreditado
+      /*14*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'needs_review' }), 'u1', O).dni,
+      /*15*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'shadow_matched' }), 'u1', O).dni,
+      // H4(b): un vínculo hecho A MANO o por monto / nombre / cierre NO enseña (ahí cae la plata de terceros)
+      /*16*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'assigned' }), 'u1', O).dni,
+      /*17*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'manual_link' }), 'u1', O).dni,
+      /*18*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'legacy_amount' }), 'u1', O).dni,
+      /*19*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'legacy_name' }), 'u1', O).dni,
+      /*20*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'close_link' }), 'u1', O).dni,
+      /*21*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'auto_charged', chargeSource: 'assigned' }), 'u1', O).dni,
+      /*22*/ !X.docFromMovement(mv({ fromCUIT: c20, matchStatus: 'manual_charged', chargeSource: 'auto' }), 'u1', O).dni,
+      /*23*/ !X.docFromMovement(mv({ fromCUIT: c20, chargeSource: null }), 'u1', O).dni,
+      // H1.4: un SALIENTE (pago nuestro: el originante somos nosotros) jamás enseña, en ningún banco
+      /*24*/ !X.docFromMovement(mv({ fromCUIT: c20, direction: 'Outbound' }), 'u1', O).dni,
+      /*25*/ !X.docFromMovement(fpm({ direction: 'Outbound', fromCUIT: c20, fromCUITSource: MK(c20), raw: { transaction_data: { from_cuit: c20 } } }), 'u1', O).dni,
+      /*26*/ !X.docFromMovement(mv({ fromCUIT: c20, direction: undefined }), 'u1', O).dni,
+      /*27*/ !X.docFromMovement(null, 'u1', O).dni && !X.docFromMovement(mv({ fromCUIT: c20 }), '', O).dni,
+      /*28*/ !X.docFromMovement(mv({ provider: 'otro', fromCUIT: c20 }), 'u1', O).dni,
       // ---- Finpro ----
-      X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c27, raw: { transaction_data: { from_cuit: fmtCuit(c20), cuit: e30 } }, processedEvents: ['finpro.webhook'] }), 'u1', O).dni === '12345678', // clave inequívoca manda (no el fromCUIT guardado)
-      X.docFromMovement(mv({ provider: 'finpro', raw: { transaction_data: { cbu_from_cuit: c27 } } }), 'u1', O).dni === '33444555',
-      X.docFromMovement(mv({ provider: 'finpro', raw: { payer_cuit: c23 }, processedEvents: ['finpro.verify'] }), 'u1', O).dni === '28999111', // verify: notificación plana
-      // clave GENÉRICA ("cuit" a secas, como en el aviso de ejemplo): no se usa el fromCUIT guardado → hay que preguntarle a Coelsa
-      X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c20, fromCBU: CBU_ALL, raw: { transaction_data: { titular: 'JUAN PEREZ', cuit: fmtCuit(c20) } }, processedEvents: ['finpro.webhook'] }), 'u1', O).needLookup === true,
-      !X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c20, raw: { transaction_data: { cuit: fmtCuit(c20) } }, processedEvents: ['finpro.webhook'] }), 'u1', O).dni, // genérica y sin CVU de origen: nada
-      !X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c20, raw: { transaction_data: { to_cuit: c27, cbu_to_cuit: c27, destination_cuit: c27 } }, processedEvents: ['finpro.webhook', 'finpro.verify'] }), 'u1', O).dni, // solo documento del destinatario + eventos mezclados
-      // fromCUIT guardado SOLO vale si salió de la consulta a Coelsa por cbu_from (aviso del webhook sin documentos y sin otros eventos)
-      X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c20, fromCBU: CBU_ALL, raw: { transaction_data: { cbu_from: CBU_ALL, amount: 1 } }, processedEvents: ['finpro.webhook'] }), 'u1', O).dni === '12345678',
-      X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c20, fromCBU: CBU_ALL, raw: { transaction_data: { cbu_from: CBU_ALL } }, processedEvents: ['finpro.verify', 'finpro.webhook'] }), 'u1', O).needLookup === true,
-      X.docFromMovement(mv({ provider: 'finpro', fromCUIT: c20, fromCBU: CBU_ALL, raw: { amount: 1 }, processedEvents: ['finpro.verify'] }), 'u1', O).needLookup === true,
+      /*29*/ X.docFromMovement(fpm({ fromCUIT: c27, raw: { transaction_data: { from_cuit: fmtCuit(c20), cuit: e30 } } }), 'u1', O).dni === '12345678', // clave inequívoca manda (no el fromCUIT guardado)
+      /*30*/ X.docFromMovement(fpm({ raw: { transaction_data: { cbu_from_cuit: c27 } } }), 'u1', O).dni === '33444555',
+      /*31*/ X.docFromMovement(fpm({ raw: { payer_cuit: c23 } }), 'u1', O).dni === '28999111',
+      /*32*/ X.docFromMovement(fpm({ raw: { transaction_data: { origin: { from_cuit: c24 } } } }), 'u1', O).dni === '40111222',                       // H3: anidada
+      // H3: la MARCA explícita. Sin marca (todo lo histórico) el fromCUIT guardado NO se usa: se le pregunta a Coelsa.
+      /*33*/ X.docFromMovement(fpm({ fromCUIT: c20, fromCUITSource: MK(c20), raw: { transaction_data: { cbu_from: CBU_ALL } } }), 'u1', O).dni === '12345678',
+      /*34*/ X.docFromMovement(fpm({ fromCUIT: c20, raw: { transaction_data: { cbu_from: CBU_ALL } }, processedEvents: ['finpro.webhook'] }), 'u1', O).needLookup === true, // sin marca
+      /*35*/ !X.docFromMovement(fpm({ fromCUIT: c20, fromCBU: null, raw: { transaction_data: {} }, processedEvents: ['finpro.webhook'] }), 'u1', O).dni,
+      /*36*/ X.docFromMovement(fpm({ fromCUIT: c20, fromCUITSource: 'coelsa', raw: {} }), 'u1', O).needLookup === true,                              // marca sin documento: no vale
+      /*37*/ X.docFromMovement(fpm({ fromCUIT: c27, fromCUITSource: MK(c20), raw: {} }), 'u1', O).needLookup === true,                               // H3: un segundo aviso cambió fromCUIT ⇒ la marca ya no vale
+      /*38*/ X.docFromMovement(fpm({ fromCUIT: c20, fromCUITSource: { $ne: null }, raw: {} }), 'u1', O).needLookup === true,
+      // H3: documento del DESTINATARIO / nuestro en un objeto anidado (el parser del aviso lo levanta como `fromCuit`)
+      /*39*/ X.docFromMovement(fpm({ fromCUIT: c20, raw: { transaction_data: { destination: { cuit: fmtCuit(c20) } } }, processedEvents: ['finpro.webhook'] }), 'u1', O).needLookup === true,
+      /*40*/ X.docFromMovement(fpm({ fromCUIT: c20, raw: { transaction_data: { destination: { from_cuit: fmtCuit(c20) } } } }), 'u1', O).needLookup === true, // clave "de origen" DENTRO de un objeto de destino
+      /*41*/ X.docFromMovement(fpm({ fromCUIT: c20, raw: { transaction_data: { beneficiary: { origin_document: c20 }, account: { payer_cuit: c20 }, cbu_to_data: { from_cuit: c20 } } } }), 'u1', O).needLookup === true,
+      /*42*/ X.docFromMovement(fpm({ fromCUIT: c20, raw: { transaction_data: { titular: 'JUAN PEREZ', cuit: fmtCuit(c20) } }, processedEvents: ['finpro.webhook'] }), 'u1', O).needLookup === true, // clave genérica
+      /*43*/ !X.docFromMovement(fpm({ fromCUIT: c20, fromCBU: null, raw: { transaction_data: { cuit: fmtCuit(c20) } } }), 'u1', O).dni,
+      /*44*/ !X.docFromMovement(fpm({ fromCUIT: c20, fromCBU: null, raw: { transaction_data: { to_cuit: c27, cbu_to_cuit: c27, destination_cuit: c27 } } }), 'u1', O).dni,
+      /*45*/ !X.docFromMovement(fpm({ raw: { transaction_data: { from_cuit: c20, sender: { origin_cuit: c27 } } } }), 'u1', O).dni && !X.docFromMovement(fpm({ raw: { transaction_data: { from_cuit: c20, sender: { origin_cuit: c27 } } } }), 'u1', O).needLookup, // dos de origen distintos
       // con la respuesta de Coelsa (titular del CVU de ORIGEN)
-      X.docFromMovement(mv({ provider: 'finpro', fromCBU: CBU_ALL, raw: { amount: 1 }, processedEvents: ['finpro.verify'] }), 'u1', O, c24).dni === '40111222',
-      !X.docFromMovement(mv({ provider: 'finpro', fromCBU: CBU_ALL, raw: { amount: 1 }, processedEvents: ['finpro.verify'] }), 'u1', O, null).dni,
-      !X.docFromMovement(mv({ provider: 'finpro', fromCBU: CBU_ALL, raw: { amount: 1 }, processedEvents: ['finpro.verify'] }), 'u1', O, e30).dni,
-      !X.docFromMovement(mv({ provider: 'finpro', fromCBU: CBU_ALL, toCUIT: c24, raw: { amount: 1 } }), 'u1', O, c24).dni, // Coelsa devolvió el del destinatario
-      !X.docFromMovement(mv({ provider: 'finpro', fromCBU: CBU_ALL, raw: { amount: 1 } }), 'u1', O, mkCuit('20', 30111222)).dni // … o el nuestro
+      /*46*/ X.docFromMovement(fpm({ raw: { amount: 1 } }), 'u1', O, c24).dni === '40111222',
+      /*47*/ !X.docFromMovement(fpm({ raw: { amount: 1 } }), 'u1', O, null).dni,
+      /*48*/ !X.docFromMovement(fpm({ raw: { amount: 1 } }), 'u1', O, e30).dni,
+      /*49*/ !X.docFromMovement(fpm({ toCUIT: c24, raw: { amount: 1 } }), 'u1', O, c24).dni,                                                        // Coelsa devolvió el del destinatario
+      /*50*/ !X.docFromMovement(fpm({ raw: { amount: 1 } }), 'u1', O, mkCuit('20', 30111222)).dni                                                   // … o el nuestro
     ];
   };
-  all('banco: solo el documento del ORIGINANTE (hgcash fromCUIT; Finpro clave inequívoca o Coelsa por cbu_from); nunca destinatario / cuenta nuestra / vínculo dudoso', bankBattery(D));
+  all('banco: solo el documento del ORIGINANTE de una ENTRANTE cargada sola (hgcash fromCUIT; Finpro clave inequívoca o marca de Coelsa); nunca destinatario / cuenta nuestra / saliente / vínculo a mano', bankBattery(D));
   t('banco: `own` reconoce el documento nuestro en cualquier forma', D.isOwnDoc(fmtCuit(e30), null, own) && D.isOwnDoc('x', '30111222', own) && !D.isOwnDoc(c20, '12345678', own) && !D.isOwnDoc(c20, '12345678', new Set()));
+  t('banco (Finpro): la marca lleva el documento adentro', D.coelsaMark(fmtCuit(c20)) === 'coelsa:' + c20 && D.coelsaMark('') === null && D.coelsaMark(null) === null);
   const bfails = (src) => { let X; try { X = loadSvc(src); } catch (_) { return true; } return bankBattery(X).some((c) => !c); };
   t('mutación: sin descartar el documento del destinatario → se nota', bfails(mut(svcSrc, "return { skip: 'el documento de origen es igual al del DESTINATARIO del mismo movimiento' };", '{}')));
   t('mutación: sin descartar documentos nuestros → se nota', bfails(mut(svcSrc, "if (isOwnDoc(r.raw, dni, own)) return { skip: 'el documento de origen es el de una cuenta NUESTRA' };", '')));
   t('mutación: aceptar la clave genérica "cuit" de Finpro → se nota', bfails(mut(svcSrc, "'payer_cuit', 'origin_cuil']);", "'payer_cuit', 'origin_cuil', 'cuit']);")));
   t('mutación: tomar el documento del destinatario (to_cuit) como origen → se nota', bfails(mut(svcSrc, "'payer_cuit', 'origin_cuil']);", "'payer_cuit', 'origin_cuil', 'to_cuit']);")));
-  t('mutación: usar el fromCUIT de Finpro con eventos mezclados → se nota', bfails(mut(svcSrc, "const onlyWebhook = ev.length === 1 && ev[0] === 'finpro.webhook' &&", 'const onlyWebhook = true ||')));
+  t('mutación (H3): entrar a los objetos de destino → se nota', bfails(mut(svcSrc, 'if (!_FP_DEST_NAME.test(k)) walk(v, depth + 1); continue;', 'walk(v, depth + 1); continue;')));
+  t('mutación (H3): usar el fromCUIT de Finpro SIN marca → se nota', bfails(mut(svcSrc, "if (v && mark && typeof m.fromCUITSource === 'string' && m.fromCUITSource === mark) return", 'if (v) return')));
+  t('mutación (H3): aceptar una marca que no es la de ESE documento → se nota', bfails(mut(svcSrc, "typeof m.fromCUITSource === 'string' && m.fromCUITSource === mark) return", "typeof m.fromCUITSource === 'string' && m.fromCUITSource.startsWith('coelsa')) return")));
+  t('mutación (H3): con dos documentos de origen distintos, el primero → se nota', bfails(mut(svcSrc, "if (distinct.size > 1) return { skip: 'finpro: el aviso trae dos documentos de origen distintos' };", '')));
   t('mutación: sin exigir el vínculo con ESTE usuario → se nota', bfails(mut(svcSrc, "if (!userId || String(m.matchedUserId || '') !== String(userId)) return { skip: 'el movimiento no está vinculado a este usuario' };", '')));
   t('mutación: sin exigir que esté acreditado → se nota', bfails(mut(svcSrc, "if (!LINK_STATES.includes(m.matchStatus)) return { skip: 'el movimiento no está acreditado' };", '')));
-  t('mutación: aceptar el vínculo por nombre (legacy_name) → se nota', bfails(mut(svcSrc, "'manual_link', 'legacy_amount']);", "'manual_link', 'legacy_amount', 'legacy_name']);")));
-  t('mutación: tomar salientes → se nota', bfails(mut(svcSrc, "if (m.direction !== 'Inbound') return { skip: 'no es una transferencia entrante' };", '')));
+  t('mutación (H4b): aceptar lo asignado desde la bandeja → se nota', bfails(mut(svcSrc, "const LINK_SOURCES = Object.freeze(['auto']);", "const LINK_SOURCES = Object.freeze(['auto', 'assigned']);")));
+  t('mutación (H4b): aceptar el estado "cargada a mano" → se nota', bfails(mut(svcSrc, "const LINK_STATES = Object.freeze(['auto_charged']);", "const LINK_STATES = Object.freeze(['auto_charged', 'manual_charged']);")));
+  t('mutación (H1.4): tomar salientes → se nota', bfails(mut(svcSrc, "if (m.direction !== 'Inbound') return { skip: 'no es una transferencia entrante' };", '')));
 
   // =====================================================================================================================
-  // 6) FUENTE COMPROBANTE (IA): ordenante y destinatario por separado
+  // 5b) NOMBRES: por palabras, sin orden, acentos ni iniciales
   // =====================================================================================================================
-  const names = ['TITULAR ESPECIAL SA', 'NUESTRA SALA SA'];
-  const compBattery = (X) => {
-    const O = X.ownDocSet([e30, mkCuit('20', 30111222)]);
-    return [
-      X.docFromComprobante({ originDoc: fmtCuit(c20), destDoc: fmtCuit(e30), originHolder: 'JUAN PEREZ', destHolder: 'NUESTRA SALA SA' }, O, names).dni === '12345678', // los dos documentos: se usa el del ordenante
-      X.docFromComprobante({ originDoc: 'DNI 33.444.555', destDoc: null, originHolder: 'ANA GOMEZ', destHolder: 'NUESTRA SALA SA' }, O, names).dni === '33444555',
-      !X.docFromComprobante({ originDoc: null, destDoc: fmtCuit(c20), originHolder: 'JUAN PEREZ' }, O, names).dni,          // un solo documento y es el del destinatario
-      !X.docFromComprobante({ originDoc: '', destDoc: '' }, O, names).dni,                                                    // sin rótulo claro: la IA devuelve null
-      !X.docFromComprobante({ originDoc: fmtCuit(c20), destDoc: c20, originHolder: 'JUAN PEREZ', destHolder: 'OTRA' }, O, names).dni, // ordenante == destinatario
-      !X.docFromComprobante({ originDoc: '12345678', destDoc: fmtCuit(c20), originHolder: 'JUAN PEREZ' }, O, names).dni,     // mismo DNI, otra forma
-      !X.docFromComprobante({ originDoc: fmtCuit(e30), destDoc: fmtCuit(c20), originHolder: 'JUAN PEREZ' }, O, names).dni,    // campos CRUZADOS: el "ordenante" trae el nuestro (empresa)
-      !X.docFromComprobante({ originDoc: mkCuit('20', 30111222), destDoc: fmtCuit(c20), originHolder: 'JUAN PEREZ' }, O, names).dni, // cruzados: el nuestro es de persona
-      !X.docFromComprobante({ originDoc: fmtCuit(c20), destDoc: null, originHolder: 'Nuestra Sala S.A.', destHolder: 'JUAN PEREZ' }, O, names).dni, // cruzados: el "ordenante" es un titular nuestro
-      !X.docFromComprobante({ originDoc: fmtCuit(c20), destDoc: null, originHolder: 'titular especial sa' }, O, names).dni,
-      !X.docFromComprobante({ originDoc: fmtCuit(c20), destDoc: null, originHolder: 'JUAN PEREZ', destHolder: 'Juan Pérez' }, O, names).dni, // mismos nombres en los dos lados
-      !X.docFromComprobante({ originDoc: e33, destDoc: null, originHolder: 'BANCO X' }, O, names).dni,                        // CUIT del banco / entidad
-      !X.docFromComprobante({ originDoc: badDv, originHolder: 'JUAN PEREZ' }, O, names).dni,
-      !X.docFromComprobante({ originDoc: fmtCuit(c20) + ' ' + fmtCuit(c27), originHolder: 'JUAN PEREZ' }, O, names).dni,     // dos documentos en el campo
-      !X.docFromComprobante({ originDoc: CBU_SP, originHolder: 'JUAN PEREZ' }, O, names).dni,                                 // la IA puso el CBU
-      !X.docFromComprobante({ originDoc: { a: 1 }, originHolder: 'JUAN PEREZ' }, O, names).dni,
-      !X.docFromComprobante(null, O, names).dni,
-      X.docFromComprobante({ originDoc: fmtCuit(c20), destDoc: 'ilegible', originHolder: null, destHolder: null }, O, []).dni === '12345678'
-    ];
-  };
-  all('comprobante: solo el documento del ORDENANTE; iguales / cruzados / nuestro / entidad / un solo documento del otro lado ⇒ nada', compBattery(D));
+  const nameBattery = (X) => [
+    X.nameLike('PEREZ JUAN CARLOS', 'Juan Carlos Perez') === true,       // orden
+    X.nameLike('JUAN C. PEREZ', 'Juan Carlos Pérez') === true,           // inicial + acento
+    X.nameLike('Juan Carlos Pérez', 'Juan Carlos Perez') === true,
+    X.nameLike('Pérez Gómez', 'PEREZ GOMEZ') === true,                  // solo cambian los acentos
+    X.nameLike('J. C. PEREZ', 'Juan Carlos Perez') === true,
+    X.nameLike('Nuestra Sala S.A.', 'NUESTRA SALA SA') === true,
+    X.nameLike('JUAN PEREZ', 'Juan Carlos Perez') === true,              // parcial dudosa ⇒ se toma como coincidencia (no se aprende)
+    X.nameLike('PEREZ, JUAN CARLOS', 'juan carlos perez') === true,
+    X.nameLike('MARIA PEREZ', 'Juan Carlos Perez') === false,            // solo el apellido en común
+    X.nameLike('CARLOS GOMEZ', 'Juan Carlos Perez') === false,
+    X.nameLike('ANA GOMEZ', 'NUESTRA SALA SA') === false,
+    X.nameLike('J. M. LOPEZ', 'Juan Carlos Perez') === false,
+    X.nameLike('', 'Juan Carlos Perez') === false && X.nameLike(null, null) === false && X.nameLike('AB', 'AB') === false
+  ];
+  all('nombres: mismo titular aunque cambie el orden, los acentos o venga con iniciales; otra persona no', nameBattery(D));
+  const nfails = (src) => { let X; try { X = loadSvc(src); } catch (_) { return true; } return nameBattery(X).some((c) => !c); };
+  t('mutación: comparar nombres por texto corrido (como antes) → se nota', nfails(mut(svcSrc, 'const sharedFull = ta.filter((t) => full(t) && tb.includes(t)).length;\n  if (sharedFull >= 2) return true;', 'return false;')));
+  t('mutación: sin quitar acentos → se nota', nfails(mut(svcSrc, ".normalize('NFD')", '')));
+  t('mutación: sin aceptar iniciales → se nota', nfails(mut(svcSrc, '((t.length === 1 && x[0] === t) || (x.length === 1 && t[0] === x))', 'false')));
+  t('mutación: con el apellido solo alcanza → se nota', nfails(mut(svcSrc, 'if (sharedFull >= 2) return true;', 'if (sharedFull >= 1) return true;')));
+
+  // =====================================================================================================================
+  // 6) FUENTE COMPROBANTE (IA): solo una transferencia HACIA nosotros, con ordenante que no somos nosotros
+  // =====================================================================================================================
+  const OUR_P = mkCuit('20', 30111222); // nuestro titular es una PERSONA (el caso que encontró la auditoría)
+  const CBU_CLI = mkCbu('0140000', '7700000055555'), CBU_3RD = mkCbu('0110000', '3300000099999');
+  const W = (X, o) => Object.assign({ docs: X.ownDocSet([e30]), names: ['TITULAR ESPECIAL SA', 'Juan Carlos Perez'], cbus: [CBU_ALL, CBU_HG, CBU_SP], aliases: ['sala.de.todos', 'cuenta.especial'] }, o || {});
+  // comprobante "bueno": el cliente le transfiere a nuestra cuenta
+  const good6 = (o) => Object.assign({ originDoc: fmtCuit(c20), destDoc: null, originHolder: 'ANA GOMEZ', destHolder: 'Juan Carlos Perez', originCbu: CBU_CLI, destCbu: CBU_ALL }, o);
+  // comprobante de un PAGO NUESTRO que el cliente reenvía: ordenante = nuestra cuenta, destinatario = él
+  const payout = (o) => Object.assign({ originDoc: fmtCuit(OUR_P), destDoc: fmtCuit(c27), originHolder: 'Juan Carlos Perez', destHolder: 'CLIENTE PRUEBA', originCbu: CBU_ALL, destCbu: CBU_CLI }, o);
+  const compBattery = (X) => [
+    /* 0*/ X.docFromComprobante(good6({}), W(X)).dni === '12345678',
+    /* 1*/ X.docFromComprobante(good6({ destCbu: 'Sala.De.Todos', originCbu: null }), W(X)).dni === '12345678',            // destino por ALIAS nuestro
+    /* 2*/ X.docFromComprobante(good6({ destCbu: '…' + CBU_SP.slice(-8), originDoc: 'DNI 33.444.555' }), W(X)).dni === '33444555', // a la cuenta ESPECIAL, CBU recortado
+    /* 3*/ X.docFromComprobante(good6({ destDoc: fmtCuit(e30), originCbu: 'alias.del.cliente' }), W(X)).dni === '12345678',
+    // ---- H1: los 4 casos de la tabla de la auditoría (pago nuestro reenviado; `own.docs` SIN nuestro documento) ----
+    /* 4*/ !X.docFromComprobante(payout({ originHolder: 'PEREZ JUAN CARLOS' }), W(X)).dni,
+    /* 5*/ !X.docFromComprobante(payout({ originHolder: 'JUAN C. PEREZ' }), W(X)).dni,
+    /* 6*/ !X.docFromComprobante(payout({ originHolder: null }), W(X)).dni,
+    /* 7*/ !X.docFromComprobante(payout({ originHolder: 'Juan Carlos Pérez' }), W(X)).dni,
+    // cada defensa por separado (las otras dos "apagadas" en el dato)
+    /* 8*/ !X.docFromComprobante(payout({ originHolder: 'OTRO NOMBRE', originCbu: null }), W(X)).dni,                     // solo queda: el destino NO es nuestro
+    /* 9*/ !X.docFromComprobante(payout({ originHolder: 'OTRO NOMBRE', destCbu: CBU_SP }), W(X)).dni,                     // solo queda: el ORIGEN es una cuenta nuestra
+    /*10*/ !X.docFromComprobante(payout({ originHolder: 'PEREZ JUAN C.', originCbu: null, destCbu: CBU_ALL }), W(X)).dni, // solo queda: el ordenante se llama como nuestro titular
+    /*11*/ !X.docFromComprobante(payout({ originHolder: 'OTRO NOMBRE', originCbu: null, destCbu: CBU_ALL }), W(X, { docs: X.ownDocSet([OUR_P]) })).dni, // solo queda: el documento es nuestro
+    /*12*/ !X.docFromComprobante(payout({ originHolder: 'OTRO NOMBRE', originCbu: 'sala.de.todos', destCbu: CBU_SP }), W(X)).dni, // origen = ALIAS nuestro
+    // ---- transferencia entre TERCEROS (ni origen ni destino nuestros) / destino ilegible ----
+    /*13*/ !X.docFromComprobante(good6({ destCbu: CBU_3RD, destHolder: 'UN TERCERO' }), W(X)).dni,
+    /*14*/ !X.docFromComprobante(good6({ destCbu: 'alias.de.otro' }), W(X)).dni,
+    /*15*/ !X.docFromComprobante(good6({ destCbu: null }), W(X)).dni,                                                     // no se leyó el destino
+    /*16*/ !X.docFromComprobante(good6({ destCbu: '', destHolder: 'Juan Carlos Perez' }), W(X)).dni,                      // el NOMBRE del destino no alcanza
+    /*17*/ !X.docFromComprobante(good6({ destCbu: CBU_ALL.slice(-5) }), W(X)).dni,                                        // 5 dígitos: no se puede juzgar
+    /*18*/ !X.docFromComprobante(good6({}), W(X, { cbus: [], aliases: [] })).dni,                                         // sin ninguna cuenta nuestra conocida
+    /*19*/ !X.docFromComprobante(good6({}), undefined).dni,
+    // ---- documentos ----
+    /*20*/ !X.docFromComprobante(good6({ originDoc: null, destDoc: fmtCuit(c20) }), W(X)).dni,                            // un solo documento y es el del destinatario
+    /*21*/ !X.docFromComprobante(good6({ originDoc: '', destDoc: '' }), W(X)).dni,
+    /*22*/ !X.docFromComprobante(good6({ destDoc: c20 }), W(X)).dni,                                                      // ordenante == destinatario
+    /*23*/ !X.docFromComprobante(good6({ originDoc: '12345678', destDoc: fmtCuit(c20) }), W(X)).dni,                      // mismo DNI, otra forma
+    /*24*/ !X.docFromComprobante(good6({ originDoc: fmtCuit(e30), destDoc: fmtCuit(c20) }), W(X)).dni,                    // campos CRUZADOS: el "ordenante" trae el nuestro (empresa)
+    /*25*/ !X.docFromComprobante(good6({ originDoc: e33 }), W(X)).dni,                                                    // CUIT de entidad
+    /*26*/ !X.docFromComprobante(good6({ originDoc: badDv }), W(X)).dni,
+    /*27*/ !X.docFromComprobante(good6({ originDoc: fmtCuit(c20) + ' ' + fmtCuit(c27) }), W(X)).dni,                      // dos documentos en el campo
+    /*28*/ !X.docFromComprobante(good6({ originDoc: CBU_SP }), W(X)).dni,                                                 // la IA puso el CBU
+    /*29*/ !X.docFromComprobante(good6({ originDoc: { a: 1 } }), W(X)).dni,
+    // ---- nombres ----
+    /*30*/ !X.docFromComprobante(good6({ originHolder: 'titular especial sa' }), W(X)).dni,
+    /*31*/ !X.docFromComprobante(good6({ originHolder: 'ANA GOMEZ', destHolder: 'Gómez Ana' }), W(X)).dni,               // mismos nombres en los dos lados
+    /*32*/ !X.docFromComprobante(good6({ originHolder: '   ' }), W(X)).dni,
+    /*33*/ !X.docFromComprobante(good6({ originHolder: { $ne: null } }), W(X)).dni,
+    /*34*/ !X.docFromComprobante(null, W(X)).dni
+  ];
+  all('comprobante: solo una transferencia HACIA una cuenta nuestra y de un ordenante que no somos nosotros; pago nuestro reenviado / entre terceros / destino ilegible / documentos iguales o cruzados ⇒ nada', compBattery(D));
+  t('comprobante: `accountIn` — entero, recortado, alias; menos de 6 dígitos = no se sabe', D.accountIn(CBU_ALL, [CBU_ALL], []) === true && D.accountIn('...' + CBU_ALL.slice(-6), [CBU_ALL], []) === true && D.accountIn(CBU_3RD, [CBU_ALL], []) === false && D.accountIn('Mi.Alias', [], ['mi.alias']) === true && D.accountIn('otro.alias', [], ['mi.alias']) === false && D.accountIn('12345', [CBU_ALL], []) === null && D.accountIn(null, [CBU_ALL], ['mi.alias']) === null);
   const cfails = (src) => { let X; try { X = loadSvc(src); } catch (_) { return true; } return compBattery(X).some((c) => !c); };
-  t('mutación: sin el chequeo ordenante == destinatario → se nota', cfails(mut(svcSrc, "return { skip: 'ordenante y destinatario salieron con el mismo documento' };", '{}')));
-  t('mutación: sin el chequeo de titular nuestro (campos cruzados) → se nota', cfails(mut(svcSrc, "if (r.originHolder && names.some((n) => _sameName(r.originHolder, n))) return { skip: 'el \"ordenante\" que se leyó es un titular NUESTRO (campos cruzados)' };", '')));
-  t('mutación: sin el chequeo de documento nuestro en el comprobante → se nota', cfails(mut(svcSrc, "if (isOwnDoc(o, dni, own)) return { skip: 'el documento del \"ordenante\" es el de una cuenta NUESTRA' };", '')));
-  t('mutación: sin el chequeo de nombres iguales → se nota', cfails(mut(svcSrc, "if (r.originHolder && r.destHolder && _sameName(r.originHolder, r.destHolder)) return { skip: 'ordenante y destinatario salieron con el mismo nombre' };", '')));
+  t('mutación (H1): aprender sin mirar que el DESTINO sea nuestro → se nota', cfails(mut(svcSrc, "if (accountIn(r.destCbu, w.cbus, w.aliases) !== true) return { skip: 'el comprobante no muestra como destino una cuenta NUESTRA (no es una transferencia hacia nosotros, o no se pudo leer)' };", '')));
+  t('mutación (H1): destino "no se sabe" vale como nuestro → se nota', cfails(mut(svcSrc, 'if (accountIn(r.destCbu, w.cbus, w.aliases) !== true) return', 'if (accountIn(r.destCbu, w.cbus, w.aliases) === false) return')));
+  t('mutación (H1): sin mirar que el ORIGEN no sea una cuenta nuestra → se nota', cfails(mut(svcSrc, "if (accountIn(r.originCbu, w.cbus, w.aliases) === true) return { skip: 'el origen del comprobante es una cuenta NUESTRA' };", '')));
+  t('mutación (H1): sin el chequeo de titular nuestro → se nota', cfails(mut(svcSrc, "if (names.some((n) => nameLike(holder, n))) return { skip: 'el \"ordenante\" que se leyó se llama como un titular NUESTRO' };", '')));
+  t('mutación (H1): aprender sin el nombre del ordenante → se nota', cfails(mut(svcSrc, "if (!holder) return { skip: 'el comprobante no deja leer el nombre del que envía' };", '')));
+  t('mutación: sin el chequeo ordenante == destinatario (documento) → se nota', cfails(mut(svcSrc, "return { skip: 'ordenante y destinatario salieron con el mismo documento' };", '{}')));
+  t('mutación: sin el chequeo de documento nuestro en el comprobante → se nota', cfails(mut(svcSrc, "if (isOwnDoc(o, dni, w.docs)) return { skip: 'el documento del \"ordenante\" es el de una cuenta NUESTRA' };", '')));
+  t('mutación: sin el chequeo de nombres iguales → se nota', cfails(mut(svcSrc, "if (typeof r.destHolder === 'string' && r.destHolder.trim() && nameLike(holder, r.destHolder)) return { skip: 'ordenante y destinatario salieron con el mismo nombre' };", '')));
   // destino del comprobante
   t('comprobante: destino = CBU especial (entero, recortado o alias); el de todos no', D.destIsSpecial(CBU_SP, CFG) === '…' + CBU_SP.slice(-4) && !!D.destIsSpecial('...' + CBU_SP.slice(-8), CFG) && D.destIsSpecial('Cuenta.Especial', CFG) === 'alias cuenta.especial' && D.destIsSpecial(CBU_ALL, CFG) === null && D.destIsSpecial('otro.alias', CFG) === null && D.destIsSpecial(null, CFG) === null && D.destIsSpecial(CBU_SP.slice(-5), CFG) === null && D.destIsSpecial(CBU_SP, null) === null);
 
@@ -302,7 +378,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   t('server: el bloque existe y está delimitado', block.length > 5000);
   const HIDDEN = ['dni', 'dniSource', 'dniAt', 'dniRef', 'dniPrev', 'dniPrevSource', 'dniPrevAt', 'dniOther', 'dniOtherSource', 'dniOtherRef', 'dniOtherAt', 'dniOtherCount', 'dniSharedSeen', 'cbuMode', 'cbuModeBy', 'cbuModeAt'];
   function mkWorld(o) {
-    const W = Object.assign({ flag: true, cfgs: {}, users: [], movs: [], notes: [], logs: [], reads: { user: 0, cfg: [] }, writes: [], lookups: [], fp: [], hg: [] }, o || {});
+    const W = Object.assign({ flag: true, cfgs: {}, users: [], movs: [], notes: [], logs: [], reads: { user: 0, cfg: [] }, writes: [], lookups: [], fp: [], hg: [], counts: [], aggs: 0, ownAgg: { Inbound: [], Outbound: [] } }, o || {});
     // Modelo User con `select:false` de verdad: un campo oculto solo sale si la consulta lo pide con "+campo".
     const proj = (doc, sel) => { if (!doc) return doc; const out = JSON.parse(JSON.stringify(doc)); const plus = String(sel || '').split(/\s+/).filter((x) => x[0] === '+').map((x) => x.slice(1)); for (const h of HIDDEN) if (!plus.includes(h)) delete out[h]; return out; };
     const q = (exec) => { let sel = ''; const c = { select(s) { sel = s; return c; }, lean() { return c; }, sort() { return c; }, limit(n) { c._lim = n; return c; }, maxTimeMS(ms) { c._mt = ms; return c; }, then(a, b) { return Promise.resolve().then(() => exec(sel, c)).then(a, b); } }; return c; };
@@ -310,13 +386,15 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const User = {
       findOne: (f) => q((sel) => { W.reads.user++; if (W.userDown) throw new Error('sin base'); return proj(W.users.find((u) => MM.matches(u, f)) || null, sel); }),
       find: (f) => q((sel) => { W.reads.user++; return W.users.filter((u) => MM.matches(u, f)).map((u) => proj(u, sel)); }),
-      countDocuments: (f) => q(() => { const ff = Object.assign({}, f); const ty = ff.dni && ff.dni.$type; if (ty) delete ff.dni; return W.users.filter((u) => MM.matches(u, ff) && (!ty || typeof u.dni === 'string')).length; }),
+      countDocuments: (f) => q((sel, c) => { W.counts.push([JSON.stringify(f), c._mt || null]); if (W.countDown) throw new Error('operation exceeded time limit'); const ff = Object.assign({}, f); const ex = ff.dni && ff.dni.$exists; if (ex) delete ff.dni; return W.users.filter((u) => MM.matches(u, ff) && (!ex || u.dni !== undefined)).length; }),
+      findOneAndUpdate: (f, upd) => q((sel) => { W.writes.push(['user', f, upd]); const u = W.users.find((x) => MM.matches(x, f)); if (!u) return null; applyUpd(u, upd); return proj(u, sel); }),
       updateOne: async (f, upd) => { W.writes.push(['user', f, upd]); if (W.beforeUserWrite) await W.beforeUserWrite(f, upd); const u = W.users.find((x) => MM.matches(x, f)); if (!u) return { matchedCount: 0, modifiedCount: 0 }; applyUpd(u, upd); return { matchedCount: 1, modifiedCount: 1 }; }
     };
     const BankMovement = {
       findOne: (f) => q(() => W.movs.find((m) => MM.matches(m, f)) || null),
       find: (f) => q((sel, c) => W.movs.filter((m) => MM.matches(m, f)).sort((a, b) => a.createdAt - b.createdAt).slice(0, c._lim || 1e9)),
-      aggregate: () => ({ option: async () => [{ _id: 'hgcash', total: 4, withDoc: 1 }] })
+      // dos consultas: la cobertura por banco (tarjeta) y los documentos / nombres que el banco informa como NUESTROS
+      aggregate: (pipe) => ({ option: async (opt) => { const g = pipe[1].$group._id; if (!(g && g.d)) return [{ _id: 'hgcash', total: 4, withDoc: 1 }]; W.aggs++; W.aggOpt = opt; if (W.aggDown) throw new Error('operation exceeded time limit'); W.aggSeen = (W.aggSeen || []).concat([[pipe[0].$match.direction, g.d, g.n]]); return (W.ownAgg[pipe[0].$match.direction] || []).map((x) => ({ _id: { d: x[0], n: x[1] } })); } })
     };
     const Config = { updateOne: async (f, upd) => { W.writes.push(['config', f.key, upd]); const k = f.key; W.cfgs[k] = W.cfgs[k] || { items: [] }; W.cfgs[k].items.push(...upd.$push['value.items'].$each); } };
     const getConfig = async (k, d) => { W.reads.cfg.push(k); if (W.cfgDown) return d === undefined ? null : d; const kk = Object.keys(W.cfgs).find((x) => x.toLowerCase() === String(k).toLowerCase()); return kk ? W.cfgs[kk] : (d === undefined ? null : d); };
@@ -335,7 +413,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       _factsCache: { at: 1, text: 'x' }
     };
     const names = Object.keys(deps);
-    const X = new Function(...names, (W.src || block) + '\nreturn { _dniCbuActive, _cbuForUser, _dniCbuApply, _dniCbuLearnFromMovement, _dniCbuComprobante, _dniCbuComprobanteNotes, _dniCbuDecorateUsers, _dniCbuOwn, _dniCbuTaken };')(...names.map((n) => deps[n])); // eslint-disable-line no-new-func
+    const X = new Function(...names, (W.src || block) + '\nreturn { _dniCbuActive, _cbuForUser, _dniCbuApply, _dniCbuLearnFromMovement, _dniCbuComprobanteDest, _dniCbuLearnFromComprobante, _dniCbuAfterComprobante, _dniCbuComprobanteNotes, _dniCbuDecorateUsers, _dniCbuOwn, _dniCbuOwnAuto, _dniCbuTaken };')(...names.map((n) => deps[n])); // eslint-disable-line no-new-func
     const call = async (key, req) => {
       const res = { code: 200, body: null, headers: {}, set(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
       const hs = routes[key]; if (!hs) throw new Error('ruta no registrada: ' + key);
@@ -343,6 +421,8 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       for (const h of hs) { let nexted = false; await h(r, res, () => { nexted = true; }); if (!nexted) break; }
       return res;
     };
+    // como en server.js: el destino se decide ANTES de crear el comprobante; el DNI se aprende después
+    X._dniCbuComprobante = async (cf, comp, docs) => { const special = await X._dniCbuComprobanteDest(cf, comp); await X._dniCbuLearnFromComprobante(cf, comp, docs); return { special }; };
     return { W, X, call, routes };
   }
   const NORMAL = { number: CBU_ALL, alias: 'todos.alias', bank: 'Banco de todos', titular: 'NUESTRA SALA SA' };
@@ -413,7 +493,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   r = await E.X._dniCbuLearnFromMovement('mv-1', 'u-none');
   let u = E.W.users.find((x) => x.id === 'u-none');
   t('banco: cliente sin DNI + transferencia acreditada con CUIT en rango ⇒ se guarda el DNI (no el CUIT), fuente, fecha y rastro', r.op === 'set' && u.dni === '45111222' && u.dniSource === 'bank' && u.dniAt instanceof Date && u.dniRef === 'mov:mv-1');
-  t('banco: … y pasa a ver el CBU especial, con aviso al cajero (DNI enmascarado)', (await E.X._cbuForUser('u-none')).special === true && E.W.notes.length === 1 && /CBU ESPECIAL/.test(E.W.notes[0][2]) && !E.W.notes[0][2].includes('45111222') && E.W.notes[0][2].includes('••.•••.222'));
+  t('banco: … y pasa a ver el CBU especial, con aviso al cajero SIN el DNI (ni enmascarado: la nota la ven todos los roles del panel) y con cómo cargarlo para el cierre diario', (await E.X._cbuForUser('u-none')).special === true && E.W.notes.length === 1 && /CBU ESPECIAL/.test(E.W.notes[0][2]) && !/\d{3}/.test(E.W.notes[0][2]) && !E.W.notes[0][2].includes('••') && /cartel 🏦/.test(E.W.notes[0][2]) && /origen "otro banco"/.test(E.W.notes[0][2]));
   t('banco: el DNI nunca va en claro al log', E.W.logs.length > 0 && !E.W.logs.some((l) => /45111222/.test(l)));
   E.W.movs.push(mvIn({ movementId: 'mv-2', fromCUIT: mkCuit('27', 33444555) }));
   r = await E.X._dniCbuLearnFromMovement('mv-2', 'u-none'); u = E.W.users.find((x) => x.id === 'u-none');
@@ -594,6 +674,138 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   t('recorrida: solo el admin general', (await E.call('POST /api/admin/dni-cbu/backfill', { user: as('depositor'), body: {} })).code === 403);
   E = base(); delete E.W.cfgs.dniCbu; t('recorrida: sin config activa ⇒ 400', (await E.call('POST /api/admin/dni-cbu/backfill', { user: as('admin'), body: {} })).code === 400);
 
+  // ---- 7g) RONDA DE AUDITORÍA: H1 (pago nuestro reenviado), H2 (consultas e independencia), H3 (marca de Finpro), H4 (otro documento repetido)
+  {
+    // H1 — nuestro titular es una PERSONA cuyo DNI cae en el rango; "Documentos NUESTROS" VACÍO (como lo midió la auditoría)
+    const OURP = mkCuit('20', 45700800), CLI = mkCbu('0140000', '7700000055555');
+    const h1 = (o) => { const Z = base(o); Z.W.cfgs.cbu.titular = 'Juan Carlos Perez'; Z.W.cfgs.dniCbu.ownDocs = []; return Z; };
+    const payoutComp = (holder) => ({ id: 'cpP', userId: 'u-none', username: 'sindni', originHolder: holder, originCbu: CBU_ALL, destHolder: 'CLIENTE SINDNI', destCbu: CLI });
+    const docsP = { originDoc: fmtCuit(OURP), destDoc: fmtCuit(c27) };
+    const h1run = async (src) => { const out = []; for (const holder of ['PEREZ JUAN CARLOS', 'JUAN C. PEREZ', null, 'Juan Carlos Pérez']) { const Z = h1(src ? { src } : {}); const cf = await Z.X._dniCbuActive(); await Z.X._dniCbuLearnFromComprobante(cf, payoutComp(holder), docsP); out.push(Z.W.users.find((x) => x.id === 'u-none').dni || null); } return out; };
+    const h1res = await h1run();
+    t('H1: comprobante de un PAGO NUESTRO reenviado por el cliente (titular leído en otro orden / con inicial / sin nombre / igual) ⇒ nunca se guarda nuestro DNI [' + JSON.stringify(h1res) + ']', h1res.every((x) => x === null));
+    // el mismo dato con SOLO una defensa en pie cada vez
+    let Z = h1(); let cf = await Z.X._dniCbuActive();
+    await Z.X._dniCbuLearnFromComprobante(cf, Object.assign(payoutComp('OTRO NOMBRE'), { originCbu: null, destCbu: CBU_ALL }), docsP);
+    t('H1 (control): con destino nuestro, origen ajeno, otro nombre y sin documentos propios conocidos SÍ se aprende (las defensas son las que frenan, no un apagón)', Z.W.users.find((x) => x.id === 'u-none').dni === '45700800');
+    Z = h1({ ownAgg: { Inbound: [[fmtCuit(OURP), 'JUAN CARLOS PEREZ']], Outbound: [] } }); cf = await Z.X._dniCbuActive();
+    await Z.X._dniCbuLearnFromComprobante(cf, Object.assign(payoutComp('OTRO NOMBRE'), { originCbu: null, destCbu: CBU_ALL }), docsP);
+    t('H1.2: el `toCUIT` de las ENTRANTES del banco se toma solo como documento NUESTRO (sin cargarlo a mano)', !Z.W.users.find((x) => x.id === 'u-none').dni && JSON.stringify(Z.W.aggSeen) === JSON.stringify([['Inbound', '$toCUIT', '$toName'], ['Outbound', '$fromCUIT', '$fromName']]) && Z.W.aggOpt.maxTimeMS > 0);
+    Z = h1({ ownAgg: { Inbound: [], Outbound: [[OURP, null]] } }); cf = await Z.X._dniCbuActive();
+    await Z.X._dniCbuLearnFromComprobante(cf, Object.assign(payoutComp('OTRO NOMBRE'), { originCbu: null, destCbu: CBU_ALL }), docsP);
+    t('H1.2: el `fromCUIT` de las SALIENTES (pagos nuestros) también', !Z.W.users.find((x) => x.id === 'u-none').dni);
+    Z = h1({ ownAgg: { Inbound: [[null, 'Perez Juan Carlos']], Outbound: [] } }); cf = await Z.X._dniCbuActive(); Z.W.cfgs.cbu.titular = 'CUENTA SIN NOMBRE';
+    await Z.X._dniCbuLearnFromComprobante(cf, Object.assign(payoutComp('JUAN C. PEREZ'), { originCbu: null, destCbu: CBU_ALL }), docsP);
+    t('H1.2: y el NOMBRE con que el banco nos informa como destinatario', !Z.W.users.find((x) => x.id === 'u-none').dni);
+    // el banco también: el documento nuestro detectado solo frena un entrante que lo trae como origen
+    Z = h1({ movs: [mvIn({ fromCUIT: fmtCuit(OURP) })], ownAgg: { Inbound: [[OURP, 'X']], Outbound: [] } });
+    await Z.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+    t('H1.2: banco — un entrante cuyo origen es un documento detectado como NUESTRO no enseña', !Z.W.users.find((x) => x.id === 'u-none').dni);
+    Z = h1(); await Z.X._dniCbuOwnAuto(); await Z.X._dniCbuOwnAuto(); await Z.X._dniCbuOwn(await Z.X._dniCbuActive());
+    t('H1.2: los documentos propios del banco van con memoria (una sola pasada de 2 consultas)', Z.W.aggs === 2);
+    Z = h1({ aggDown: true }); const oa = await Z.X._dniCbuOwnAuto();
+    t('H1.2: si esa consulta falla no rompe nada (queda lo anterior y se anota)', Array.isArray(oa.docs) && oa.docs.length === 0 && Z.W.logs.some((l) => /documentos propios del banco/.test(l)));
+    // comprobante entre terceros y con destino ilegible, por el camino del server
+    for (const [nm, c] of [['entre terceros', { originCbu: CLI, destCbu: mkCbu('0110000', '3300000099999'), destHolder: 'UN TERCERO' }], ['destino ilegible', { originCbu: CLI, destCbu: null }], ['origen = nuestra cuenta especial', { originCbu: CBU_SP, destCbu: CBU_ALL }]]) {
+      Z = h1(); cf = await Z.X._dniCbuActive();
+      await Z.X._dniCbuLearnFromComprobante(cf, Object.assign(payoutComp('ANA GOMEZ'), c), { originDoc: fmtCuit(c20), destDoc: null });
+      t('H1: comprobante ' + nm + ' ⇒ no se aprende', !Z.W.users.find((x) => x.id === 'u-none').dni && Z.W.writes.length === 0);
+    }
+    Z = h1(); cf = await Z.X._dniCbuActive();
+    await Z.X._dniCbuLearnFromComprobante(cf, Object.assign(payoutComp('ANA GOMEZ'), { originCbu: CLI, destCbu: CBU_SP }), { originDoc: fmtCuit(mkCuit('27', 45333444)), destDoc: null });
+    t('H1: una transferencia HACIA la cuenta especial sí enseña (también es nuestra)', Z.W.users.find((x) => x.id === 'u-none').dni === '45333444');
+    t('mutación (H1): el server no le pasa el ORIGEN del comprobante a la regla → se nota', await (async () => { const Y = h1({ src: mut(block, 'originCbu: comp.originCbu, destCbu: comp.destCbu }, own);', 'originCbu: null, destCbu: comp.destCbu }, own);') }); const c2 = await Y.X._dniCbuActive(); await Y.X._dniCbuLearnFromComprobante(c2, Object.assign(payoutComp('OTRO NOMBRE'), { destCbu: CBU_SP }), docsP); return Y.W.users.find((x) => x.id === 'u-none').dni === '45700800'; })());
+    t('mutación (H1.2): sin sumar los documentos detectados en el banco → se nota', await (async () => { const Y = h1({ src: mut(block, 'docs.push(...auto.docs); names.push(...auto.names);', ''), ownAgg: { Inbound: [[OURP, 'X']], Outbound: [] } }); const c2 = await Y.X._dniCbuActive(); await Y.X._dniCbuLearnFromComprobante(c2, Object.assign(payoutComp('OTRO NOMBRE'), { originCbu: null, destCbu: CBU_ALL }), docsP); return Y.W.users.find((x) => x.id === 'u-none').dni === '45700800'; })());
+
+    // H1.5 — la tarjeta avisa si se activa sin ningún documento nuestro
+    Z = h1(); let rr = await Z.call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } });
+    t('H1.5: activado sin documentos NUESTROS (ni cargados ni detectados) ⇒ la tarjeta lo avisa', rr.code === 200 && rr.body.own.total === 0 && rr.body.warnings.length === 1 && /Documentos NUESTROS/.test(rr.body.warnings[0]));
+    Z = h1({ ownAgg: { Inbound: [[OURP, 'X']], Outbound: [] } }); rr = await Z.call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } });
+    t('H1.5: con uno detectado solo no avisa, y la tarjeta dice cuántos hay', rr.body.warnings.length === 0 && rr.body.own.auto === 1 && rr.body.own.manual === 0);
+    Z = base(); rr = await Z.call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } });
+    t('H1.5: con uno cargado a mano tampoco', rr.body.warnings.length === 0 && rr.body.own.manual === 1);
+
+    // H2 — forma de las consultas (la que usa el índice parcial `$exists`) y que aprender no rompe nada
+    Z = base({ movs: [mvIn()] }); await Z.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+    t('H2: el chequeo cruzado consulta { dni: X, id: { $ne } } con tiempo máximo', JSON.stringify(Z.W.counts) === JSON.stringify([['{"dni":"45111222","id":{"$ne":"u-none"}}', 8000]]));
+    Z = base(); await Z.call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } });
+    t('H2: los contadores de la tarjeta usan las formas con índice ({dni:{$exists:true}}, {cbuMode:…}) y tiempo máximo', JSON.stringify(Z.W.counts.map((x) => x[0]).sort()) === JSON.stringify(['{"cbuMode":"normal"}', '{"cbuMode":"special"}', '{"dni":{"$exists":true}}']) && Z.W.counts.every((x) => x[1] > 0));
+    const umSrc = read('src/models/User.js');
+    t('H2: índices parciales por EXISTENCIA y con nombre propio (el de `$type` no lo usaba el planificador)', /userSchema\.index\(\{ dni: 1 \}, \{ name: 'dni_exists_1', partialFilterExpression: \{ dni: \{ \$exists: true \} \} \}\);/.test(umSrc) && /userSchema\.index\(\{ cbuMode: 1 \}, \{ name: 'cbuMode_exists_1', partialFilterExpression: \{ cbuMode: \{ \$exists: true \} \} \}\);/.test(umSrc) && !/\$type: 'string'/.test(umSrc.replace(/\/\/[^\n]*/g, '')));
+    t('H2: nada del #242 escribe `dni: null` (el índice por existencia lo contaría)', !/dni: null[ ,}]/.test(block.replace(/cond\.dni = null/g, '')) && /\$unset: \{ dni: 1/.test(block));
+    Z = base({ movs: [mvIn()], countDown: true }); let lr = await Z.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+    t('H2: si la consulta del chequeo cruzado se pasa de tiempo, no tira, no guarda a ciegas y queda en el log', lr && lr.op === 'none' && !Z.W.users.find((x) => x.id === 'u-none').dni && Z.W.logs.some((l) => /no se pudo aplicar el DNI/.test(l)));
+    Z = base({ userDown: true }); cf = await Z.X._dniCbuActive();
+    lr = await Z.X._dniCbuAfterComprobante(cf, { id: 'cpX', userId: 'u-none', username: 'sindni', originHolder: 'ANA GOMEZ', destCbu: CBU_ALL }, null, { originDoc: fmtCuit(c20), destDoc: null }).then(() => 'ok', () => 'tiró');
+    t('H2: lo que corre después de crear el comprobante nunca tira (la base caída no afecta el matcheo)', lr === 'ok');
+
+    // H3 — la marca la pone quien consultó a Coelsa; un segundo aviso no deja dato y marca de avisos distintos
+    const fnIng = between(srv, 'async function _finproIngestIncoming(', '\n// Movimiento de Finpro que NO se matchea');
+    const mkIng = (src) => {
+      const st = { docs: [] };
+      const BM = {
+        findOne: (f) => ({ select() { return this; }, lean: async () => st.docs.find((d) => MM.matches(d, f)) || null }),
+        create: async (d) => { if (st.docs.some((x) => x.movementId === d.movementId)) { const e = new Error('dup'); e.code = 11000; throw e; } st.docs.push(JSON.parse(JSON.stringify(d))); },
+        updateOne: async (f, upd) => { const d = st.docs.find((x) => MM.matches(x, f)); if (!d) return; for (const [k, v] of Object.entries(upd.$set || {})) d[k] = v; for (const k of Object.keys(upd.$unset || {})) delete d[k]; if (upd.$addToSet) d.processedEvents = [...new Set([...(d.processedEvents || []), upd.$addToSet.processedEvents])]; }
+      };
+      const f = new Function('BankMovement', 'dniCbu', '_fpAccountForCvu', '_bankFromKey', '_fpHolderOf', '_emitHgcashUpdate', '_fpAccountLabel', 'logger', (src || fnIng) + '\nreturn _finproIngestIncoming;')(BM, D, () => null, (n) => String(n || '').toUpperCase(), () => 'NUESTRA SALA SA', () => {}, () => 'c', { info() {}, warn() {} }); // eslint-disable-line no-new-func
+      return { st, ing: f };
+    };
+    t('H3: el bloque de ingreso de Finpro se pudo recortar', fnIng.length > 1500);
+    let I = mkIng();
+    await I.ing({ id: 'n1', amount: 1000, coelsaId: 'CO1', fromCvu: CBU_HG, fromName: 'ANA GOMEZ', fromCuit: c20, fromCuitSource: 'coelsa', raw: { transaction_data: { cbu_from: CBU_HG } } }, 'webhook', {});
+    let d0 = I.st.docs[0];
+    t('H3: aviso con el documento consultado a Coelsa ⇒ el movimiento nace con la marca de ESE documento y enseña', d0.fromCUIT === c20 && d0.fromCUITSource === 'coelsa:' + c20 && D.docFromMovement(Object.assign({}, d0, { matchStatus: 'auto_charged', chargeSource: 'auto', matchedUserId: 'u1' }), 'u1', new Set()).dni === '12345678');
+    await I.ing({ id: 'n1', amount: 1000, coelsaId: 'CO1', fromCvu: CBU_HG, fromName: 'OTRO', fromCuit: c27, raw: { transaction_data: { destination: { cuit: c27 } } } }, 'verify', {});
+    d0 = I.st.docs[0];
+    const afterSecond = D.docFromMovement(Object.assign({}, d0, { matchStatus: 'auto_charged', chargeSource: 'auto', matchedUserId: 'u1' }), 'u1', new Set());
+    t('H3: un SEGUNDO aviso del mismo movimiento que trae otro documento (sin marca) ⇒ se va la marca en la misma escritura y ese documento NO enseña', I.st.docs.length === 1 && d0.fromCUIT === c27 && !('fromCUITSource' in d0) && !afterSecond.dni && afterSecond.needLookup === true);
+    await I.ing({ id: 'n1', amount: 1000, coelsaId: 'CO1', fromCvu: CBU_HG, fromCuit: c24, fromCuitSource: 'coelsa', raw: {} }, 'webhook', {});
+    t('H3: y si después llega el consultado a Coelsa, dato y marca quedan del MISMO aviso', I.st.docs[0].fromCUIT === c24 && I.st.docs[0].fromCUITSource === 'coelsa:' + c24);
+    I = mkIng();
+    await I.ing({ id: 'n2', amount: 1000, coelsaId: 'CO2', fromCvu: CBU_HG, fromCuit: c20, raw: { transaction_data: { destination: { cuit: c20 } } } }, 'webhook', {});
+    t('H3: documento levantado de un objeto ANIDADO de destino (sin consulta a Coelsa) ⇒ sin marca ⇒ no enseña', !('fromCUITSource' in I.st.docs[0]) && !D.docFromMovement(Object.assign({}, I.st.docs[0], { matchStatus: 'auto_charged', chargeSource: 'auto', matchedUserId: 'u1' }), 'u1', new Set()).dni);
+    await I.ing({ id: 'n2', amount: 1000, coelsaId: 'CO2', fromCvu: CBU_HG, raw: {} }, 'verify', {});
+    t('H3: un aviso repetido SIN documento no toca ni el dato ni la marca', I.st.docs[0].fromCUIT === c20 && !('fromCUITSource' in I.st.docs[0]));
+    t('mutación (H3): el segundo aviso no saca la marca → se nota', await (async () => { const J = mkIng(mut(fnIng, 'if (doc.fromCUIT) { if (_dcMark) set.fromCUITSource = _dcMark; else upd.$unset = { fromCUITSource: 1 }; }', '')); await J.ing({ id: 'n1', coelsaId: 'CO1', amount: 1, fromCuit: c20, fromCuitSource: 'coelsa', raw: {} }, 'webhook', {}); await J.ing({ id: 'n1', coelsaId: 'CO1', amount: 1, fromCuit: c27, raw: {} }, 'verify', {}); return J.st.docs[0].fromCUITSource === 'coelsa:' + c20 && J.st.docs[0].fromCUIT === c27; })());
+    t('H3: la marca se pide SOLO donde se consultó a Coelsa y con la llave prendida (apagada no se escribe el campo nuevo)', (srv.match(/fromCuitSource = 'coelsa'/g) || []).length === 1 && /if \(fromCuit && await featureFlags\.isOn\('dniCbu'\)\.catch\(\(\) => false\)\) fromCuitSource = 'coelsa';/.test(srv) && /fromCUITSource: \{ type: String \},/.test(read('src/models/BankMovement.js')));
+    // por el server: un Finpro con marca enseña sin consultar; sin marca consulta a Coelsa
+    Z = base({ movs: [mvIn({ provider: 'finpro', fromCUIT: mkCuit('20', 45222333), fromCUITSource: 'coelsa:' + mkCuit('20', 45222333), fromCBU: CBU_HG, raw: {} })] });
+    lr = await Z.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+    t('H3: Finpro con marca ⇒ se aprende sin volver a consultar', lr.op === 'set' && Z.W.lookups.length === 0);
+
+    // H4(a) — el MISMO documento distinto que se repite ⇒ alerta al admin general (una vez)
+    Z = base({ movs: [mvIn({ matchedUserId: 'u-in', fromCUIT: mkCuit('27', 33444555) })] });
+    const seen = []; for (let i = 0; i < D.OTHER_ALERT_AT + 1; i++) { const x = await Z.X._dniCbuLearnFromMovement('mv-1', 'u-in'); seen.push(x.count); }
+    let ui = Z.W.users.find((x) => x.id === 'u-in'); const al = (Z.W.cfgs.dnicbualerts || { items: [] }).items;
+    t('H4a: el mismo documento distinto llega ' + (D.OTHER_ALERT_AT + 1) + ' veces ⇒ no pisa, cuenta, y a la ' + D.OTHER_ALERT_AT + 'ª deja UNA alerta para el admin general + nota', ui.dni === '45000000' && JSON.stringify(seen) === JSON.stringify([1, 2, 3, 4]) && al.length === 1 && al[0].kind === 'other' && al[0].count === D.OTHER_ALERT_AT && al[0].username === 'enrango' && !JSON.stringify(al).includes('33444555') && Z.W.notes.length === 2 && /MISMO documento distinto/.test(Z.W.notes[1][2]));
+    Z.W.movs.push(mvIn({ movementId: 'mv-9', matchedUserId: 'u-in', fromCUIT: mkCuit('20', 41222333) }));
+    lr = await Z.X._dniCbuLearnFromMovement('mv-9', 'u-in'); ui = Z.W.users.find((x) => x.id === 'u-in');
+    t('H4a: si llega OTRO distinto, el contador arranca de nuevo (no se mezclan documentos)', lr.count === 1 && ui.dniOther === '41222333' && ui.dniOtherCount === 1 && ui.dni === '45000000');
+    t('mutación (H4a): sin la alerta → se nota', await (async () => { const Y = base({ src: mut(block, "await _dniCbuAlert({ kind: 'other',", "void ({ kind: 'other',"), movs: [mvIn({ matchedUserId: 'u-in', fromCUIT: mkCuit('27', 33444555) })] }); for (let i = 0; i < D.OTHER_ALERT_AT; i++) await Y.X._dniCbuLearnFromMovement('mv-1', 'u-in'); return !Y.W.cfgs.dnicbualerts; })());
+    // H4(b) — por el server: lo asignado a mano no enseña; la recorrida tampoco lo toma
+    Z = base({ movs: [mvIn({ matchStatus: 'manual_charged', chargeSource: 'assigned' })] }); lr = await Z.X._dniCbuLearnFromMovement('mv-1', 'u-none');
+    t('H4b: transferencia ASIGNADA desde la bandeja ⇒ no enseña DNI', lr.op === 'none' && !Z.W.users.find((x) => x.id === 'u-none').dni && Z.W.writes.length === 0);
+    Z = base({ movs: [mvIn({ movementId: 'b1', matchStatus: 'manual_charged', chargeSource: 'assigned' }), mvIn({ movementId: 'b2', matchStatus: 'manual_charged', chargeSource: 'manual_link', fromCUIT: c27 }), mvIn({ movementId: 'b3', matchStatus: 'manual_charged', chargeSource: 'legacy_amount', fromCUIT: c24 })] });
+    rr = await Z.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} });
+    t('H4b: la recorrida no toma vínculos hechos a mano', rr.code === 200 && rr.body.summary.set === 0 && !Z.W.users.find((x) => x.id === 'u-none').dni);
+
+    // comunidad — las notas internas no llevan el DNI; la marca `special` del botón CBU solo a quien ve el cartel
+    const noteTexts = (block.match(/_emitAdminOnlyChatNote\([^;]*;/g) || []).join('\n');
+    t('notas internas (las ve todo el panel, también `comunidad`): ninguna lleva el DNI, ni enmascarado', (block.match(/_emitAdminOnlyChatNote\(/g) || []).length >= 9 && !/\$\{[^}]*(masked|maskDni|Dni\b)|\$\{\s*(\w+\.)?dni\w*\s*\}/.test(noteTexts));
+    t('botón CBU: `special:true` solo para los roles que ven el cartel', /res\.json\(\(_cfu\.special && dniCbu\.canView\(req\.user\.role\)\) \? \{ success: true, message: 'CBU ESPECIAL enviado', special: true \} : \{ success: true, message: 'CBU enviado' \}\);/.test(srv));
+    // dependencias: un repo sin Finpro / sin varias cuentas hgcash no puede fallar en silencio
+    const depSrc = mut(block, 'for (const a of _fpList()) { cbus.push(..._fpAccountCvus(a));', 'for (const a of _fpListQueNoExiste()) { cbus.push(..._fpAccountCvus(a));');
+    const envBefore = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'test'; Z = base({ src: depSrc }); const thrown = await Z.X._dniCbuTaken().then(() => false, (e) => e instanceof ReferenceError);
+    process.env.NODE_ENV = 'production'; Z = base({ src: depSrc }); const quiet = await Z.X._dniCbuTaken().then((x) => Array.isArray(x.cbus), () => false); const logged = Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length; await Z.X._dniCbuTaken();
+    if (envBefore === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = envBefore;
+    t('dependencias: si falta una función del resto de server.js, fuera de producción CORTA; en producción sigue pero lo grita en el log (una vez)', thrown === true && quiet === true && logged === 1 && Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length === 1);
+    const DEPS = ['featureFlags', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware', '_factsCache'];
+    const rest = srv.replace(block, '');
+    t('dependencias: todo lo que el bloque usa de server.js existe en ESTE repo (lista de la guía de réplica)', DEPS.every((d) => new RegExp('(^|\\n)\\s*(async function|function|const|let|var) ' + d.replace(/\$/g, '\\$') + '\\b|\\b' + d + '\\b[^\\n]*= require\\(|\\{[^}\\n]*\\b' + d + '\\b[^}\\n]*\\} = require\\(|\\n  ' + d + ',?\\n').test(rest)));
+  }
+
   // =====================================================================================================================
   // 8) ENGANCHES en el resto de server.js (texto)
   // =====================================================================================================================
@@ -609,9 +821,12 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   const fnAna = between(srv, 'async function analyzeComprobanteFromMessage(', '\n// ============================================\n// BANCO AUTOMÁTICO');
   t('enganche comprobante: a la IA se le piden los documentos SOLO con la función activa', /analyzeComprobante\(content, _dcCfg \? \{ payerDoc: true \} : undefined\)/.test(fnAna));
   t('enganche comprobante: el que va al CBU especial NACE fuera del matcheo y no llama al matcheo del banco', /bankMatchStatus: 'special_cbu', toApiBank: false/.test(fnAna) && fnAna.indexOf('if (_dcSpecial) return;') > 0 && fnAna.indexOf('if (_dcSpecial) return;') < fnAna.indexOf('hgcashMatchFromComprobante({ ...base, status })'));
-  t('enganche comprobante: un comprobante REPETIDO no enseña DNI (el enganche está después del corte por duplicado)', fnAna.indexOf('_dniCbuComprobante(_dcCfg, base') > fnAna.indexOf('// No es duplicado.'));
+  t('enganche comprobante: un comprobante REPETIDO no enseña DNI (los enganches están después del corte por duplicado)', fnAna.indexOf('_dniCbuComprobanteDest(_dcCfg, base)') > fnAna.indexOf('// No es duplicado.') && fnAna.indexOf('_dniCbuAfterComprobante(') > fnAna.indexOf('// No es duplicado.') && (fnAna.match(/_dniCbu\w+\(/g) || []).length === 3);
+  // H2: aprender el DNI no demora ni puede romper el matcheo / la carga automática
+  t('H2 enganche comprobante: el DNI se aprende DESPUÉS de crear el comprobante y SIN await (antes del matcheo solo se lee configuración)', fnAna.indexOf('_dniCbuAfterComprobante(_dcCfg, base, _dcSp, result.payerDocs || null).catch(() => {});') > fnAna.indexOf('await Comprobante.create(_dcSpecial') && !/await _dniCbu(AfterComprobante|LearnFromComprobante|ComprobanteNotes|Apply|Own)\(/.test(fnAna) && fnAna.indexOf('_dniCbuAfterComprobante(') < fnAna.indexOf('hgcashMatchFromComprobante({ ...base, status })'));
+  t('H2: antes de crear el comprobante no se consulta a ningún usuario (solo configuración)', !/User\.|_dniCbuOwn\(|_dniCbuApply\(/.test(between(block, 'async function _dniCbuComprobanteDest(', '\n}\n')));
   t('matcheo desde el banco: solo toma comprobantes none / pending (special_cbu queda afuera)', /bankMatchStatus: \{ \$in: \['none', 'pending'\] \},\n      createdAt: \{ \$gte: since \}/.test(srv) && /'special_cbu'/.test(read('src/models/Comprobante.js')));
-  t('enganches del banco: los 4 puntos donde una transferencia queda acreditada a un usuario', (srv.match(/_dniCbuLearnFromMovement\((target\.movementId, userId|movement\.movementId, user\.id|_bankMovementId, user\.id|movementId, tx\.userId)\)\.catch\(\(\) => \{\}\);/g) || []).length === 4);
+  t('enganche del banco: UN solo punto — la carga automática (no la asignada a mano), sin await', (srv.replace(block, '').match(/_dniCbuLearnFromMovement\(/g) || []).length === 1 && /\n    if \(!assign\) _dniCbuLearnFromMovement\(movement\.movementId, user\.id\)\.catch\(\(\) => \{\}\);/.test(srv));
   // rotación / activar cuenta: nunca tocan el especial
   const fnHg = between(srv, 'async function _hgApplyActiveToConfigs(', '\n}\n'), fnFp = between(srv, 'async function _fpApplyShownToCbu(', '\n}\n'), fnRot = between(srv, 'async function _bankRotationTick(', '\n}\n');
   t('rotación / "USAR ESTA": reescriben Config[cbu] y NO conocen el CBU especial', /setConfig\('cbu'/.test(fnHg) && /setConfig\('cbu'/.test(fnFp) && fnRot.length > 200 && ![fnHg, fnFp, fnRot].some((f) => /dniCbu|DNI_CBU/.test(f)));
@@ -633,7 +848,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   {
     const aiPath = path.join(root, 'src', 'services', 'comprobanteAiService.js');
     const posts = [];
-    const fakeAxios = { post: async (url, b) => { posts.push(b); return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: JSON.stringify(Object.assign({ es_comprobante: true, confianza: 0.9, numero_operacion: '123456', numero_operacion_etiqueta: 'Nro', codigo_coelsa: null, monto: 1000, titular_origen: 'JUAN PEREZ', cbu_origen: null, titular_destino: 'NUESTRA SALA SA', cbu_destino: CBU_SP, banco: 'X', fecha: '01/12/2026', hora: null }, b.output_config.format.schema.properties.documento_origen ? { documento_origen: fmtCuit(c20), documento_destino: fmtCuit(e30) } : {})) }] } }; } };
+    let aiMode = null; const fakeAxios = { post: async (url, b) => { posts.push(b); if (aiMode === 'broken') return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: 'no es json: documento_origen 20-12345678-6' }] } }; return { data: { stop_reason: 'end_turn', model: 'm', content: [{ type: 'text', text: JSON.stringify(Object.assign({ es_comprobante: true, confianza: 0.9, numero_operacion: '123456', numero_operacion_etiqueta: 'Nro', codigo_coelsa: null, monto: 1000, titular_origen: 'JUAN PEREZ', cbu_origen: null, titular_destino: 'NUESTRA SALA SA', cbu_destino: CBU_SP, banco: 'X', fecha: '01/12/2026', hora: null }, b.output_config.format.schema.properties.documento_origen ? (aiMode === 'garbage' ? { documento_origen: [fmtCuit(c20)], documento_destino: { cuit: fmtCuit(e30) } } : { documento_origen: fmtCuit(c20), documento_destino: fmtCuit(e30) }) : {})) }] } }; } };
     const m = { exports: {} };
     new Function('module', 'exports', 'require', read('src/services/comprobanteAiService.js'))(m, m.exports, (id) => (id === 'axios' ? fakeAxios : (id.endsWith('logger') ? { info() {}, warn() {}, error() {}, debug() {} } : require(id.startsWith('.') ? path.join(path.dirname(aiPath), id) : id)))); // eslint-disable-line no-new-func
     const AI = m.exports;
@@ -645,6 +860,11 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('IA: lo demás del pedido no cambia (mismo system, mismo modelo, mismo texto base al principio)', JSON.stringify(posts[2].system) === JSON.stringify(posts[0].system) && posts[2].model === posts[0].model && posts[2].messages[0].content[1].text.startsWith(posts[0].messages[0].content[1].text) && posts[2].max_tokens === posts[0].max_tokens);
     t('IA: lo que decide hoy (monto, destino, N° de operación) sale igual con y sin documentos', ['amount', 'destCbu', 'destHolder', 'originHolder', 'operationNumber', 'isComprobante', 'confidence', 'paymentDate'].every((k) => JSON.stringify(a[k]) === JSON.stringify(c[k])));
     t('IA: los documentos NO quedan en el texto que se guarda con el comprobante', !/documento_|20-?12345678/.test(c.rawText) && /numero_operacion/.test(c.rawText));
+    aiMode = 'garbage'; const g9 = await AI.analyzeComprobante(img, { payerDoc: true });
+    t('IA: una lista o un objeto en documento_* no se toma como documento (solo texto o número entero)', g9.ok && g9.payerDocs.originDoc === null && g9.payerDocs.destDoc === null);
+    aiMode = 'broken'; const e9 = await AI.analyzeComprobante(img, { payerDoc: true }), e9b = await AI.analyzeComprobante(img);
+    t('IA: si la respuesta no se pudo leer, con documentos pedidos NO se devuelve el texto crudo (podría traer un documento); sin pedirlos, como siempre', e9.ok === false && e9.rawText === null && e9b.ok === false && /no es json/.test(e9b.rawText));
+    aiMode = null;
   }
 
   // =====================================================================================================================
@@ -677,9 +897,15 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const htmlB = Pn.st.banner.innerHTML;
     t('panel (ejecutado): el cajero ve el cartel con el motivo, el DNI con puntos, el "otro documento" y los 3 botones de modo', Pn.st.fetches.join() === '/api/admin/dni-cbu/user/u1' && Pn.st.banner.style.display === 'block' && /🏦 CBU ESPECIAL<\/strong> — su DNI entra en el rango/.test(htmlB) && /45\.111\.222/.test(htmlB) && /33\.444\.555/.test(htmlB) && (htmlB.match(/data-dc-mode="/g) || []).length === 3 && /Borrar DNI/.test(htmlB));
     t('panel (ejecutado): nada de lo que viene del server se pinta sin escapar', !/<img|<script|<b>x/.test(htmlB) && /data-dc-user="u&quot;&gt;&lt;img/.test(htmlB));
+    {
+      const info = { innerHTML: '' };
+      const Xc = new Function('document', 'window', 'escapeHtml', 'authFetch', 'showToast', 'currentAdmin', 'activeConversationId', '_featuresCache', 'confirm', 'prompt', admBlock + '\nreturn { _dniCbuCardInfo };')({ addEventListener() {}, getElementById: (id) => (id === 'dniCbuInfo' ? info : null) }, {}, esc, async () => ({}), () => {}, { role: 'admin' }, 'u1', { dniCbu: true }, () => true, () => null); // eslint-disable-line no-new-func
+      Xc._dniCbuCardInfo({ config: { enabled: true, complete: true }, own: { manual: 0, auto: 0 }, warnings: ['No hay ningún documento NUESTRO <b>'], sharedMax: 3, alerts: [{ kind: 'other', at: null, username: 'pepe<', dniMasked: '••.•••.555', count: 3 }, { kind: 'shared', at: null, username: 'ana', dniMasked: '••.•••.999', count: 3, source: 'bank' }] });
+      t('panel (ejecutado): la tarjeta muestra el aviso de documentos NUESTROS, cuántos hay y los dos tipos de alerta, todo escapado', /No hay ningún documento NUESTRO &lt;b&gt;/.test(info.innerHTML) && /0<\/b> cargados acá \+ <b>0<\/b> detectados solos/.test(info.innerHTML) && /pepe&lt;<\/b> le llegó 3 veces el mismo documento DISTINTO/.test(info.innerHTML) && /ya está en 3 cuentas: no se le asignó solo a <b>ana/.test(info.innerHTML));
+    }
     t('panel (ejecutado): distintivo de la lista solo con `cbuSpecial` válido', /CBU ESPECIAL/.test(Pn.X.dniCbuBadgeHtml({ cbuSpecial: 'dni' })) && /Asignado a mano/.test(Pn.X.dniCbuBadgeHtml({ cbuSpecial: 'manual' })) && Pn.X.dniCbuBadgeHtml({ cbuSpecial: '<x>' }) === '' && Pn.X.dniCbuBadgeHtml({}) === '' && Pn.X.dniCbuBadgeHtml(null) === '' && Pn.X._dniFmt('9500000') === '9.500.000');
   }
-  t('panel: versión del SW del panel v108', /CACHE_VERSION = 'v108'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v109', /CACHE_VERSION = 'v109'/.test(read('public/admin-sw.js')));
   t('PWA: no se tocó (sigue en v86 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v86'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };
   t('sin funciones duplicadas en server.js ni en admin.js', dupS(srv).length === 0 && dupS(adm).length === 0);

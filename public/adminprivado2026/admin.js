@@ -17233,11 +17233,11 @@ function _dniCbuBannerHtml(c) {
     const why = c.why === 'manual' ? 'asignado A MANO' : 'su DNI entra en el rango';
     const head = c.special
         ? `<div data-dc-toggle="1" style="padding:10px 14px;background:linear-gradient(90deg,#d2691e 0%,#8a3d00 100%);color:#fff;font-size:13px;border-bottom:1px solid #6e3000;cursor:pointer;user-select:none;">`
-          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y cargá a mano <span style="float:right">▸</span></div>`
+          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y cargá a mano con origen &quot;otro banco&quot; <span style="float:right">▸</span></div>`
         : `<div data-dc-toggle="1" style="padding:5px 14px;background:rgba(255,255,255,.04);color:#9ab;font-size:11.5px;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer;user-select:none;">`
           + `🏦 CBU de todos${c.mode === 'normal' ? ' (asignado a mano)' : ''} · DNI ${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'todavía no identificado'} <span style="float:right">▸</span></div>`;
     const rows = [];
-    rows.push(`<div>🪪 DNI: <strong>${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'sin identificar'}</strong>${c.dni ? ' · ' + escapeHtml(_dniSrcLabel(c.dniSource)) + (c.dniAt ? ' · ' + escapeHtml(_dniDate(c.dniAt)) : '') : ' — se toma solo con su próxima transferencia o comprobante'}</div>`);
+    rows.push(`<div>🪪 DNI: <strong>${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'sin identificar'}</strong>${c.dni ? ' · ' + escapeHtml(_dniSrcLabel(c.dniSource)) + (c.dniAt ? ' · ' + escapeHtml(_dniDate(c.dniAt)) : '') : ' — se toma solo con su próxima carga automática o comprobante'}</div>`);
     if (c.range) rows.push(`<div style="margin-top:3px;opacity:.9;">Rango del CBU especial: ${escapeHtml(_dniFmt(c.range.desde))} a ${escapeHtml(_dniFmt(c.range.hasta))}${c.dni ? (c.inRange ? ' → <strong>entra</strong>' : ' → no entra') : ''}</div>`);
     if (c.other) rows.push(`<div style="margin-top:3px;color:#ffd27a;">⚠️ También llegó OTRO documento: ${escapeHtml(_dniFmt(c.other.dni))} (${escapeHtml(_dniSrcLabel(c.other.source))}${c.other.count > 1 ? ', ' + Number(c.other.count) + ' veces' : ''}${c.other.at ? ', último ' + escapeHtml(_dniDate(c.other.at)) : ''}). No se cambió solo.</div>`);
     if (c.prev) rows.push(`<div style="margin-top:3px;opacity:.8;">Antes tenía: ${escapeHtml(_dniFmt(c.prev.dni))} (${escapeHtml(_dniSrcLabel(c.prev.source))})</div>`);
@@ -17302,7 +17302,7 @@ document.addEventListener('click', async (ev) => {
             return;
         }
         if (b.dataset.dcDni === 'clear') {
-            if (!confirm('Vas a BORRAR el DNI guardado de este cliente.\n\nSe vuelve a tomar solo con su próxima transferencia o comprobante. Si lo que querés es que no cambie más, corregilo a mano en vez de borrarlo.\n\n¿Confirmás?')) return;
+            if (!confirm('Vas a BORRAR el DNI guardado de este cliente.\n\nSe vuelve a tomar solo con su próxima carga automática o comprobante. Si lo que querés es que no cambie más, corregilo a mano en vez de borrarlo.\n\n¿Confirmás?')) return;
             const x = await _dniCbuPost(userId, '/dni', { clear: true });
             if (!x.ok) { showToast(x.j.error || 'No se pudo borrar', 'error'); return; }
             showToast('DNI borrado', 'success');
@@ -17336,9 +17336,13 @@ function _dniCbuCardInfo(j) {
             : 'Todavía no hay transferencias entrantes registradas de los últimos 30 días para saber si el banco informa el CUIT/CUIL de origen.');
     }
     if (c.enabled && !c.complete) parts.push('<span style="color:#ffb347;">⚠️ Está activado pero incompleto (falta el rango, el CBU, el titular o el banco): mientras tanto todos ven el CBU de siempre.</span>');
+    if (j.own) parts.push(`Documentos NUESTROS (nunca se le anotan a un cliente): <b>${Number(j.own.manual) || 0}</b> cargados acá + <b>${Number(j.own.auto) || 0}</b> detectados solos en el banco.`);
+    (Array.isArray(j.warnings) ? j.warnings : []).forEach((w) => parts.push('<span style="color:#ff6b6b;"><b>⚠️ ' + escapeHtml(w) + '</b></span>'));
     if (Array.isArray(j.alerts) && j.alerts.length) {
-        parts.push('<span style="color:#ffb347;"><b>⚠️ Alertas</b> (un mismo DNI en ' + Number(j.sharedMax || 3) + ' cuentas o más: no se le asignó solo a la siguiente; revisá si es un documento nuestro y sumalo arriba, o cargalo a mano desde el chat):</span><br>'
-            + j.alerts.slice(0, 10).map((a) => `· ${escapeHtml(_dniDate(a.at))} — DNI ${escapeHtml(a.dniMasked || '')} en ${Number(a.count) || 0} cuentas, no asignado a <b>${escapeHtml(a.username || '')}</b> (${escapeHtml(_dniSrcLabel(a.source))})`).join('<br>'));
+        parts.push('<span style="color:#ffb347;"><b>⚠️ Alertas</b> (revisalas desde el chat del cliente, cartel 🏦):</span><br>'
+            + j.alerts.slice(0, 10).map((a) => a.kind === 'other'
+                ? `· ${escapeHtml(_dniDate(a.at))} — a <b>${escapeHtml(a.username || '')}</b> le llegó ${Number(a.count) || 0} veces el mismo documento DISTINTO del guardado (${escapeHtml(a.dniMasked || '')}): puede que el guardado sea el de otra persona`
+                : `· ${escapeHtml(_dniDate(a.at))} — DNI ${escapeHtml(a.dniMasked || '')} ya está en ${Number(a.count) || 0} cuentas: no se le asignó solo a <b>${escapeHtml(a.username || '')}</b> (${escapeHtml(_dniSrcLabel(a.source))}). Si es un documento nuestro, sumalo arriba`).join('<br>'));
     }
     el.innerHTML = parts.join('<br>');
 }
@@ -17383,7 +17387,7 @@ async function saveDniCbuCard() {
     finally { if (btn) btn.disabled = false; }
 }
 async function dniCbuBackfill() {
-    if (!confirm('Se van a revisar las transferencias que YA están acreditadas y se va a tomar el DNI de las que traen el CUIT/CUIL de quien transfirió.\n\nNo mueve plata ni escribe en los chats. Va por tandas; puede tardar.\n\n¿Empezar?')) return;
+    if (!confirm('Se van a revisar las transferencias que YA se cargaron solas (carga automática) y se va a tomar el DNI de las que traen el CUIT/CUIL de quien transfirió. Las asignadas o cargadas a mano no se usan.\n\nNo mueve plata ni escribe en los chats. Va por tandas; puede tardar.\n\n¿Empezar?')) return;
     const btn = document.getElementById('dniCbuBackfillBtn'); const st = document.getElementById('dniCbuState');
     if (btn) btn.disabled = true;
     const tot = { seen: 0, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };

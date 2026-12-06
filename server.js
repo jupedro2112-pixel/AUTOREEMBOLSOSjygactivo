@@ -1717,9 +1717,9 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     const hasDedup = !!dedupeKey || !!imageHash;
     const status = dedupeKey ? 'unique' : 'no_key';
     // #242: ¿va al CBU ESPECIAL (cuenta sin carga automática)? Nace fuera del matcheo (`special_cbu`), así tampoco lo toma
-    // una transferencia que entre justo ahora al banco por el mismo monto. De paso se toma el DNI del ordenante.
-    const _dcx = _dcCfg ? await _dniCbuComprobante(_dcCfg, base, result.payerDocs || null) : null;
-    const _dcSpecial = !!(_dcx && _dcx.special);
+    // una transferencia que entre justo ahora al banco por el mismo monto. (Solo lee configuración: no demora la carga.)
+    const _dcSp = _dcCfg ? await _dniCbuComprobanteDest(_dcCfg, base) : null;
+    const _dcSpecial = !!_dcSp;
     try { await Comprobante.create(_dcSpecial ? { ...base, status, bankMatchStatus: 'special_cbu', toApiBank: false } : { ...base, status }); } catch (_) {}
     if (hasDedup) {
       // #219 Este aviso es SOLO el control de repetidos: antes decía "verificado" y se leía como
@@ -1731,7 +1731,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
       await _emitAdminOnlyChatNote(userId, username,
         `🧾 Comprobante recibido (${dataDesc}). ⚠️ No se pudieron extraer datos para chequear duplicado — verificá a mano.`);
     }
-    if (_dcCfg) await _dniCbuComprobanteNotes(_dcCfg, base, _dcx && _dcx.special); // #242 aviso al cajero
+    if (_dcCfg) _dniCbuAfterComprobante(_dcCfg, base, _dcSp, result.payerDocs || null).catch(() => {}); // #242: avisos + DNI, SIN esperar (no demora el matcheo)
     if (_dcSpecial) return; // #242: destino = CBU especial ⇒ no hay nada que matchear en el banco con API
     // Banco automático: si fue al CBU con API, intentar matchear + cargar.
     hgcashMatchFromComprobante({ ...base, status }).catch(() => {});
@@ -2197,7 +2197,6 @@ async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = nul
       { new: true }
     );
     if (!claimed) return false;
-    _dniCbuLearnFromMovement(target.movementId, userId).catch(() => {}); // #242
     if (txId) { Transaction.updateOne({ id: txId }, { $set: { 'metadata.movementId': target.movementId } }).catch(() => {}); }
     _emitHgcashUpdate('cargado', target.movementId);
 
@@ -3360,7 +3359,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null }) {
         assign ? { assignedBy: agentLabel, assignedAt: new Date() } : {}
       )
     });
-    _dniCbuLearnFromMovement(movement.movementId, user.id).catch(() => {}); // #242: DNI del originante (transferencia ya acreditada a este usuario)
+    if (!assign) _dniCbuLearnFromMovement(movement.movementId, user.id).catch(() => {}); // #242: DNI del originante. SOLO la carga automática (coincidió con el comprobante de ESTE cliente); una asignada a mano no enseña. Sin await: no demora ni puede hacer fallar la carga.
     if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true } });
     charged = true; // ya acreditó: cualquier error posterior NO debe disparar reintento
 
@@ -4668,6 +4667,10 @@ async function _finproIngestIncoming(n, source, extra) {
     eventType: ev,
     raw: n.raw || n
   };
+  // #242: marca EXPLÍCITA de que `fromCUIT` salió de Coelsa por el CVU de origen (la pone quien hizo la consulta, solo con
+  // "CBU por DNI" prendido). Lleva el documento adentro: vale únicamente para ESE `fromCUIT`.
+  const _dcMark = (n.fromCuitSource === 'coelsa' && doc.fromCUIT) ? dniCbu.coelsaMark(doc.fromCUIT) : null;
+  if (_dcMark) doc.fromCUITSource = _dcMark;
   if (doc.date && isNaN(doc.date.getTime())) doc.date = null;
   let isNew = false;
   let dedupedBy = null;
@@ -4695,6 +4698,9 @@ async function _finproIngestIncoming(n, source, extra) {
     if (doc.externalId) set.externalId = doc.externalId;
     if (n.accountId) set.accountId = n.accountId;
     const upd = { $addToSet: { processedEvents: ev } };
+    // #242: un segundo aviso que cambia `fromCUIT` se lleva SU marca (o la saca) en la misma escritura: dato y marca nunca
+    // quedan de avisos distintos. (Sacar una marca que no existe no escribe nada.)
+    if (doc.fromCUIT) { if (_dcMark) set.fromCUITSource = _dcMark; else upd.$unset = { fromCUITSource: 1 }; }
     if (Object.keys(set).length) upd.$set = set;
     await BankMovement.updateOne({ movementId: doc.movementId }, upd);
     if (doc.accountKey) await BankMovement.updateOne({ movementId: doc.movementId, accountKey: null }, { $set: { accountKey: doc.accountKey } });
@@ -5132,15 +5138,18 @@ app.post('/api/finpro/webhook', finproWebhookLimiter, async (req, res) => {
       if (!anyCvu) logger.warn(`[finpro] webhook entrante sin NINGÚN CVU nuestro cargado en el panel: se toma como propio (cbu_to …${String(n.cbuTo || '').slice(-6)})`);
       // Pagador: primero lo que trae el aviso (titular + CUIT/CUIL, si Finpro los manda); si no,
       // Coelsa (`accounts/information` por cbu_from, cache 24 h). No fatal.
-      let fromName = n.fromName || null, fromCuit = n.fromCuit || null;
+      let fromName = n.fromName || null, fromCuit = n.fromCuit || null, fromCuitSource = null;
       if (!fromName && n.cbuFrom) {
         try {
           const payer = await finpro.lookupPayerCached({ cvu: n.cbuFrom, ctx: _fpCtx(acct) });
-          if (payer.found) { fromName = payer.nombre; fromCuit = payer.cuit || null; }
+          if (payer.found) {
+            fromName = payer.nombre; fromCuit = payer.cuit || null;
+            if (fromCuit && await featureFlags.isOn('dniCbu').catch(() => false)) fromCuitSource = 'coelsa'; // #242: ESTE documento es el del titular del CVU de origen
+          }
           else logger.info(`[finpro] webhook: no se pudo leer el titular de …${n.cbuFrom.slice(-6)} (${payer.error || '?'}) — el match será por COELSA/monto`);
         } catch (_) {}
       }
-      const ing = await _finproIngestIncoming(Object.assign(base, { fromName, fromCuit }), 'webhook', { account: acct });
+      const ing = await _finproIngestIncoming(Object.assign(base, { fromName, fromCuit, fromCuitSource }), 'webhook', { account: acct });
       if (!ing.movement) { logger.warn(`[finpro] webhook entrante sin movimiento (${ing.error || '?'})`); return; }
       if (!ing.isNew) { _finproWebhookStats.duplicates++; return; }
       _finproWebhookStats.incoming++;
@@ -5713,7 +5722,7 @@ app.post('/api/admin/send-cbu', authMiddleware, adminMiddleware, async (req, res
       }, 100);
     }
     
-    res.json(_cfu.special ? { success: true, message: 'CBU ESPECIAL enviado', special: true } : { success: true, message: 'CBU enviado' });
+    res.json((_cfu.special && dniCbu.canView(req.user.role)) ? { success: true, message: 'CBU ESPECIAL enviado', special: true } : { success: true, message: 'CBU enviado' }); // #242: la marca solo a los roles que ven el cartel
   } catch (error) {
     console.error('Error enviando CBU:', error);
     res.status(500).json({ error: 'Error enviando CBU' });
@@ -6007,27 +6016,74 @@ async function _cbuForUser(userId) {
   return { cbu: { number: cfg.cbu, alias: cfg.alias, bank: cfg.banco, titular: cfg.titular }, special: true, why };
 }
 
-// Documentos y nombres NUESTROS (titulares de nuestras cuentas): nunca son el DNI de un cliente.
-async function _dniCbuOwn(cfg) {
-  const docs = [...((cfg && cfg.ownDocs) || [])];
-  const names = [cfg && cfg.titular];
-  try { for (const a of _fpList()) { const c = _fpCuitOf(a); if (c) docs.push(c); const h = _fpHolderOf(a); if (h) names.push(h); } } catch (_) {}
-  try { for (const a of _hgAccounts) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); } } catch (_) {}
+// Dependencias del resto de server.js (cuentas hgcash / Finpro). Un repo que no tenga alguna NO puede tragarse el error en
+// silencio (quedaría sin la defensa "ese documento es nuestro"): se avisa fuerte una vez y, fuera de producción, se corta.
+const _dniCbuDepWarned = new Set();
+function _dniCbuDep(label, fn, fallback) {
+  try { return fn(); } catch (e) {
+    if (e instanceof ReferenceError) {
+      if (!_dniCbuDepWarned.has(label)) { _dniCbuDepWarned.add(label); logger.error(`[dni-cbu] FALTA una dependencia de server.js (${label}): ${e.message}. Revisar la guía de réplica del #242.`); }
+      if (process.env.NODE_ENV !== 'production') throw e;
+    } else logger.warn(`[dni-cbu] ${label}: ${e.message}`);
+    return fallback;
+  }
+}
+
+// Documentos y nombres que el BANCO informa como nuestros: destinatario de las transferencias ENTRANTES y originante de las
+// SALIENTES (pagos nuestros). Se detectan solos, con memoria de 15 min por instancia; si la consulta falla queda lo anterior.
+const DNI_CBU_OWN_AUTO_MS = 15 * 60 * 1000;
+let _dniCbuOwnAutoCache = { at: 0, docs: [], names: [] };
+async function _dniCbuOwnAuto() {
+  if (Date.now() - _dniCbuOwnAutoCache.at < DNI_CBU_OWN_AUTO_MS) return _dniCbuOwnAutoCache;
   try {
-    const c = await getConfig('cbu', null); if (c && c.titular) names.push(c.titular);
-    const hg = await getConfig('hgcash', null); if (hg && hg.accountName) names.push(hg.accountName);
-  } catch (_) {}
-  return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()) };
+    const since = new Date(Date.now() - 120 * 24 * 3600 * 1000);
+    const grp = (dir, doc, name) => BankMovement.aggregate([
+      { $match: { direction: dir, createdAt: { $gte: since } } },
+      { $group: { _id: { d: '$' + doc, n: '$' + name } } },
+      { $limit: 300 }
+    ]).option({ maxTimeMS: 8000 });
+    const [inb, outb] = await Promise.all([grp('Inbound', 'toCUIT', 'toName'), grp('Outbound', 'fromCUIT', 'fromName')]);
+    const docs = new Set(), names = new Set();
+    for (const r of [...inb, ...outb]) {
+      const d = r && r._id ? r._id.d : null, n = r && r._id ? r._id.n : null;
+      if (typeof d === 'string' && d.trim()) docs.add(d.trim());
+      if (typeof n === 'string' && n.trim().length >= 3) names.add(n.trim());
+    }
+    _dniCbuOwnAutoCache = { at: Date.now(), docs: [...docs], names: [...names] };
+  } catch (e) {
+    logger.warn(`[dni-cbu] no se pudieron leer los documentos propios del banco (${e.message}): se usa lo anterior`);
+    _dniCbuOwnAutoCache = Object.assign({}, _dniCbuOwnAutoCache, { at: Date.now() - DNI_CBU_OWN_AUTO_MS + 60000 }); // reintenta en 1 min
+  }
+  return _dniCbuOwnAutoCache;
 }
 
 // CBU/CVU y alias que YA son de todos o de una cuenta con carga automática (el especial no puede ser ninguno).
 async function _dniCbuTaken() {
   const cbus = [], aliases = [];
-  try { const c = await getConfig('cbu', null); if (c) { if (c.number) cbus.push(c.number); if (c.alias) aliases.push(c.alias); } } catch (_) {}
-  try { const hg = await getConfig('hgcash', null); if (hg && hg.cbu) cbus.push(hg.cbu); } catch (_) {}
-  try { for (const a of _hgAccounts) { if (a.cbu) cbus.push(a.cbu); if (a.alias) aliases.push(a.alias); } } catch (_) {}
-  try { for (const a of _fpList()) { cbus.push(..._fpAccountCvus(a)); if (a.alias) aliases.push(a.alias); } } catch (_) {}
+  const c = await getConfig('cbu', null); if (c) { if (c.number) cbus.push(c.number); if (c.alias) aliases.push(c.alias); }
+  const hg = await getConfig('hgcash', null); if (hg && hg.cbu) cbus.push(hg.cbu);
+  _dniCbuDep('cuentas hgcash (_hgAccounts)', () => { for (const a of _hgAccounts) { if (a.cbu) cbus.push(a.cbu); if (a.alias) aliases.push(a.alias); } });
+  _dniCbuDep('cuentas Finpro (_fpList / _fpAccountCvus)', () => { for (const a of _fpList()) { cbus.push(..._fpAccountCvus(a)); if (a.alias) aliases.push(a.alias); } });
   return { cbus: cbus.map(_digits).filter((d) => d.length === 22), aliases: aliases.map((a) => String(a || '').trim().toLowerCase()).filter(Boolean) };
+}
+
+// TODO lo NUESTRO: documentos, titulares, CBU/CVU y alias (el de todos, las cuentas con API y la cuenta especial). Un
+// documento o un nombre de acá nunca es el de un cliente; un comprobante solo enseña si su DESTINO es una cuenta de acá.
+// `autoDocs` = cuántos documentos se detectaron solos en el banco (para el aviso de la tarjeta).
+async function _dniCbuOwn(cfg) {
+  const docs = [...((cfg && cfg.ownDocs) || [])];
+  const names = [cfg && cfg.titular];
+  _dniCbuDep('cuentas Finpro (_fpList / _fpCuitOf / _fpHolderOf)', () => { for (const a of _fpList()) { const c = _fpCuitOf(a); if (c) docs.push(c); const h = _fpHolderOf(a); if (h) names.push(h); } });
+  _dniCbuDep('cuentas hgcash (_hgAccounts)', () => { for (const a of _hgAccounts) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); } });
+  const c = await getConfig('cbu', null); if (c && c.titular) names.push(c.titular);
+  const hg = await getConfig('hgcash', null); if (hg && hg.accountName) names.push(hg.accountName);
+  const auto = await _dniCbuOwnAuto();
+  docs.push(...auto.docs); names.push(...auto.names);
+  const tk = await _dniCbuTaken();
+  const cbus = [...tk.cbus], aliases = [...tk.aliases];
+  if (cfg && cfg.cbu) cbus.push(cfg.cbu);
+  if (cfg && cfg.alias) aliases.push(cfg.alias);
+  return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()), cbus, aliases, autoDocs: auto.docs.length };
 }
 
 // Alerta visible para el admin general (tarjeta de COMANDOS): últimas 30. Escritura atómica (varias instancias).
@@ -6040,6 +6096,11 @@ async function _dniCbuAlert(item) {
 }
 
 const _DNI_SRC_LABEL = { bank: 'por el banco (CUIT/CUIL de quien transfirió)', comprobante: 'por el comprobante', manual: 'cargado a mano' };
+// Las notas internas del chat las reciben TODOS los roles del panel (también `comunidad`): por eso NO llevan el DNI, ni
+// enmascarado. El número se ve solo en el cartel "🏦" del chat (roles de `dniCbu.ROLES_VIEW`).
+const _DNI_SEE = 'El número se ve en el cartel 🏦 de este chat.';
+// Cómo se acredita lo que entra a la cuenta especial (y cómo queda bien en el cierre diario #155).
+const _DNI_CBU_HAND = 'Esa cuenta NO tiene carga automática: verificá que la plata entró en ESA cuenta y cargá a mano eligiendo el origen "otro banco" (así el cierre diario no la marca como carga sin transferencia).';
 
 /**
  * Aplica un DNI ya NORMALIZADO a un usuario respetando la jerarquía (manual > bank > comprobante). Escrituras CONDICIONALES a
@@ -6056,22 +6117,31 @@ async function _dniCbuApply(userId, dni, source, ref, cfg, opts) {
     const now = new Date();
     const masked = dniCbu.maskDni(plan.dni);
     if (plan.op === 'other') {
-      await User.updateOne({ id: u.id }, { $set: { dniOther: plan.dni, dniOtherSource: source, dniOtherRef: ref || null, dniOtherAt: now }, $inc: { dniOtherCount: 1 } });
-      if (u.dniOther !== plan.dni) {
+      // Mismo "otro" que la vez anterior ⇒ suma al contador; uno nuevo ⇒ el contador arranca de 1. Condicional (dos instancias).
+      let cnt = 1;
+      const same = await User.findOneAndUpdate({ id: u.id, dniOther: plan.dni }, { $set: { dniOtherSource: source, dniOtherRef: ref || null, dniOtherAt: now }, $inc: { dniOtherCount: 1 } }, { new: true }).select('id +dniOtherCount').lean();
+      if (same) cnt = Number(same.dniOtherCount) || 1;
+      else await User.updateOne({ id: u.id }, { $set: { dniOther: plan.dni, dniOtherSource: source, dniOtherRef: ref || null, dniOtherAt: now, dniOtherCount: 1 } });
+      if (!same) {
         logger.info(`[dni-cbu] ${u.username}: llegó OTRO documento (${masked}, ${source}) distinto del guardado (${dniCbu.maskDni(u.dni)}, ${u.dniSource}); no se cambia`);
-        if (!o.quiet) await _emitAdminOnlyChatNote(u.id, u.username, `🪪 Llegó un documento DISTINTO del que este cliente tiene guardado (DNI ${masked}, ${_DNI_SRC_LABEL[source] || source}). Puede ser la cuenta de un familiar: NO se cambió nada. Si el guardado está mal, el admin general lo corrige desde el cartel "🏦 CBU" del chat.`);
+        if (!o.quiet) await _emitAdminOnlyChatNote(u.id, u.username, `🪪 Llegó un documento DISTINTO del que este cliente tiene guardado (${_DNI_SRC_LABEL[source] || source}). Puede ser la cuenta de un familiar: NO se cambió nada. Si el guardado está mal, el admin general lo corrige desde el cartel 🏦 del chat.`);
+      } else if (cnt === dniCbu.OTHER_ALERT_AT) {
+        // El MISMO documento distinto ya llegó varias veces: lo más probable es que el guardado sea el equivocado.
+        logger.warn(`[dni-cbu] ${u.username}: el documento distinto ${masked} ya llegó ${cnt} veces (guardado: ${dniCbu.maskDni(u.dni)}, ${u.dniSource})`);
+        await _dniCbuAlert({ kind: 'other', dniMasked: masked, count: cnt, userId: u.id, username: u.username, source, ref: ref || null });
+        if (!o.quiet) await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ⚠️ A este cliente ya le llegó ${cnt} veces el MISMO documento distinto del que tiene guardado. Puede que el guardado sea el de otra persona (alguien que le cargó una vez). Que el admin general lo revise en el cartel 🏦 del chat.`);
       }
-      return plan;
+      return Object.assign({ count: cnt }, plan);
     }
     // Chequeo cruzado: el mismo DNI en muchas cuentas = se está tomando el documento equivocado. No se asigna solo.
     if (plan.op !== 'upgrade' && source !== 'manual') {
-      const n = await User.countDocuments({ dni: plan.dni, id: { $ne: u.id } }).maxTimeMS(8000);
+      const n = await User.countDocuments({ dni: plan.dni, id: { $ne: u.id } }).maxTimeMS(8000); // usa el índice parcial `dni_exists_1`
       if (n >= dniCbu.SHARED_MAX) {
         if (u.dniSharedSeen !== plan.dni) {
           await User.updateOne({ id: u.id }, { $set: { dniSharedSeen: plan.dni } });
           logger.warn(`[dni-cbu] DNI ${masked} ya está en ${n} cuentas: NO se asigna a ${u.username} (${source}, ${ref || '-'})`);
           await _dniCbuAlert({ kind: 'shared', dniMasked: masked, count: n, userId: u.id, username: u.username, source, ref: ref || null });
-          if (!o.quiet) await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ⚠️ El documento que llegó para este cliente (DNI ${masked}, ${_DNI_SRC_LABEL[source] || source}) ya está en ${n} cuentas distintas. Por las dudas NO se le asignó solo (sigue viendo el CBU de todos). El admin general puede cargarlo a mano si corresponde.`);
+          if (!o.quiet) await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ⚠️ El documento que llegó para este cliente (${_DNI_SRC_LABEL[source] || source}) ya está en ${n} cuentas distintas. Por las dudas NO se le asignó solo (sigue viendo el CBU de todos). El admin general puede cargarlo a mano si corresponde.`);
         }
         return { op: 'shared', count: n };
       }
@@ -6087,9 +6157,9 @@ async function _dniCbuApply(userId, dni, source, ref, cfg, opts) {
     const after = dniCbu.decide(Object.assign({}, u, { dni: plan.dni, dniSource: source }), cfg);
     logger.info(`[dni-cbu] ${u.username}: DNI ${masked} ${plan.op === 'set' ? 'guardado' : (plan.op === 'upgrade' ? 'confirmado' : 'reemplaza a ' + dniCbu.maskDni(u.dni))} (${source}, ${ref || '-'})${after ? ' → CBU ESPECIAL' : ''}`);
     if (!o.quiet) {
-      if (after && !before) await _emitAdminOnlyChatNote(u.id, u.username, `🏦 CBU ESPECIAL — se identificó el DNI de este cliente (${masked}, ${_DNI_SRC_LABEL[source] || source}) y entra en el rango: desde ahora la app y el botón CBU le muestran la CUENTA ESPECIAL. Esa cuenta NO tiene carga automática: buscá la transferencia en ESA cuenta y cargá a mano.`);
-      else if (before && !after) await _emitAdminOnlyChatNote(u.id, u.username, `🏦 El DNI de este cliente se corrigió (${masked}, ${_DNI_SRC_LABEL[source] || source}) y ya NO entra en el rango: vuelve a ver el CBU de todos.`);
-      else if (plan.op === 'replace') await _emitAdminOnlyChatNote(u.id, u.username, `🪪 El DNI de este cliente se actualizó a ${masked} (${_DNI_SRC_LABEL[source] || source}); antes tenía ${dniCbu.maskDni(u.dni)}.`);
+      if (after && !before) await _emitAdminOnlyChatNote(u.id, u.username, `🏦 CBU ESPECIAL — se identificó el DNI de este cliente (${_DNI_SRC_LABEL[source] || source}) y entra en el rango: desde ahora la app y el botón CBU le muestran la CUENTA ESPECIAL. ${_DNI_CBU_HAND} ${_DNI_SEE}`);
+      else if (before && !after) await _emitAdminOnlyChatNote(u.id, u.username, `🏦 El DNI de este cliente se corrigió (${_DNI_SRC_LABEL[source] || source}) y ya NO entra en el rango: vuelve a ver el CBU de todos. ${_DNI_SEE}`);
+      else if (plan.op === 'replace') await _emitAdminOnlyChatNote(u.id, u.username, `🪪 El DNI de este cliente se actualizó (${_DNI_SRC_LABEL[source] || source}). ${_DNI_SEE}`);
     }
     return Object.assign({ special: !!after }, plan);
   } catch (e) {
@@ -6129,31 +6199,41 @@ async function _dniCbuLearnFromMovement(movementId, userId, opts) {
 }
 
 /**
- * COMPROBANTE recién leído (no repetido). Devuelve { special } = el destino que muestra es el CBU ESPECIAL ('…1234' /
- * 'alias x') o null. De paso aprende el DNI del ORDENANTE (fuente `comprobante`). Nunca tira.
+ * COMPROBANTE recién leído (no repetido): ¿el destino que muestra es el CBU ESPECIAL? Devuelve '…1234' / 'alias x' o null.
+ * Es lo ÚNICO del #242 que corre ANTES de crear el comprobante (decide con qué estado nace) y solo lee configuración: no
+ * consulta usuarios. Nunca tira.
  */
-async function _dniCbuComprobante(cfg, comp, payerDocs) {
-  const out = { special: null };
-  if (!cfg || !comp) return out;
+async function _dniCbuComprobanteDest(cfg, comp) {
+  if (!cfg || !comp) return null;
   try {
-    let sp = dniCbu.destIsSpecial(comp.destCbu, cfg);
-    if (sp) {
-      // Si ese mismo CBU/alias además es el de todos o el de una cuenta con API (config cambiada después), manda el banco.
-      const tk = await _dniCbuTaken();
-      const a = dniCbu.normAlias(comp.destCbu);
-      if (tk.cbus.includes(cfg.cbu) || (a && tk.aliases.includes(a))) sp = null;
-    }
-    out.special = sp;
-  } catch (e) { logger.warn(`[dni-cbu] comprobante ${comp.id}: destino no evaluado (${e.message})`); }
+    const sp = dniCbu.destIsSpecial(comp.destCbu, cfg);
+    if (!sp) return null;
+    // Si ese mismo CBU/alias además es el de todos o el de una cuenta con API (config cambiada después), manda el banco.
+    const tk = await _dniCbuTaken();
+    const a = dniCbu.normAlias(comp.destCbu);
+    return (tk.cbus.includes(cfg.cbu) || (a && tk.aliases.includes(a))) ? null : sp;
+  } catch (e) { logger.warn(`[dni-cbu] comprobante ${comp.id}: destino no evaluado (${e.message})`); return null; }
+}
+
+/**
+ * FUENTE COMPROBANTE: aprende el DNI del ORDENANTE (reglas en `dniCbu.docFromComprobante`: solo una transferencia HACIA una
+ * cuenta nuestra, con origen y ordenante que no son nuestros). Corre DESPUÉS de crear el comprobante y sin que nadie lo
+ * espere: no demora el matcheo ni la carga automática, y un fallo acá no afecta nada. Nunca tira.
+ */
+async function _dniCbuLearnFromComprobante(cfg, comp, payerDocs) {
   try {
-    if (payerDocs && comp.userId) {
-      const own = await _dniCbuOwn(cfg);
-      const r = dniCbu.docFromComprobante({ originDoc: payerDocs.originDoc, destDoc: payerDocs.destDoc, originHolder: comp.originHolder, destHolder: comp.destHolder }, own.docs, own.names);
-      if (r.dni) await _dniCbuApply(comp.userId, r.dni, 'comprobante', 'comp:' + comp.id, cfg);
-      else if (payerDocs.originDoc) logger.info(`[dni-cbu] comprobante ${comp.id}: documento del ordenante NO tomado (${r.skip})`);
-    }
-  } catch (e) { logger.warn(`[dni-cbu] comprobante ${comp.id}: DNI no evaluado (${e.message})`); }
-  return out;
+    if (!cfg || !comp || !comp.userId || !payerDocs || !payerDocs.originDoc) return null;
+    const own = await _dniCbuOwn(cfg);
+    const r = dniCbu.docFromComprobante({ originDoc: payerDocs.originDoc, destDoc: payerDocs.destDoc, originHolder: comp.originHolder, destHolder: comp.destHolder, originCbu: comp.originCbu, destCbu: comp.destCbu }, own);
+    if (!r.dni) { logger.info(`[dni-cbu] comprobante ${comp.id}: documento del ordenante NO tomado (${r.skip})`); return { op: 'none', skip: r.skip }; }
+    return await _dniCbuApply(comp.userId, r.dni, 'comprobante', 'comp:' + comp.id, cfg);
+  } catch (e) { logger.warn(`[dni-cbu] comprobante ${comp && comp.id}: DNI no evaluado (${e.message})`); return null; }
+}
+
+// Lo del #242 que va DESPUÉS de crear el comprobante (avisos al cajero + aprender el DNI). Se llama SIN await.
+async function _dniCbuAfterComprobante(cfg, comp, special, payerDocs) {
+  await _dniCbuComprobanteNotes(cfg, comp, special);
+  await _dniCbuLearnFromComprobante(cfg, comp, payerDocs);
 }
 
 // Avisos al cajero sobre el destino de un comprobante. Nunca tira.
@@ -6164,7 +6244,7 @@ async function _dniCbuComprobanteNotes(cfg, comp, special) {
     const why = (u && u.role === 'user') ? dniCbu.decide(u, cfg) : null;
     if (special) {
       await _emitAdminOnlyChatNote(comp.userId, comp.username,
-        `🏦 CBU ESPECIAL — este comprobante va a la CUENTA ESPECIAL (${special}). Esa cuenta NO tiene carga automática: verificá que la plata entró en ESA cuenta y cargá a mano.` +
+        `🏦 CBU ESPECIAL — este comprobante va a la CUENTA ESPECIAL (${special}). ${_DNI_CBU_HAND}` +
         (why ? '' : ' ⚠️ Ojo: este cliente NO tiene asignado el CBU especial (se lo pasó otra persona o lo tenía de antes).'));
       return;
     }
@@ -6223,13 +6303,19 @@ async function _dniCbuPanelState() {
   let counts = null;
   try {
     const [withDni, forcedSpecial, forcedNormal] = await Promise.all([
-      User.countDocuments({ dni: { $type: 'string' } }).maxTimeMS(8000),
+      User.countDocuments({ dni: { $exists: true } }).maxTimeMS(8000),   // los tres usan los índices parciales `dni_exists_1` / `cbuMode_exists_1`
       User.countDocuments({ cbuMode: 'special' }).maxTimeMS(8000),
       User.countDocuments({ cbuMode: 'normal' }).maxTimeMS(8000)
     ]);
     counts = { withDni, forcedSpecial, forcedNormal };
   } catch (_) {}
-  return { config: cfg, saved: !!raw, coverage: await _dniCbuCoverage(), alerts, counts, sharedMax: dniCbu.SHARED_MAX };
+  // Documentos NUESTROS: los cargados a mano + los que se detectan solos. Sin ninguno, la defensa "ese documento es nuestro"
+  // queda solo en los nombres y en el destino del comprobante: se avisa en la tarjeta.
+  let own = null; const warnings = [];
+  try { const o = await _dniCbuOwn(cfg); own = { manual: cfg.ownDocs.length, auto: o.autoDocs, total: o.docs.size, names: o.names.length }; } catch (e) { logger.warn(`[dni-cbu] documentos propios: ${e.message}`); }
+  if (cfg.enabled && own && own.total === 0) warnings.push('No hay ningún documento NUESTRO cargado ni detectado: completá "Documentos NUESTROS" con el CUIT/CUIL de los titulares de TODAS las cuentas (la de todos, las del banco automático y la especial). Sirve para no anotarle a un cliente el documento de una cuenta nuestra.');
+  if (cfg.enabled && !own) warnings.push('No se pudieron revisar los documentos NUESTROS. Recargá la tarjeta.');
+  return { config: cfg, saved: !!raw, coverage: await _dniCbuCoverage(), alerts, counts, own, warnings, sharedMax: dniCbu.SHARED_MAX, otherAlertAt: dniCbu.OTHER_ALERT_AT };
 }
 
 app.get('/api/admin/dni-cbu/config', ..._dniCbuAdminMw, async (req, res) => {
@@ -6247,7 +6333,7 @@ app.post('/api/admin/dni-cbu/config', ..._dniCbuAdminMw, async (req, res) => {
     if (!saved) return res.status(500).json({ error: 'No se pudo guardar. Revisá la tarjeta antes de reintentar: puede haber quedado guardado.' });
     _factsCache = { at: 0, text: '' }; // que la IA de auditoría lea el dato nuevo
     logger.info(`[dni-cbu] config guardada por ${req.user.username}: enabled=${value.enabled} rango=${value.desde || '-'}..${value.hasta || '-'} cbu=${value.cbu ? '…' + value.cbu.slice(-4) : '-'} alias=${value.alias ? 'sí' : 'no'} propios=${value.ownDocs.length}`);
-    res.json(Object.assign({ success: true, warnings: p.warnings || [] }, await _dniCbuPanelState()));
+    { const st = await _dniCbuPanelState(); res.json(Object.assign({ success: true }, st, { warnings: [...(p.warnings || []), ...(st.warnings || [])] })); }
   } catch (e) { logger.error(`[dni-cbu] guardar config: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 
@@ -6314,7 +6400,7 @@ app.post('/api/admin/dni-cbu/user/:userId/dni', ..._dniCbuAdminMw, async (req, r
       if (u.dni) {
         await User.updateOne({ id: u.id }, { $set: { dniPrev: u.dni, dniPrevSource: u.dniSource || null, dniPrevAt: now, dniRef: who }, $unset: { dni: 1, dniSource: 1, dniAt: 1, dniSharedSeen: 1 } });
         logger.info(`[dni-cbu] ${req.user.username} BORRÓ el DNI de ${u.username} (${dniCbu.maskDni(u.dni)}, ${u.dniSource})`);
-        await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ${req.user.username} borró el DNI guardado de este cliente (${dniCbu.maskDni(u.dni)}). Se vuelve a tomar solo con su próxima transferencia o comprobante.`);
+        await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ${req.user.username} borró el DNI guardado de este cliente. Se vuelve a tomar solo con su próxima carga automática o comprobante.`);
       }
       return res.json({ success: true, card: await _dniCbuUserCard(userId, req.user.role) });
     }
@@ -6328,7 +6414,7 @@ app.post('/api/admin/dni-cbu/user/:userId/dni', ..._dniCbuAdminMw, async (req, r
       if (u.dni && u.dni !== dni) { set.dniPrev = u.dni; set.dniPrevSource = u.dniSource || null; set.dniPrevAt = now; }
       await User.updateOne({ id: u.id }, { $set: set });
       logger.info(`[dni-cbu] ${req.user.username} cargó A MANO el DNI de ${u.username}: ${dniCbu.maskDni(dni)}${u.dni && u.dni !== dni ? ' (antes ' + dniCbu.maskDni(u.dni) + ', ' + u.dniSource + ')' : ''}`);
-      await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ${req.user.username} cargó a mano el DNI de este cliente (${dniCbu.maskDni(dni)})${u.dni && u.dni !== dni ? ', antes tenía ' + dniCbu.maskDni(u.dni) : ''}. Un DNI cargado a mano no lo cambia el banco ni un comprobante.`);
+      await _emitAdminOnlyChatNote(u.id, u.username, `🪪 ${req.user.username} cargó a mano el DNI de este cliente${u.dni && u.dni !== dni ? ' (tenía otro)' : ''}. Un DNI cargado a mano no lo cambia el banco ni un comprobante.`);
     }
     res.json({ success: true, card: await _dniCbuUserCard(userId, req.user.role) });
   } catch (e) { logger.error(`[dni-cbu] dni manual: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
@@ -6347,7 +6433,7 @@ app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
     const b = req.body || {};
     let after = new Date(0);
     if (typeof b.after === 'string' && b.after) { const d = new Date(b.after); if (!isNaN(d.getTime())) after = d; }
-    const rows = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: dniCbu.LINK_STATES }, createdAt: { $gt: after } })
+    const rows = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: dniCbu.LINK_STATES }, chargeSource: { $in: dniCbu.LINK_SOURCES }, createdAt: { $gt: after } })
       .sort({ createdAt: 1 }).limit(DNI_CBU_BACKFILL_BATCH).maxTimeMS(20000).lean();
     const own = await _dniCbuOwn(cfg);
     const sum = { seen: rows.length, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };
@@ -12729,7 +12815,6 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
             transactionId: _depositTxId, chargeSource: 'manual_link', assignedBy: req.user.username || null, assignedAt: new Date(), chargeError: null
           } });
         } catch (linkErr) { logger.warn(`[bank] no se pudo vincular la carga manual al movimiento ${_bankMovementId}: ${linkErr.message}`); }
-        _dniCbuLearnFromMovement(_bankMovementId, user.id).catch(() => {}); // #242
         _emitHgcashUpdate('cargado', _bankMovementId);
       }
       // (#162: sin movimiento elegido, el consumo por monto/titular corre DESPUÉS de crear la
@@ -20859,7 +20944,6 @@ app.post('/api/admin/bank/movements/:movementId/link', authMiddleware, adminMidd
       { new: true }
     );
     if (!claimed) return res.status(409).json({ error: 'Esa transferencia ya no está pendiente.' });
-    _dniCbuLearnFromMovement(movementId, tx.userId).catch(() => {}); // #242
     await Transaction.updateOne({ id: tx.id }, { $set: { 'metadata.movementId': movementId, 'metadata.origin': 'hgcash', 'metadata.linkedBy': req.user.username } });
     await _emitAdminOnlyChatNote(tx.userId, tx.username, `🏦 🔗 Transferencia de $${Number(movement.amount).toLocaleString('es-AR')} (${movement.fromName || movement.fromCBU || 's/origen'}) vinculada por ${req.user.username} a la carga manual ya hecha. No se acredita de nuevo.`);
     _emitHgcashUpdate('vinculado', movementId);

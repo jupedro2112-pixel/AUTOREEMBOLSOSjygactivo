@@ -13,6 +13,13 @@
  *   · Solo se toma el documento del ORIGINANTE, de un campo que el proveedor define como tal (`docFromMovement`,
  *     `docFromComprobante`). Nunca se busca "un número de 8 dígitos" en texto libre.
  *   · Se descarta si coincide con un documento NUESTRO (titulares de nuestras cuentas, destinatario del mismo movimiento).
+ *   · BANCO: solo transferencias ENTRANTES que el circuito automático vinculó con el comprobante que mandó ESE cliente
+ *     (`chargeSource:'auto'`). Un vínculo hecho a mano (bandeja, carga manual) NO enseña DNI: ahí cae la plata de terceros.
+ *   · COMPROBANTE: solo si es una transferencia HACIA nosotros (destino = un CBU/alias nuestro, leído), el origen NO es una
+ *     cuenta nuestra y el ordenante no se llama como un titular nuestro. El comprobante de un PAGO que le hicimos al cliente
+ *     (ordenante = nosotros) o de una transferencia entre terceros no enseña nada.
+ *   · LÍMITE: el documento "por el banco" es el de QUIEN PAGÓ. Si a un cliente le carga siempre otra persona, queda el DNI de
+ *     esa persona hasta que el admin general lo corrija (hay alerta cuando un documento distinto se repite, `OTHER_ALERT_AT`).
  */
 
 const PERSON_PREFIXES = Object.freeze(['20', '23', '24', '27']); // CUIT/CUIL de persona física. 30/33/34 = empresa ⇒ sin DNI.
@@ -24,6 +31,9 @@ const CBU_MODES = Object.freeze(['auto', 'special', 'normal']);
 // está tomando un documento equivocado: el nuestro, o el de un tercero que carga para varios). El admin general puede ponerlo a mano.
 const SHARED_MAX = 3;
 const OWN_DOCS_MAX = 30;
+// Si a un cliente le llega este número de veces el MISMO documento distinto del guardado, se avisa al admin general: lo más
+// probable es que el guardado sea el equivocado (el de un tercero que le cargó una vez).
+const OTHER_ALERT_AT = 3;
 
 // ───────────────────────────── CUIT / DNI ─────────────────────────────
 /** Dígito verificador de un CUIT/CUIL de 11 dígitos (módulo 11). */
@@ -270,28 +280,46 @@ function isOwnDoc(rawDoc, dni, own) {
 
 // ───────────────────────────── fuente BANCO ─────────────────────────────
 // Finpro: claves que nombran SIN ambigüedad el documento del que ENVÍA. Las genéricas ("cuit", "cuil", "document") pueden ser
-// del destinatario o de nuestra cuenta ⇒ si el aviso las trae, ese aviso no se usa.
+// del destinatario o de nuestra cuenta ⇒ nunca se usan.
 const FP_ORIGIN_KEYS = Object.freeze(['cbu_from_cuit', 'from_cuit', 'origin_cuit', 'cuit_origen', 'origin_document', 'from_document', 'payer_cuit', 'origin_cuil']);
 const FP_GENERIC_KEYS = Object.freeze(['cuit', 'cuil', 'document', 'documento', 'dni', 'tax_id']);
-// Vínculos movimiento↔usuario que valen para identificar (los establece el flujo de cargas existente).
-const LINK_SOURCES = Object.freeze(['auto', 'assigned', 'manual_link', 'legacy_amount']);
-const LINK_STATES = Object.freeze(['auto_charged', 'manual_charged']);
+// Marca que el server deja en el movimiento cuando el documento salió de Coelsa (`accounts/information` por el CVU de ORIGEN):
+// `fromCUITSource = 'coelsa:<dígitos>'`. Lleva el documento adentro: si otro aviso pisa `fromCUIT`, la marca deja de valer sola.
+const FP_COELSA_MARK = 'coelsa:';
+function coelsaMark(cuit) { const d = String(cuit == null ? '' : cuit).replace(/\D/g, ''); return d.length >= 7 ? FP_COELSA_MARK + d : null; }
+// Vínculo movimiento↔usuario que vale para identificar: SOLO el del circuito automático (la transferencia coincidió con el
+// comprobante que mandó ese mismo cliente). Los hechos a mano (`assigned`, `manual_link`) o por monto / nombre / cierre
+// (`legacy_amount`, `legacy_name`, `close_link`) NO: ahí es donde cae la transferencia de un tercero.
+const LINK_SOURCES = Object.freeze(['auto']);
+const LINK_STATES = Object.freeze(['auto_charged']);
 
 function _nonEmpty(v) { return (typeof v === 'string' && v.trim()) || (typeof v === 'number' && Number.isFinite(v)) ? v : null; }
-function _fpTd(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  if (raw.transaction_data && typeof raw.transaction_data === 'object') return raw.transaction_data;
-  if (raw.transactionData && typeof raw.transactionData === 'object') return raw.transactionData;
-  return raw;
+// Nombre de un objeto anidado que habla del que RECIBE (o de nosotros): nada de adentro es del originante.
+const _FP_DEST_NAME = /dest|benef|recei|recip|credit|acreed|payee|merchant|account|cuenta|owner|^to$|^to[_A-Z]|[_a-z]to$|_to_/;
+/** Valores de las claves inequívocas de ORIGEN en todo el aviso (también anidadas), sin entrar a objetos de destino. */
+function _fpOriginDocs(raw) {
+  const out = [];
+  const walk = (o, depth) => {
+    if (!o || typeof o !== 'object' || Array.isArray(o) || depth > 4) return;
+    for (const k of Object.keys(o)) {
+      const v = o[k];
+      if (v && typeof v === 'object') { if (!_FP_DEST_NAME.test(k)) walk(v, depth + 1); continue; }
+      if (FP_ORIGIN_KEYS.includes(k) && _nonEmpty(v)) out.push({ key: k, value: v });
+    }
+  };
+  walk(raw, 0);
+  return out;
 }
 
 /**
  * Documento CRUDO del originante de un BankMovement, solo de campos firmes. Devuelve
  * { raw, field } | { needLookup:true } (Finpro: hay que preguntarle a Coelsa por el CVU de origen) | { skip:'motivo' }.
+ *  · Solo ENTRANTES: un saliente (un pago nuestro) jamás enseña un DNI.
  *  · hgcash: `fromCUIT` del webhook `account-movement` (campo del originante por definición; el movimiento lo guarda tal cual).
- *  · Finpro: (1) una clave inequívoca del originante en el aviso; (2) el `fromCUIT` guardado SOLO si es seguro que salió de la
- *    consulta a Coelsa por `cbu_from` (aviso del webhook sin ninguna clave de documento y sin otros eventos mezclados);
- *    (3) si no, `needLookup`.
+ *  · Finpro: (1) una clave inequívoca del originante en el aviso (también anidada; nunca dentro de un objeto de destino; si hay
+ *    dos valores distintos, nada); (2) el `fromCUIT` guardado SOLO si lleva la marca explícita de que salió de Coelsa por
+ *    `cbu_from` (`fromCUITSource`) y la marca es de ESE documento; (3) si no — incluidos todos los movimientos anteriores a la
+ *    marca —, `needLookup` (se consulta a Coelsa) o nada.
  */
 function rawDocFromMovement(m) {
   if (!m || typeof m !== 'object') return { skip: 'sin movimiento' };
@@ -302,22 +330,17 @@ function rawDocFromMovement(m) {
     return v ? { raw: v, field: 'hgcash webhook account-movement → fromCUIT' } : { skip: 'hgcash no informó el CUIT/CUIL de origen (fromCUIT vacío)' };
   }
   if (provider === 'finpro') {
-    const td = _fpTd(m.raw);
-    if (td) {
-      for (const k of FP_ORIGIN_KEYS) { const v = _nonEmpty(td[k]); if (v) return { raw: v, field: 'finpro aviso → ' + k }; }
-      const generic = FP_GENERIC_KEYS.find((k) => _nonEmpty(td[k]));
-      if (generic) {
-        // El aviso trae un documento sin decir de quién es (podría ser el destinatario): NO se usa. Se le pregunta a Coelsa.
-        if (String(m.fromCBU || '').replace(/\D/g, '').length === 22) return { needLookup: true };
-        return { skip: 'finpro: el aviso trae "' + generic + '" sin decir de quién es (podría ser el destinatario)' };
-      }
+    const found = _fpOriginDocs(m.raw);
+    if (found.length) {
+      const distinct = new Set(found.map((f) => String(f.value).replace(/\D/g, '')));
+      if (distinct.size > 1) return { skip: 'finpro: el aviso trae dos documentos de origen distintos' };
+      return { raw: found[0].value, field: 'finpro aviso → ' + found[0].key };
     }
-    const ev = Array.isArray(m.processedEvents) ? m.processedEvents : [];
-    const onlyWebhook = ev.length === 1 && ev[0] === 'finpro.webhook' && !!(m.raw && (m.raw.transaction_data || m.raw.transactionData));
     const v = _nonEmpty(m.fromCUIT);
-    if (v && onlyWebhook) return { raw: v, field: 'finpro accounts/information (Coelsa) por cbu_from → cuit' };
+    const mark = coelsaMark(v);
+    if (v && mark && typeof m.fromCUITSource === 'string' && m.fromCUITSource === mark) return { raw: v, field: 'finpro accounts/information (Coelsa) por cbu_from → cuit' };
     if (String(m.fromCBU || '').replace(/\D/g, '').length === 22) return { needLookup: true };
-    return { skip: 'finpro: sin documento del originante ni CVU de origen para consultarlo' };
+    return { skip: 'finpro: sin documento firme del originante ni CVU de origen para consultarlo' };
   }
   return { skip: 'banco desconocido' };
 }
@@ -348,26 +371,77 @@ function docFromMovement(m, userId, own, lookedUp) {
   return { dni, field: r.field };
 }
 
-// ───────────────────────────── fuente COMPROBANTE (IA) ─────────────────────────────
+// ───────────────────────────── nombres ─────────────────────────────
 function _normName(s) {
-  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
 }
-function _sameName(a, b) {
+/**
+ * ¿Dos nombres pueden ser la MISMA persona / razón social? Por PALABRAS, sin importar el orden, los acentos ni las iniciales
+ * ("JUAN C. PEREZ" = "Juan Carlos Pérez" = "PEREZ JUAN CARLOS"). Se usa para DESCARTAR (¿el "ordenante" es un titular
+ * nuestro?), así que ante una coincidencia parcial dudosa contesta que SÍ: comparten dos palabras enteras, o todas las
+ * palabras del nombre más corto aparecen en el otro (entera o como inicial) con al menos una entera.
+ */
+function nameLike(a, b) {
   const na = _normName(a), nb = _normName(b);
-  if (na.length < 5 || nb.length < 5) return false;
-  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
-  const ca = na.replace(/ /g, ''), cb = nb.replace(/ /g, ''); // "S.A." vs "SA"
-  return ca === cb || ca.includes(cb) || cb.includes(ca);
+  if (na.length < 3 || nb.length < 3) return false;
+  if (na === nb) return true;
+  const ca = na.replace(/ /g, ''), cb = nb.replace(/ /g, '');
+  if (ca === cb) return true; // "S.A." vs "SA"
+  if (Math.min(ca.length, cb.length) >= 5 && (ca.includes(cb) || cb.includes(ca))) return true;
+  const ta = [...new Set(na.split(' '))], tb = [...new Set(nb.split(' '))];
+  const full = (t) => t.length >= 3;
+  const sharedFull = ta.filter((t) => full(t) && tb.includes(t)).length;
+  if (sharedFull >= 2) return true;
+  const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  if (short.length < 2 || sharedFull < 1) return false;
+  const used = new Set();
+  for (const t of short) {
+    let hit = long.findIndex((x, i) => !used.has(i) && x === t);
+    if (hit < 0) hit = long.findIndex((x, i) => !used.has(i) && ((t.length === 1 && x[0] === t) || (x.length === 1 && t[0] === x)));
+    if (hit < 0) return false;
+    used.add(hit);
+  }
+  return true;
+}
+
+// ───────────────────────────── fuente COMPROBANTE (IA) ─────────────────────────────
+/** ¿`value` (CBU/CVU entero o recortado, o alias, como lo leyó la IA) es una de estas cuentas? true | false | null (no se sabe). */
+function accountIn(value, cbus, aliases) {
+  const d = String(value == null ? '' : value).replace(/\D/g, '');
+  if (d.length >= 6) {
+    for (const c of (cbus || [])) {
+      const dc = String(c || '').replace(/\D/g, '');
+      const n = Math.min(d.length, dc.length);
+      if (n >= 6 && d.slice(-n) === dc.slice(-n)) return true;
+    }
+    return false;
+  }
+  const a = normAlias(value);
+  if (!a) return null;
+  return (aliases || []).some((x) => normAlias(x) === a);
 }
 
 /**
- * DNI del ORDENANTE leído de un comprobante. `r` = { originDoc, destDoc, originHolder, destHolder } (la IA devuelve el documento
- * del que ENVÍA y el del que RECIBE en campos SEPARADOS). { dni } | { skip }.
- * Null (skip) si: no hay documento del ordenante; es de empresa / inválido; es igual al del destinatario; es el de una cuenta
- * nuestra; o el "ordenante" que leyó la IA es en realidad uno de NUESTROS titulares (campos cruzados).
+ * DNI del ORDENANTE leído de un comprobante. { dni } | { skip }.
+ * `r`   = { originDoc, destDoc, originHolder, destHolder, originCbu, destCbu } (la IA devuelve el documento del que ENVÍA y el
+ *         del que RECIBE en campos SEPARADOS).
+ * `own` = { docs:Set (ownDocSet), names:[], cbus:[], aliases:[] } — documentos, titulares, CBU/CVU y alias NUESTROS.
+ * Solo se aprende de una transferencia HACIA nosotros. Skip si:
+ *   · el destino no se leyó o no es un CBU/alias nuestro (pago nuestro al cliente, transferencia entre terceros);
+ *   · el origen que muestra es una cuenta nuestra;
+ *   · no se leyó el nombre del ordenante, o se parece al de un titular nuestro, o al del destinatario (campos cruzados);
+ *   · no hay documento del ordenante, es de empresa / inválido, es igual al del destinatario o es uno nuestro.
  */
-function docFromComprobante(r, own, ownNames) {
+function docFromComprobante(r, own) {
   if (!r || typeof r !== 'object') return { skip: 'sin lectura' };
+  const w = own || {};
+  if (accountIn(r.destCbu, w.cbus, w.aliases) !== true) return { skip: 'el comprobante no muestra como destino una cuenta NUESTRA (no es una transferencia hacia nosotros, o no se pudo leer)' };
+  if (accountIn(r.originCbu, w.cbus, w.aliases) === true) return { skip: 'el origen del comprobante es una cuenta NUESTRA' };
+  const holder = typeof r.originHolder === 'string' ? r.originHolder.trim() : '';
+  if (!holder) return { skip: 'el comprobante no deja leer el nombre del que envía' };
+  const names = (Array.isArray(w.names) ? w.names : []).filter((n) => typeof n === 'string' && n.trim());
+  if (names.some((n) => nameLike(holder, n))) return { skip: 'el "ordenante" que se leyó se llama como un titular NUESTRO' };
+  if (typeof r.destHolder === 'string' && r.destHolder.trim() && nameLike(holder, r.destHolder)) return { skip: 'ordenante y destinatario salieron con el mismo nombre' };
   const o = _nonEmpty(r.originDoc);
   if (!o) return { skip: 'el comprobante no muestra (o no deja claro) el documento del que envía' };
   const dni = dniFromIdDoc(typeof o === 'number' ? o : String(o));
@@ -378,10 +452,7 @@ function docFromComprobante(r, own, ownNames) {
     const dDni = dniFromIdDoc(typeof d === 'number' ? d : String(d));
     if ((dd.length >= 7 && dd === String(o).replace(/\D/g, '')) || (dDni && dDni === dni)) return { skip: 'ordenante y destinatario salieron con el mismo documento' };
   }
-  if (isOwnDoc(o, dni, own)) return { skip: 'el documento del "ordenante" es el de una cuenta NUESTRA' };
-  const names = (Array.isArray(ownNames) ? ownNames : []).filter(Boolean);
-  if (r.originHolder && names.some((n) => _sameName(r.originHolder, n))) return { skip: 'el "ordenante" que se leyó es un titular NUESTRO (campos cruzados)' };
-  if (r.originHolder && r.destHolder && _sameName(r.originHolder, r.destHolder)) return { skip: 'ordenante y destinatario salieron con el mismo nombre' };
+  if (isOwnDoc(o, dni, w.docs)) return { skip: 'el documento del "ordenante" es el de una cuenta NUESTRA' };
   return { dni };
 }
 
@@ -407,7 +478,7 @@ function canSetMode(role) { return ROLES_MODE.includes(role); }
 function canAdmin(role) { return ROLES_ADMIN.includes(role); }
 
 module.exports = {
-  PERSON_PREFIXES, DNI_MIN, DNI_MAX, SOURCE_RANK, CBU_MODES, SHARED_MAX, OWN_DOCS_MAX,
+  PERSON_PREFIXES, DNI_MIN, DNI_MAX, SOURCE_RANK, CBU_MODES, SHARED_MAX, OWN_DOCS_MAX, OTHER_ALERT_AT, FP_COELSA_MARK, coelsaMark, nameLike, accountIn,
   FP_ORIGIN_KEYS, FP_GENERIC_KEYS, LINK_SOURCES, LINK_STATES, ROLES_VIEW, ROLES_MODE, ROLES_ADMIN,
   cuitCheckOk, dniFromIdDoc, maskDni, inRange, validateCbu, normAlias, parseConfig, normalizeConfig,
   decide, planApply, ownDocSet, isOwnDoc, rawDocFromMovement, docFromMovement, docFromComprobante, destIsSpecial,

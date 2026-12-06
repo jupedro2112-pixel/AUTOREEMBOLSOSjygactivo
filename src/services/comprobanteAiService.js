@@ -317,14 +317,16 @@ async function analyzeComprobante(content, opts) {
     const raw = textBlock ? textBlock.text : '';
     const parsed = parseJsonLoose(raw);
     if (!parsed) {
-      logger.warn(`[comprobante-ai] respuesta sin JSON parseable: ${String(raw).slice(0, 200)}`);
-      return { ok: false, error: 'Respuesta de IA sin JSON válido', rawText: raw };
+      logger.warn(`[comprobante-ai] respuesta sin JSON parseable: ${wantDocs ? '(no se registra: puede traer documentos)' : String(raw).slice(0, 200)}`);
+      // #242: si se pidieron documentos, el texto crudo puede traerlos: no se devuelve (no se guarda un documento con la lectura).
+      return { ok: false, error: 'Respuesta de IA sin JSON válido', rawText: wantDocs ? null : raw };
     }
 
     // #242: los documentos NO se guardan con la lectura (`rawText` va a la base): se devuelven aparte y se sacan del texto.
     let rawOut = raw, docs = null;
     if (wantDocs) {
-      docs = { originDoc: _str(parsed.documento_origen), destDoc: _str(parsed.documento_destino) };
+      const _doc = (v) => ((typeof v === 'string' || (typeof v === 'number' && Number.isSafeInteger(v))) ? _str(v) : null); // texto o número entero; una lista, un objeto o un booleano no es un dato confiable
+      docs = { originDoc: _doc(parsed.documento_origen), destDoc: _doc(parsed.documento_destino) };
       const clean = Object.assign({}, parsed); delete clean.documento_origen; delete clean.documento_destino;
       rawOut = JSON.stringify(clean);
     }

@@ -43,6 +43,9 @@ const bankMovementSchema = new mongoose.Schema({
   fromName: { type: String, default: null },
   fromCBU: { type: String, default: null, index: true },
   fromCUIT: { type: String, default: null, index: true },
+  // #242: de dónde salió `fromCUIT` cuando es SEGURO que es el del originante: 'coelsa:<dígitos>' = consulta a Coelsa por el
+  // CVU de origen (Finpro). Sin valor por defecto: solo se escribe con "CBU por DNI" prendido. Ver dniCbu.rawDocFromMovement.
+  fromCUITSource: { type: String },
   // #152 Identidad bancaria de ORIGEN normalizada (_normName del fromName: mayúsculas,
   // sin acentos ni puntuación). Clave del candado anti-multicuenta: la misma persona
   // real fondeando a dos cuentas nuestras. La setea el webhook al insertar y un

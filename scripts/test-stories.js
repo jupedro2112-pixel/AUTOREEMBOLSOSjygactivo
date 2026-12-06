@@ -460,7 +460,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('panel: el campo del bono nace con máximo 30 (lo sube solo el tope que manda el server)', /id="stBonusPct"[^>]*max="30"/.test(ah) && /pctInp\.max = String\(cap\)/.test(pj));
     t('panel #241: campo del tope (1 a 100), texto de fábrica 30 / supera a los demás / qué pasa al bajarlo, y confirm al pasar de 30', /id="stCapPct"[^>]*min="1" max="100"/.test(ah) && /Tope del bono de historia \(%\)/.test(ah) && /De fábrica 30/.test(ah) && /supera el tope de los demás bonos automáticos/.test(ah) && /se aplican recortados al tope nuevo/.test(ah) && /if \(pct > 30\) \{\n\s+if \(!confirm\(/.test(pj) && /body\.confirmOver30 = true;/.test(pj) && /window\.saveStoryBonusCap = saveStoryBonusCap/.test(pj));
     t('panel #241: el alta valida contra el tope vigente antes de pedir nada', /const cap = _stBonusCapNow\(\);\n\s+if \(pct && !\(\/\^\[0-9\]\{1,3\}\$\/\.test\(pct\) && Number\(pct\) >= 1 && Number\(pct\) <= cap\)\)/.test(pj) && /function _stBonusCapNow\(\) \{ const n = Number\(_stBonusCap\); return \(Number\.isInteger\(n\) && n >= 1 && n <= 100\) \? n : 30; \}/.test(pj));
-    t('panel: versión del SW del panel v108', /CACHE_VERSION = 'v108'/.test(asw));
+    t('panel: versión del SW del panel v109', /CACHE_VERSION = 'v109'/.test(asw));
     const dups = (s) => { const m = s.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const c = {}; m.forEach((x) => { const n = x.split(' ').pop(); c[n] = (c[n] || 0) + 1; }); return Object.keys(c).filter((k) => c[k] > 1); };
     t('sin funciones duplicadas en server.js ni en admin.js', dups(srv).length === 0 && dups(adm).length === 0);
   }

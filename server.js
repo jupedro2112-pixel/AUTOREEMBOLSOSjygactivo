@@ -6032,9 +6032,16 @@ function _dniCbuDep(label, fn, fallback) {
 // Documentos y nombres que el BANCO informa como nuestros: destinatario de las transferencias ENTRANTES y originante de las
 // SALIENTES (pagos nuestros). Se detectan solos, con memoria de 15 min por instancia; si la consulta falla queda lo anterior.
 const DNI_CBU_OWN_AUTO_MS = 15 * 60 * 1000;
+let _dniCbuOwnAutoBusy = null; // #242d: lectura en curso (promesa compartida)
 let _dniCbuOwnAutoCache = { at: 0, docs: [], names: [], ok: false }; // `ok` = se pudo leer el banco al menos una vez (#242c)
 async function _dniCbuOwnAuto() {
   if (Date.now() - _dniCbuOwnAutoCache.at < DNI_CBU_OWN_AUTO_MS) return _dniCbuOwnAutoCache;
+  // #242d: UNA sola lectura en curso por instancia. Los que llegan mientras tanto esperan esa misma (antes cada comprobante
+  // lanzaba sus dos consultas justo cuando la base estaba lenta). `_dniCbuOwnAutoRead` nunca tira; la promesa se suelta al terminar.
+  if (!_dniCbuOwnAutoBusy) _dniCbuOwnAutoBusy = _dniCbuOwnAutoRead().finally(() => { _dniCbuOwnAutoBusy = null; });
+  return _dniCbuOwnAutoBusy;
+}
+async function _dniCbuOwnAutoRead() {
   try {
     const since = new Date(Date.now() - 120 * 24 * 3600 * 1000);
     const grp = (dir, doc, name) => BankMovement.aggregate([
@@ -6178,6 +6185,9 @@ async function _dniCbuLearnFromMovement(movementId, userId, opts) {
     if (!cfg || typeof movementId !== 'string' || !movementId || !userId) return null;
     const m = (opts && opts.movement) || await BankMovement.findOne({ movementId }).lean();
     const own = (opts && opts.own) || await _dniCbuOwn(cfg);
+    // #242d: misma defensa que el comprobante (#242c). Sin haber podido leer del banco qué documentos son NUESTROS, del banco
+    // tampoco se aprende (ante la duda, sin DNI); la recorrida lo recupera después.
+    if (!own.autoOk) { logger.info(`[dni-cbu] movimiento ${movementId}: documento NO tomado (todavía no se pudieron leer los documentos propios del banco)`); return { op: 'none', skip: 'own_unknown' }; }
     let r = dniCbu.docFromMovement(m, userId, own.docs);
     if (r.needLookup) {
       if (opts && opts.noLookup) return { op: 'none', skip: 'hay que consultarle a Coelsa (no se hace en la recorrida)' };
@@ -6315,9 +6325,11 @@ async function _dniCbuPanelState() {
   // Documentos NUESTROS: los cargados a mano + los que se detectan solos. Sin ninguno, la defensa "ese documento es nuestro"
   // queda solo en los nombres y en el destino del comprobante: se avisa en la tarjeta.
   let own = null; const warnings = [];
-  try { const o = await _dniCbuOwn(cfg); own = { manual: cfg.ownDocs.length, auto: o.autoDocs, total: o.docs.size, names: o.names.length }; } catch (e) { logger.warn(`[dni-cbu] documentos propios: ${e.message}`); }
+  try { const o = await _dniCbuOwn(cfg); own = { manual: cfg.ownDocs.length, auto: o.autoDocs, total: o.docs.size, names: o.names.length, autoOk: o.autoOk === true }; } catch (e) { logger.warn(`[dni-cbu] documentos propios: ${e.message}`); }
   if (cfg.enabled && own && own.total === 0) warnings.push('No hay ningún documento NUESTRO cargado ni detectado: completá "Documentos NUESTROS" con el CUIT/CUIL de los titulares de TODAS las cuentas (la de todos, las del banco automático y la especial). Sirve para no anotarle a un cliente el documento de una cuenta nuestra.');
   if (cfg.enabled && !own) warnings.push('No se pudieron revisar los documentos NUESTROS. Recargá la tarjeta.');
+  // #242d: que el admin general SEPA que mientras tanto no se está aprendiendo ningún DNI solo.
+  if (cfg.enabled && own && own.autoOk === false) warnings.push('Todavía no se pudieron leer del banco los documentos NUESTROS: mientras tanto NO se toma ningún DNI solo (ni del banco ni de los comprobantes). Se reintenta cada minuto; si este aviso sigue, avisale al desarrollador.');
   return { config: cfg, saved: !!raw, coverage: await _dniCbuCoverage(), alerts, counts, own, warnings, sharedMax: dniCbu.SHARED_MAX, otherAlertAt: dniCbu.OTHER_ALERT_AT };
 }
 
@@ -6439,6 +6451,8 @@ app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
     const rows = await BankMovement.find({ direction: 'Inbound', matchStatus: { $in: dniCbu.LINK_STATES }, chargeSource: { $in: dniCbu.LINK_SOURCES }, createdAt: { $gt: after } })
       .sort({ createdAt: 1 }).limit(DNI_CBU_BACKFILL_BATCH).maxTimeMS(20000).lean();
     const own = await _dniCbuOwn(cfg);
+    // #242d: sin la lista de documentos NUESTROS no se recorre NADA (y no se avanza: no se pierde ninguna transferencia).
+    if (!own.autoOk) return res.status(503).json({ code: 'OWN_UNKNOWN', error: 'Todavía no se pudieron leer del banco los documentos NUESTROS, así que no se tomó ningún DNI. No se perdió nada: probá de nuevo en un minuto.' });
     const sum = { seen: rows.length, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };
     const started = Date.now();
     let last = null, cut = false;

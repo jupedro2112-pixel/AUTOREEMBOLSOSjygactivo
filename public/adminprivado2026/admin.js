@@ -17392,16 +17392,17 @@ async function dniCbuBackfill() {
     if (btn) btn.disabled = true;
     const tot = { seen: 0, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };
     try {
-        let after = null;
+        let after = null, failed = null;
         for (let i = 0; i < 400; i++) {
             const r = await authFetch('/api/admin/dni-cbu/backfill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(after ? { after } : {}) });
             const j = await r.json().catch(() => ({}));
-            if (!r.ok) { showToast(j.error || 'No se pudo recorrer', 'error'); break; }
+            if (!r.ok) { failed = j.error || 'No se pudo recorrer'; break; } // #242d: el error NO se tapa con el "Listo"
             Object.keys(tot).forEach((k) => { tot[k] += Number((j.summary || {})[k]) || 0; });
             if (st) st.textContent = 'Recorriendo… ' + tot.seen + ' transferencias vistas, ' + tot.set + ' DNI nuevos';
             if (!j.more || !j.next || j.next === after) break;
             after = j.next;
         }
+        if (failed) { if (st) st.textContent = 'La recorrida se cortó: ' + failed; showToast(failed + (tot.seen ? ' (hasta ahí: ' + tot.seen + ' vistas, ' + tot.set + ' DNI nuevos)' : ''), 'error'); loadDniCbuCard(); return; }
         showToast('Listo: ' + tot.seen + ' transferencias vistas · ' + tot.set + ' DNI nuevos · ' + (tot.upgrade + tot.replace) + ' actualizados · ' + tot.other + ' distintos · ' + tot.shared + ' no asignados (repetidos) · ' + tot.skipped + ' sin dato', 'success');
         loadDniCbuCard();
     } catch (_) { showToast('Error de conexión', 'error'); }

@@ -12,6 +12,19 @@
 
 **Estado: en `main`, con dos pasadas de auditoría independiente (la 2ª sin hallazgos altos ni medios). Apagado de fábrica.**
 
+**#242d — la misma defensa en el banco + aviso + una sola lectura (2026-12-06; pide auditoría antes de replicar):**
+- **A.** `_dniCbuLearnFromMovement` frena igual que el comprobante cuando todavía no se pudo leer del banco qué documentos son
+  NUESTROS (`own.autoOk === false` ⇒ `{ op:'none', skip:'own_unknown' }`). Criterio del dueño: ante la duda no se guarda nada; la
+  recorrida lo recupera después. El enganche de la carga sigue SIN `await`. La **recorrida** en ese estado contesta 503
+  `OWN_UNKNOWN` con texto claro y NO avanza (antes hubiera salteado la tanda entera para siempre); si ese corte faltara, la defensa del
+  movimiento frena igual y cuenta `skipped`. El panel ya no tapa un error de la recorrida con el "Listo: …" (admin-sw v110).
+- **B.** La tarjeta avisa (en `warnings`) cuando la función está activa y `own.autoOk === false`: "NO se toma ningún DNI solo".
+- **C.** `_dniCbuOwnAuto` comparte UNA lectura en curso por instancia (`_dniCbuOwnAutoBusy`, promesa que se suelta en `finally`;
+  `_dniCbuOwnAutoRead` nunca tira). Antes, con la base lenta, cada comprobante lanzaba sus dos consultas.
+- Verificado al revisar el #242c: `autoOk` queda `true` con el banco sin movimientos (lista vacía) y un fallo se reintenta al
+  minuto conservando lo leído antes (no queda 15 min). Tests: `node scripts/test-dni-cbu.js` → 330 (con mutación para A, B y C).
+- Guía de réplica de este parche: `PATCH-242d.md` (se le pasa a quien replique; el contenido está resumido acá).
+
 **#242c — ajuste tras la 2ª auditoría:** si la lista automática de documentos NUESTROS todavía no se pudo leer del banco (consulta
 vencida, arranque), del comprobante NO se aprende DNI (`skip:'own_unknown'`): antes se seguía aprendiendo sin esa defensa.
 **Límites conocidos:** (1) base nueva sin ningún movimiento del banco + IA que cruza los CBU de un pago nuestro + titular que no
@@ -80,7 +93,7 @@ si o si" y "q no confunda el dni del q envia con el banco titular y lo anote mal
   6. Cierre diario (#155): lo que entra a la cuenta especial se carga a mano; con origen "otro banco" el cierre lo lista aparte, con
      otro origen sale como "carga sin transferencia". La nota al cajero lo dice. No se tocó la lógica del cierre.
   7. Un CBU especial con verificadores que no cierran pide confirmación. "Borrar DNI" deja al cliente como sin DNI (se re-aprende).
-- **Tests:** `node scripts/test-dni-cbu.js` (299, con control de mutación). E2E local con server real: llave apagada = 17 salidas
+- **Tests:** `node scripts/test-dni-cbu.js` (330, con control de mutación). E2E local con server real: llave apagada = 17 salidas
   idénticas a `main`; prendida 30/30; arnés del auditor (dos instancias) 16/16.
 
 **Ronda de auditoría (2026-12-06) — qué se corrigió:** H1 (se anotaba el DNI de NUESTRO titular cuando el cliente reenviaba el

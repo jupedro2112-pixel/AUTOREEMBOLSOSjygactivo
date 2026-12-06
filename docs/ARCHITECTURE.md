@@ -1710,6 +1710,10 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Lo NUESTRO (`_dniCbuOwn`)**: documentos (`ownDocs` + CUIT de cuentas Finpro + `_dniCbuOwnAuto`: `toCUIT` de entrantes y `fromCUIT` de
   salientes de los últimos 120 días, memoria 15 min, `maxTimeMS`), nombres de titulares (config, hgcash, Finpro, los que informa el
   banco) y CBU/alias (el de todos, cuentas con API, la especial).
+- **Sin la lista automática no se aprende (#242c / #242d):** `_dniCbuOwn` devuelve `autoOk` (= `_dniCbuOwnAuto` pudo leer el banco
+  al menos una vez en esta instancia; lista vacía también vale). Con `autoOk:false` ni `_dniCbuLearnFromComprobante` ni
+  `_dniCbuLearnFromMovement` aprenden (`skip:'own_unknown'`), la recorrida contesta 503 `OWN_UNKNOWN` sin avanzar y la tarjeta lo
+  avisa. Un fallo se reintenta al minuto y conserva lo leído antes. La lectura en curso es UNA por instancia (`_dniCbuOwnAutoBusy`).
 - **Aprender el DNI** (todo termina en `_dniCbuApply`: plan de `dniCbu.planApply` + escritura condicional + chequeo cruzado):
   - **Banco** — `_dniCbuLearnFromMovement(movementId, userId)`, un solo enganche: `hgcashAutoCarga` cuando NO es `assign`. Reglas en
     `dniCbu.docFromMovement`: entrante, `auto_charged` + `chargeSource:'auto'`, vinculado a ese usuario. hgcash: `fromCUIT`. Finpro:
@@ -1734,6 +1738,7 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   pida: son las defensas contra anotar el documento de un tercero o el NUESTRO (incidente de la auditoría: comprobante de un pago nuestro).
 - Un documento de Finpro sin marca o sin clave inequívoca no se usa; no volver a deducir "vino de Coelsa" por descarte.
 - No poner `await` a `_dniCbuAfterComprobante` / `_dniCbuLearnFromMovement` en los flujos de carga.
+- Toda fuente NUEVA de DNI automático mira `own.autoOk` antes de aprender (y devuelve `skip:'own_unknown'`); no dar por leída una lectura fallida.
 - No sumar el CBU especial a `Config['cbu']`, `ownCbus`, la rotación ni las cuentas de un banco: dejaría de ser "sin carga automática".
 - `special_cbu` es un valor nuevo de `Comprobante.bankMatchStatus`: quien liste comprobantes "sin matchear" tiene que saber que existe.
 - El DNI no va en claro a logs, notas, webhooks, exports ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).

@@ -77,7 +77,7 @@ function dayKey(d) { return d ? new Date(new Date(d).getTime() - 3 * 3600000).to
 function dayKeyMs(d) { return Date.parse(dayKey(d) + 'T00:00:00Z'); }
 function daysBetween(from, now) { return Math.floor((dayKeyMs(now) - dayKeyMs(from)) / 86400000); }
 
-// state: { createdAt, deposits, lastDepositAt, avgDeposit, flagged } (cargas = las de los últimos 181 días)
+// state: { createdAt, deposits, lastDepositAt, avgDeposit } (cargas = las de los últimos 181 días)
 function classify(state, now) {
   if (!state || !state.createdAt) return { segment: 'ninguno', days: 0 };
   const regDays = daysBetween(state.createdAt, now);
@@ -89,7 +89,7 @@ function classify(state, now) {
 
 // Paso de HOY para un cliente (o null). Un cliente marcado por Alertas de estafa no entra a ningún paso.
 function pickStep(state, now) {
-  if (!state || state.flagged) return null;
+  if (!state) return null; // NO mira las Alertas de estafa (#232): esa función no guarda marcas por cliente
   const c = classify(state, now);
   const fits = (st) => st.segment === c.segment && c.days >= st.day && c.days <= st.day + TOLERANCE;
   const cands = STEPS.filter(fits).sort((a, b) => b.day - a.day);

@@ -8,8 +8,50 @@
 
 ## Sesión 2026-12-05
 
+### 238b / 239b. 🛠️ Correcciones de la auditoría del Centro de avisos y el Piloto (H1–H12) — admin-sw v106
+**Estado: rama `fase2-t6`, sobre el resguardo `2406d57`, SIN commitear esta ronda. No toca `platform.js`, `jugaygana.js`, la PWA ni el motor de lotes.**
+- **H1 — "1 lote por cliente por día" no se cumplía mientras se goteaba** (el tope se miraba una vez al empezar; medido por el
+  auditor: 150 de 150 clientes con dos lotes automáticos el mismo día). Dos arreglos: (1) **turno único de envío** — fila única
+  `slot-send` en `AutoNoticeLog`: en todo momento hay a lo sumo UN envío automático en curso entre el piloto, el recorrido y todas
+  las instancias. El que no consigue el turno NO espera ni toma su día: sale (`busy`) y prueba en su próximo pase ("mandar ahora"
+  contesta 409). Tiene latido; uno sin latido hace 5 min se puede tomar y el anterior deja de mandar (sostiene el turno antes de
+  cada lote). (2) **recuento antes de CADA lote**: `_anSend` vuelve a leer los lotes del día / mes y saca de la tanda a quien ya
+  figure en un lote de hoy o haya llegado al tope del mes (queda anotado cuántos: `detail.dropped`).
+  **Qué garantiza:** un lote automático nunca incluye a un cliente que YA figura en otro lote de ese día (a mano, de cronograma,
+  de sorteos o de la otra función). **Qué NO garantiza:** (a) un lote que una PERSONA manda después (los lotes a mano no miran
+  topes): ese cliente tiene dos ese día; (b) un lote a mano creado en el instante entre el recuento y la creación del lote
+  automático; (c) los push de "Redactar" y las reglas viejas (`legacyNotifs`) siguen sin contar.
+- **H2 — apagar y volver a prender la llave reanudaba el envío** (medido: 160 cortados y después 3 lotes más / 2.500 push, con la
+  fila en "cortado"). Ahora **el corte es definitivo para ese día**: quien apaga marca la fila (`claimed → cut`, una escritura
+  atómica sobre un documento chico) y `_anSend` relee la FILA antes de cada lote y después de crearlo. Vale igual para el tilde
+  del recorrido. La fila guarda la verdad del corte (`cut`: procesados, cortados, los que no llegaron a un lote, previstos) y el
+  panel la muestra. `_anEnd` devuelve lo que la fila dice, no lo que se quiso anotar.
+- **H3 — avisos "a medias" de una instancia caída salían a los ~10 min con la llave apagada:** el corte ahora cubre también los
+  `sending`. Uno que de verdad está saliendo termina igual y el motor de lotes pisa el valor con el resultado real (su escritura
+  final no mira el estado); uno huérfano queda cortado. De esos no se sabe si llegaron.
+- **H4 —** apagar el tilde repite el corte a los ~35 s / ~70 s / ~3 min (solo si sigue apagado) y `_anSend` lo detecta también
+  después de crear cada lote. **H5 —** llave ilegible a mitad del goteo: frena con su texto ("no se pudo leer la llave; se frenó").
+- **H6 —** los clientes se leen en orden estable (`_id`); con más de 60.000, cada pasada que manda arranca donde terminó la
+  anterior (`scanLast`) y da la vuelta. Con 60.000 o menos es una sola consulta, como antes.
+- **H7 — Revisión semanal:** (a) semanas por DÍA CALENDARIO argentino (los 7 días completos anteriores a hoy; hoy no entra), igual
+  que el rótulo; (b) "regalado" = lo que Sorteos llama regalo (`SORTEO_GIFT_TYPES` + cargas con origen de regalo
+  `SORTEO_GIFT_SOURCES`), en total (entran las Transaction sin `userId`), con la ruleta UNA vez desde los giros; (c) los lotes con
+  el mismo nombre el mismo día se miden como UNO (hasta 60 lotes lógicos sobre 400 documentos); (d) "Armar ahora" contesta a lo
+  sumo a los 8 s y el panel vuelve a pedir el informe.
+- **H8 —** el recorrido NO excluye a los marcados por Alertas de estafa (esa función no guarda marcas por cliente): se sacó el
+  comentario y el parámetro que lo insinuaban. **H9 —** una sola foto del Centro en vuelo por instancia. **H10 —** las filas
+  llevan `kind` (`send` / `review` / `lock`): el registro del Centro ya no muestra las de la revisión ni el turno.
+- **Dudas resueltas:** (i) `_anCut` ya no corta por firma sola: el lote tiene que estar anotado en la fila de la función Y estar
+  firmado por ella (un staff llamado `sistema:piloto` no vuelve cortables sus lotes; no hay validación de caracteres del username
+  que lo impida). Límite: un lote creado y no anotado porque la instancia murió justo ahí (≤ 1.000) no se corta. (ii) la lista de
+  un lote se resuelve sin distinguir mayúsculas: si existe otro usuario cuyo nombre solo difiere en eso, ninguno de los dos entra
+  (`_anListSafe`; una consulta más por lote).
+- **Costo nuevo:** por cada lote automático, una agregación de lotes del mes + una consulta de usuarios + 3 lecturas / escrituras
+  chicas de la fila y el turno. Con las llaves apagadas sigue en cero.
+- **Test:** `scripts/test-auto-notices.js` suma H1–H10, (i), (ii) con mutaciones (incluidas las que habían sobrevivido).
+
 ### 239. 🤖 Piloto automático del Cronograma (réplica RECORTADA del #118b de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica · admin-sw v105
-**Estado: rama `fase2-t6`, SIN commitear. Llave `autopilot`. No toca `platform.js`, `jugaygana.js`, la PWA ni el camino de envío de lotes / push / cronograma.**
+**Estado: rama `fase2-t6` (resguardo `2406d57`, todavía no en `main`; corregido en #238b/#239b). Llave `autopilot`. No toca `platform.js`, `jugaygana.js`, la PWA ni el camino de envío de lotes / push / cronograma.**
 - **Qué hace prendido:** UN aviso por día **sin regalo** (título + mensaje del plan: tema del día de la semana o feriado argentino)
   a UN grupo de clientes que va rotando. Sale por el camino de lotes de siempre (`_createNotifBatchFromBody`, `giftType:'none'`),
   firmado `sistema:piloto`; se ve en Lotes y en el calendario como cualquier lote.
@@ -24,6 +66,8 @@
   siguiente se crea recién cuando el anterior terminó de salir, con la llave releída SIN memoria antes de cada uno); si una persona ya mandó o programó algo MASIVO ese día en el Cronograma,
   no manda; cualquier lectura que falle ⇒ no manda. **Una vez por día entre todas las instancias** por la fila única
   `AutoNoticeLog.key = 'ap-<día>'` (si la instancia muere a mitad, ese día NO se reintenta solo).
+- **OJO (#239b):** el tope de 1 por día y el freno de esta entrada se corrigieron en #238b/#239b (arriba): leer ESA para saber qué
+  garantizan hoy. En particular, el corte es definitivo para el día y los lotes se recuentan uno por uno.
 - **Freno de mano:** apagar la llave corta en la base los destinatarios que todavía no salieron (`recipients.delivery:'cut'`, que
   el motor de lotes no toma) — vale para todas las instancias; se repite a los ~35 s y ~70 s y cada instancia tiene un vigía de
   20 s. **Hallazgo del e2e (corregido antes de entregar):** ese corte en la base compite con el motor de lotes, que escribe todo
@@ -43,7 +87,7 @@
 - Rutas (admin general): `GET /api/admin/cronograma-autopilot`, `POST …/skip`, `POST …/run-today`. Test: `node scripts/test-auto-notices.js`.
 
 ### 238. 🧭 Centro de avisos + 📏 Revisión semanal (réplica RECORTADA del #118a de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica
-**Estado: rama `fase2-t6`, SIN commitear. Llave `notifCenter` (las dos secciones). Solo admin general.**
+**Estado: rama `fase2-t6` (resguardo `2406d57`, todavía no en `main`; corregido en #238b/#239b). Llave `notifCenter` (las dos secciones). Solo admin general.**
 - **Centro de avisos:** foto de todos los clientes por segmento (nuevo / activo / enfriando / inactivo / perdido / lejano /
   olvidado) y "qué le toca hoy a quién" según los 14 pasos del recorrido. Lecturas acotadas (3 consultas, `maxTimeMS` 20 s, foto
   guardada 10 min).

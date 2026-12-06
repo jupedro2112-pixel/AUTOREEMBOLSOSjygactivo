@@ -187,7 +187,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   motor cree algo con bono / fichas ni "propuestas" de un clic sin que el owner lo pida** (los bonos automáticos están apagados).
   Un envío automático nuevo va con fila única en `AutoNoticeLog` (una vez entre instancias; una fila `claimed` vieja no se
   reintenta), lotes de a uno (goteo: el siguiente se crea cuando el anterior terminó — no crear todos juntos, el corte en la base solo no alcanza), llave leída con `isOnFresh` antes de cada uno, horario argentino y dentro de `AN_FEATURES` / `AN_SENDER` (así lo
-  alcanza el freno `_anCut`, que pone `recipients.delivery:'cut'`). No renombrar los comentarios `// ===== #238 CENTRO DE AVISOS` /
+  alcanza el freno `_anCut`, que pone `recipients.delivery:'cut'`). #238b/#239b: un solo envío automático a la vez (turno `slot-send`:
+  el que no lo consigue sale, no espera), topes recontados antes de CADA lote, y el corte es DEFINITIVO para el día (se relee la
+  fila, no solo la llave): no sacar ninguna de las tres cosas ni cortar lotes por firma sola. No renombrar los comentarios `// ===== #238 CENTRO DE AVISOS` /
   `// ===== fin #238 CENTRO DE AVISOS + #239 PILOTO AUTOMÁTICO =====`. La Revisión semanal solo recomienda: no aplica cambios.
   Detalle en `docs/ARCHITECTURE.md` §16. Test: `node scripts/test-auto-notices.js`.
 - **Bono general de carga (#224, réplica #267/#268/#270 de BUFFALOGIROX):** `Config['generalDepositBonus']` (COMANDOS, fecha de fin

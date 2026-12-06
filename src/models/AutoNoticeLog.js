@@ -5,6 +5,7 @@
  *   'ap-YYYY-MM-DD'   el aviso del piloto de ese día (enviado / salteado y por qué / cortado / error)
  *   'nc-YYYY-MM-DD'   los avisos sin regalo del recorrido de ese día
  *   'wr-YYYY-MM-DD'   la revisión semanal de la semana que empieza ese lunes
+ *   'slot-send'       el TURNO de envío: a lo sumo un envío automático en curso entre las dos funciones y todas las instancias
  * El índice único de `key` es lo que hace que DOS instancias no manden dos veces lo mismo: la que logra insertar la fila
  * (estado 'claimed') es la única que sigue; la otra recibe E11000 y sale. Si la instancia muere a mitad, la fila queda
  * 'claimed' y ese día NO se reintenta solo (falla hacia "no manda", nunca hacia "manda dos veces").
@@ -16,6 +17,7 @@ const AUTO_NOTICE_LOG_TTL_SECONDS = 180 * 24 * 3600;
 
 const autoNoticeLogSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true },
+  kind: { type: String, enum: ['send', 'review', 'lock'], default: 'send' }, // 'send' = envío de un día · 'review' = revisión semanal · 'lock' = turno de envío
   feature: { type: String, enum: ['autopilot', 'notifCenter'], required: true },
   dayKey: { type: String, required: true },                 // día ARGENTINO de la decisión
   status: { type: String, enum: ['claimed', 'sent', 'skipped', 'cut', 'error', 'done'], default: 'claimed' },
@@ -25,6 +27,9 @@ const autoNoticeLogSchema = new mongoose.Schema({
   recipients: { type: Number, default: 0 },
   batchIds: { type: [String], default: [] },                // lotes (NotifBatch) creados
   detail: { type: mongoose.Schema.Types.Mixed, default: null }, // cuentas de la audiencia, título, grupo, pasos…
+  planned: { type: Number, default: 0 },                    // a cuántos se pensaba mandar al empezar
+  cut: { type: mongoose.Schema.Types.Mixed, default: null },  // si se cortó: { done, cut, inFlight, notCreated }
+  scanLast: { type: String, default: null },                // hasta qué cliente (_id) se miró, si había más de los que se miran de una vez
   at: { type: Date, default: Date.now },
   endedAt: { type: Date, default: null }
 });

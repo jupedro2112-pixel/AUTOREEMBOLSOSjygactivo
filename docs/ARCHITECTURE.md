@@ -1583,14 +1583,22 @@ audienceType:'list'` fijos (lo que le pasen no pisa esos campos). El bloque no l
 - Config: `Config['notifcenter'] = { monthlyCap (2–31, 8), journeyAuto (false) }`, `Config['weeklyreview']` (último informe).
 
 ### 16.3 Envío (común a los dos motores)
-1. Llave con memoria (`isOn`) → horario → candado del día (`_anClaim`: insertar la fila; E11000 = lo tiene otra instancia).
+1. Llave con memoria (`isOn`) → horario → ¿ya existe la fila del día? → **turno de envío** (`_anSlotTake`, fila única `slot-send`:
+   a lo sumo UN envío automático en curso entre las dos funciones y todas las instancias; el que no lo consigue sale con `busy`
+   SIN tomar su día y prueba en el próximo pase; latido cada ~20 s, vencido a los 5 min) → candado del día (`_anClaim`: insertar la
+   fila; E11000 = lo tiene otra instancia). El turno se devuelve al terminar (`_anSlotFree`).
 2. Llave SIN memoria (`isOnFresh`) → configuración estricta (`_anCfgStrict`, tira si la base no contesta) → audiencia.
 3. `_anSend` — GOTEO: lotes de `AN_CHUNK` (1.000) DE A UNO. Antes de cada lote: espera a que el anterior tenga `sendDone`
    (`_anWaitBatchDone`, sondeo cada 3 s, máximo 15 min; si no termina, no sigue), relee la llave sin memoria y el horario / tilde;
    crea el lote con `_createNotifBatchFromBody` firmado `sistema:piloto` / `sistema:centro-avisos`; anota `batchIds` y destinatarios.
    Lo que todavía no salió no está en ningún lote: ese es el freno que no depende de ganarle una escritura al motor de lotes.
    Las rutas "mandar ahora" esperan el resultado 8 s (`_anRouteWait`) y si sigue contestan `{ started:true }`.
-4. `_anEnd` cierra la fila solo si sigue `claimed` (no pisa un corte).
+   Antes de CADA lote, en este orden: sostener el turno (`_anSlotHold`) → releer la FILA (si ya no está `claimed`, el día terminó:
+   apagar y volver a prender no reanuda) → llave sin memoria → horario / tilde → **recontar** `_anLoteCounts` y sacar de la tanda a
+   quien ya figura en un lote de hoy o llegó al tope del mes → `_anListSafe` (usernames que solo difieren en mayúsculas). Después de
+   crear el lote se relee la fila y el tilde: si el corte llegó en el medio, se corta ese lote ya. Cualquier lectura que falle frena
+   con su propio texto (no dice "la llave se apagó").
+4. `_anEnd` cierra la fila solo si sigue `claimed` (no pisa un corte) y devuelve lo que la fila dice.
 La entrega (push, chat) la hace el motor de lotes existente, sin cambios.
 
 **Topes por cliente** (`_anLoteCounts`, una agregación sobre `NotifBatch` desde el 1° del mes): 1 lote por día y `monthlyCap` por
@@ -1601,10 +1609,15 @@ mes, contando todos los lotes con destinatarios. No cuentan los push de "Redacta
 últimos 3 días; 17:00–18:59; exige `journeyAuto`.
 
 ### 16.4 Freno de mano
-`_anCut(feature)` pone `recipients.delivery:'cut'` a los pendientes (`delivery:null`) de los lotes de esa función que no
-terminaron: el motor de lotes solo reclama `delivery:null`, así que corta en TODAS las instancias. Lo disparan: el hook
-`onFeaturesChanged` al apagar la llave (ya, +35 s, +70 s, solo si sigue apagada leída sin memoria), el vigía `_anFlagWatch` de
-cada instancia (20 s, cuando ve pasar la llave de prendida a apagada), apagar el tilde `journeyAuto` y el final de `_anSend`.
+`_anCut(feature)` hace dos cosas. (1) **Definitivo:** pasa a `cut` las filas `claimed` de la función (escritura atómica sobre un
+documento chico) — `_anSend` relee la fila, así que ese día no se reanuda aunque la llave o el tilde vuelvan a prenderse. (2) Pone
+`recipients.delivery:'cut'` a los pendientes (`delivery:null`) y a los `sending` de los lotes ANOTADOS en las filas de la función y
+firmados por ella (los dos filtros: un lote de una persona no se corta aunque se llame igual que el sistema). Un `sending` que de
+verdad está saliendo termina igual y el motor de lotes pisa el valor con el resultado real; uno huérfano de una instancia caída
+queda cortado (sin esto el motor lo reenviaba a los 10 min). Después `_anCutStats` anota en la fila (`cut`) cuántos se procesaron,
+cuántos se cortaron y cuántos no llegaron a un lote. Sobre los pendientes: el motor de lotes solo reclama `delivery:null`, así que corta en TODAS las instancias. Lo disparan: el hook
+`onFeaturesChanged` al apagar la llave (ya, +35 s, +70 s, +3 min, solo si sigue apagada leída sin memoria), el vigía `_anFlagWatch` de
+cada instancia (20 s, cuando ve pasar la llave de prendida a apagada), apagar el tilde `journeyAuto` (con las mismas repeticiones, solo si sigue apagado) y `_anSend` cuando ve la fila cortada, la llave apagada o el tilde apagado.
 Se hace lote por lote con `maxTimeMS` 4 s y 4 intentos: esa escritura compite con el motor de lotes sobre el mismo documento y
 puede perder muchas veces seguidas (medido: 41–46 s con lotes de 5.000). Por eso NO es la única defensa: el goteo de §16.3
 limita lo que puede salir después de apagar al lote en curso (≤ 1.000). El panel muestra esos destinatarios como "✋ cortado".
@@ -1622,5 +1635,13 @@ limita lo que puede salir después de apagar al lote en curso (≤ 1.000). El pa
 - Una fila `claimed` vieja (instancia caída a mitad) NO se reintenta: es a propósito.
 - No volver a crear todos los lotes juntos ni agrandar `AN_CHUNK` sin medir el freno con dos instancias: el corte en la base solo no alcanza.
 - `'cut'` es un valor nuevo de `recipients.delivery`: quien cuente entregas tiene que tratarlo como "no enviado".
-- Se leen hasta `AN_SCAN_MAX` (60.000) clientes por pasada; con más, el registro lo marca (`scanTruncated`).
+- Se leen hasta `AN_SCAN_MAX` (60.000) clientes por pasada, en orden de `_id`; con más, el registro lo marca (`scanTruncated`) y la
+  pasada siguiente arranca donde terminó esta (`scanLast` de la fila) y da la vuelta (`_anScanUsers`).
+- **Qué garantiza el tope de 1 por día:** un lote AUTOMÁTICO nunca incluye a quien ya figura en otro lote de ese día. No cubre un lote
+  que una persona manda después, ni uno creado en el instante entre el recuento y la creación, ni los push de "Redactar" / reglas viejas.
+- Las filas llevan `kind`: `send` (un día de envío), `review` (revisión semanal), `lock` (el turno). Todo listado o corte filtra `kind:'send'`.
+- El recorrido NO mira las Alertas de estafa (#232 no guarda marcas por cliente).
+- Revisión semanal: semanas por día calendario argentino (hoy no entra); "regalado" usa `SORTEO_GIFT_TYPES` / `SORTEO_GIFT_SOURCES`
+  (definidas más abajo en `server.js`: se usan solo dentro de funciones) + giros de ruleta acreditados, sin la Transaction
+  `daily_roulette`; los lotes del mismo nombre y día se miden como uno.
 - Test: `node scripts/test-auto-notices.js` (con control de mutación).

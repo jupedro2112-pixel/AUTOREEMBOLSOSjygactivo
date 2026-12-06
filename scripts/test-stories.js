@@ -457,7 +457,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('panel: menú con la llave y solo admin general; secciones presentes', /data-section="stories" data-feature="stories" data-admin-only="1" style="display:none"/.test(ah) && /data-section="cronohist" data-feature="stories" data-admin-only="1" style="display:none"/.test(ah) && /id="storiesSection"/.test(ah) && /id="cronohistSection"/.test(ah));
     t('panel: entrar a la sección exige admin general + llave prendida', /if \(section === 'stories' \|\| section === 'cronohist'\) \{\n\s+if \(currentAdmin\?\.role !== 'admin'\)[^\n]+\n\s+if \(!_featureOnOrToast\('stories', 'Historias'\)\) return;/.test(adm));
     t('panel: el campo del bono no deja pasar de 30', /id="stBonusPct"[^>]*max="30"/.test(ah));
-    t('panel: versión del SW del panel v105', /CACHE_VERSION = 'v105'/.test(asw));
+    t('panel: versión del SW del panel v106', /CACHE_VERSION = 'v106'/.test(asw));
     const dups = (s) => { const m = s.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const c = {}; m.forEach((x) => { const n = x.split(' ').pop(); c[n] = (c[n] || 0) + 1; }); return Object.keys(c).filter((k) => c[k] > 1); };
     t('sin funciones duplicadas en server.js ni en admin.js', dups(srv).length === 0 && dups(adm).length === 0);
   }

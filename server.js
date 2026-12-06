@@ -28626,6 +28626,9 @@ const AN_SENDER = { autopilot: 'sistema:piloto', notifCenter: 'sistema:centro-av
 const AN_LABEL = { autopilot: 'El Piloto automático', notifCenter: 'El Centro de avisos' };
 const AN_CFG_KEY = 'notifcenter', WR_CFG_KEY = 'weeklyreview';
 const AN_CUT_TRY_MS = 4000, AN_CUT_TRIES = 4; // cada intento de corte de un lote
+const AN_CUT_SWEEPS_MS = [35000, 70000, 180000]; // repeticiones del corte
+const AN_SLOT_KEY = 'slot-send', AN_SLOT_STALE_MS = 5 * 60 * 1000, AN_SLOT_BEAT_MS = 20 * 1000; // turno ÚNICO de envío entre las dos funciones y todas las instancias
+const _anInst = Math.random().toString(36).slice(2, 10); // identifica a ESTA instancia en el turno de envío
 const AN_QUERY_MS = 20000;   // tope de tiempo de cada consulta del bloque
 const AN_SCAN_MAX = 60000;   // clientes que se leen como mucho en una pasada
 const AN_CHUNK = 1000;       // destinatarios por lote. Salen DE A UNO: el siguiente se crea recién cuando el anterior terminó de salir
@@ -28633,8 +28636,8 @@ const AN_DRIP_POLL_MS = 3000, AN_DRIP_MAX_MS = 15 * 60 * 1000; // espera a que e
 const AN_ROUTE_WAIT_MS = 8000; // "mandar ahora": la ruta contesta a lo sumo en este tiempo; el envío sigue y queda en el registro
 const AN_MAX_PER_DAY = NOTIF_BATCH_MAX_RECIPIENTS; // destinatarios por día por función
 const NC_JOURNEY_HOUR = 17, NC_JOURNEY_HOUR_END = 19;
-const WR_GIFT_TX_TYPES = ['bonus', 'refund', 'fire_reward'];
-const WR_MAX_BATCHES = 60;
+const WR_MAX_BATCHES = 400;   // lotes (documentos) que se leen de la semana medida
+const WR_MAX_LOTES = 60;      // lotes LÓGICOS (mismo nombre + mismo día: el goteo del piloto es UNO) que se miden
 const WR_FORCE_GAP_MS = 5 * 60 * 1000;
 
 // Rutas del panel: sesión → rol (solo admin general) → llave. `fresh` = leer la llave sin memoria (rutas que mandan o guardan).
@@ -28652,7 +28655,7 @@ function _anNormCfg(c) {
 }
 // Lectura ESTRICTA de la configuración (tope mensual + tilde del recorrido): si la base no contesta, TIRA y no se manda nada.
 async function _anCfgStrict() { return _anNormCfg(await Config.get(AN_CFG_KEY, null)); }
-const _anLogPublic = (l) => ({ key: l.key, feature: l.feature, dayKey: l.dayKey, status: l.status, reason: l.reason || '', by: l.by || 'motor', manual: !!l.manual, recipients: l.recipients || 0, batches: (l.batchIds || []).length, detail: l.detail || null, at: l.at, endedAt: l.endedAt || null });
+const _anLogPublic = (l) => ({ planned: l.planned || 0, cut: l.cut || null, key: l.key, feature: l.feature, dayKey: l.dayKey, status: l.status, reason: l.reason || '', by: l.by || 'motor', manual: !!l.manual, recipients: l.recipients || 0, batches: (l.batchIds || []).length, detail: l.detail || null, at: l.at, endedAt: l.endedAt || null });
 
 // Cuántos lotes recibió cada cliente: en el mes (m), hoy (d) y en los últimos 3 días contando hoy (r). Cuenta TODOS los lotes
 // con destinatarios (a mano, cronograma, Sorteos, piloto, recorrido). Una sola agregación acotada por fecha (índice `sentAt`).
@@ -28674,27 +28677,109 @@ async function _anLoteCounts(now) {
 // base ⇒ vale para todas las instancias: el motor de lotes solo toma destinatarios con `delivery:null`.
 async function _anCut(feature, why) {
   const sentBy = AN_SENDER[feature]; if (!sentBy) return 0;
-  const q = { sentBy, sendDone: { $ne: true }, recipients: { $elemMatch: { delivery: null } } };
+  const now = new Date(); const reason = String(why || 'cortado').slice(0, 300);
+  // 1) DEFINITIVO y atómico: la fila del día deja de estar 'claimed'. `_anSend` la relee antes de cada lote, así que volver a
+  //    prender la llave (o el tilde) NO reanuda el envío de ese día. Es una escritura sobre un documento chico: no compite con nadie.
+  await AutoNoticeLog.updateMany({ feature, kind: 'send', status: 'claimed' }, { $set: { status: 'cut', reason, endedAt: now } });
+  // 2) Lo que ya estaba en un lote y no salió. Solo lotes anotados en las filas de la función Y firmados por ella: un lote de una
+  //    persona no se corta aunque alguien se llamara igual que el sistema.
+  const rowIds = await _anRowBatchIds(feature);
+  if (!rowIds.length) return 0;
+  const q = { id: { $in: rowIds }, sentBy, sendDone: { $ne: true }, recipients: { $elemMatch: { $or: [{ delivery: null }, { delivery: 'sending' }] } } };
   const ids = (await NotifBatch.find(q).select('id').limit(500).maxTimeMS(AN_QUERY_MS).lean()).map((b) => b.id);
-  if (!ids.length) return 0;
-  const now = new Date();
   // Lote por lote, con tope de tiempo y reintentos: el motor de lotes escribe todo el tiempo sobre esos mismos documentos y un
   // corte que queda esperando no puede frenar al resto (medido en el e2e: una escritura única colgada 45 s).
   let failed = 0;
   await Promise.all(ids.map(async (id) => {
     for (let i = 0; i < AN_CUT_TRIES; i++) {
-      try { await NotifBatch.updateOne({ id, sentBy }, { $set: { 'recipients.$[p].delivery': 'cut', 'recipients.$[p].deliveryAt': now } }, { arrayFilters: [{ 'p.delivery': null }], maxTimeMS: AN_CUT_TRY_MS }); return; }
-      catch (e) { if (i === AN_CUT_TRIES - 1) { failed++; logger.error(`[avisos-auto] ${feature}: NO se pudo cortar el lote ${id}: ${e.message}`); } }
+      try {
+        await NotifBatch.updateOne({ id, sentBy }, { $set: { 'recipients.$[p].delivery': 'cut', 'recipients.$[p].deliveryAt': now } }, { arrayFilters: [{ 'p.delivery': null }], maxTimeMS: AN_CUT_TRY_MS });
+        // También los 'sending'. Uno que de verdad está saliendo en este instante termina igual y el motor de lotes PISA este valor
+        // con el resultado real (su escritura final no mira el estado). Uno que quedó a medias porque su instancia se cayó no lo pisa
+        // nadie: sin esto, el motor lo reenviaría a los 10 min con la llave apagada. De esos no se sabe si llegaron.
+        await NotifBatch.updateOne({ id, sentBy }, { $set: { 'recipients.$[o].delivery': 'cut', 'recipients.$[o].deliveryAt': now } }, { arrayFilters: [{ 'o.delivery': 'sending' }], maxTimeMS: AN_CUT_TRY_MS });
+        return;
+      } catch (e) { if (i === AN_CUT_TRIES - 1) { failed++; logger.error(`[avisos-auto] ${feature}: NO se pudo cortar el lote ${id}: ${e.message}`); } }
     }
   }));
-  await AutoNoticeLog.updateMany({ feature, batchIds: { $in: ids } }, { $set: { status: 'cut', reason: String(why || 'cortado').slice(0, 300), endedAt: now } }).catch(() => {});
-  logger.warn(`[avisos-auto] ${feature}: CORTADO (${why}) — ${ids.length - failed} de ${ids.length} lote/s con destinatarios pendientes`);
+  // Un día que ya figuraba 'sent' pero cuyo último lote todavía estaba saliendo: también queda como cortado.
+  if (ids.length) await AutoNoticeLog.updateMany({ feature, kind: 'send', status: 'sent', batchIds: { $in: ids } }, { $set: { status: 'cut', reason, endedAt: now } }).catch(() => {});
+  await _anCutStats(feature).catch(() => {});
+  if (ids.length) logger.warn(`[avisos-auto] ${feature}: CORTADO (${why}) — ${ids.length - failed} de ${ids.length} lote/s con destinatarios pendientes`);
   return ids.length - failed;
+}
+// Ids de los lotes anotados en las filas recientes (hoy y ayer) de la función.
+async function _anRowBatchIds(feature) {
+  const since = _schedArtKey(new Date(Date.now() - 2 * 86400000));
+  const rows = await AutoNoticeLog.find({ feature, kind: 'send', dayKey: { $gte: since } }).select('batchIds').limit(10).maxTimeMS(AN_QUERY_MS).lean();
+  return [...new Set(rows.flatMap((r) => r.batchIds || []))];
+}
+// Que el registro diga la verdad de un día cortado: de lo planeado, cuánto se procesó, cuánto se cortó y cuánto no llegó a un lote.
+async function _anCutStats(feature) {
+  const since = _schedArtKey(new Date(Date.now() - 2 * 86400000));
+  const rows = await AutoNoticeLog.find({ feature, kind: 'send', status: 'cut', dayKey: { $gte: since } }).select('key batchIds planned').limit(5).maxTimeMS(AN_QUERY_MS).lean();
+  for (const r of rows) {
+    const o = { done: 0, cut: 0, inFlight: 0, notCreated: 0, at: new Date() }; let total = 0;
+    if ((r.batchIds || []).length) {
+      const bs = await NotifBatch.find({ id: { $in: r.batchIds } }).select('recipients.delivery').limit(100).maxTimeMS(AN_QUERY_MS).lean();
+      for (const b of bs) for (const x of b.recipients || []) { total++; if (x.delivery === 'cut') o.cut++; else if (x.delivery == null || x.delivery === 'sending') o.inFlight++; else o.done++; }
+    }
+    o.notCreated = Math.max(0, (Number(r.planned) || 0) - total);
+    await AutoNoticeLog.updateOne({ key: r.key }, { $set: { cut: o } });
+  }
+}
+// TURNO ÚNICO DE ENVÍO (fila única `slot-send`): en todo momento, a lo sumo UN envío automático en curso entre las dos funciones y
+// todas las instancias. El que no lo consigue NO espera: sale ('busy') y prueba en su próximo pase. Con latido; uno sin latido
+// hace AN_SLOT_STALE_MS (instancia caída) se puede tomar, de forma condicional a lo leído.
+async function _anSlotTake(holder, feature, dayKey) {
+  const now = new Date();
+  try { await AutoNoticeLog.create({ key: AN_SLOT_KEY, kind: 'lock', feature, dayKey, status: 'claimed', by: holder, at: now }); return true; }
+  catch (e) { if (!e || e.code !== 11000) throw e; }
+  const cur = await AutoNoticeLog.findOne({ key: AN_SLOT_KEY }).select('by at').maxTimeMS(AN_QUERY_MS).lean();
+  if (!cur || now.getTime() - new Date(cur.at).getTime() < AN_SLOT_STALE_MS) return false;
+  const r = await AutoNoticeLog.updateOne({ key: AN_SLOT_KEY, by: cur.by, at: cur.at }, { $set: { by: holder, feature, dayKey, at: now } });
+  return !!(r && r.matchedCount === 1);
+}
+// Latido. false = el turno ya no es de este envío (o no se pudo escribir): el que llama deja de mandar.
+async function _anSlotHold(holder) {
+  try { const r = await AutoNoticeLog.updateOne({ key: AN_SLOT_KEY, by: holder }, { $set: { at: new Date() } }); return !!(r && r.matchedCount === 1); }
+  catch (_) { return false; }
+}
+const _anSlotFree = (holder) => AutoNoticeLog.deleteOne({ key: AN_SLOT_KEY, by: holder }).catch(() => {});
+// La audiencia por lista se resuelve SIN distinguir mayúsculas: si existen "Juan" y "juan", pedir uno trae a los dos. Acá se saca
+// de la tanda a todo username que, comparado así, traiga a alguien que no está en la tanda (ninguno de los dos recibe el aviso).
+async function _anListSafe(part) {
+  if (!part.length) return part;
+  const rows = await User.find({ role: 'user', username: { $in: part.map((u) => u.username) } }).collation({ locale: 'en', strength: 2 }).select('id username').maxTimeMS(AN_QUERY_MS).lean();
+  const mine = new Set(part.map((u) => u.id)); const bad = new Set();
+  for (const r of rows) if (!mine.has(r.id)) bad.add(String(r.username).toLowerCase());
+  return bad.size ? part.filter((u) => !bad.has(String(u.username).toLowerCase())) : part;
+}
+// Clientes a mirar, en orden ESTABLE (`_id`). Si hay más de AN_SCAN_MAX, cada pasada que manda arranca donde terminó la anterior
+// (`scanLast` de su fila) y da la vuelta: no quedan siempre afuera los mismos.
+async function _anScanUsers(feature, extra, select) {
+  const q = Object.assign({ role: 'user', isBlocked: { $ne: true }, isActive: { $ne: false } }, extra || {});
+  let from = null;
+  try { const last = await AutoNoticeLog.findOne({ feature, kind: 'send', scanLast: { $ne: null } }).sort({ dayKey: -1 }).select('scanLast').maxTimeMS(AN_QUERY_MS).lean(); from = (last && last.scanLast) || null; } catch (_) { from = null; }
+  const run = (f, n) => User.find(Object.assign({}, q, f)).select(select).sort({ _id: 1 }).limit(n).maxTimeMS(AN_QUERY_MS).lean();
+  let rows = await run(from ? { _id: { $gt: from } } : {}, AN_SCAN_MAX + 1);
+  let truncated = rows.length > AN_SCAN_MAX; rows = rows.slice(0, AN_SCAN_MAX);
+  if (from && !truncated) {
+    const more = await run({ _id: { $lte: from } }, AN_SCAN_MAX + 1 - rows.length);
+    if (rows.length + more.length > AN_SCAN_MAX) truncated = true;
+    rows = rows.concat(more).slice(0, AN_SCAN_MAX);
+  }
+  return { rows, truncated, scanLast: truncated && rows.length ? String(rows[rows.length - 1]._id) : null };
 }
 // Barrido diferido / de otra instancia: solo si la llave, leída sin memoria, está apagada EN ESE MOMENTO.
 async function _anCutIfOff(feature, why) {
   let on; try { on = await featureFlags.isOnFresh(feature); } catch (_) { return 0; }
   return on === false ? _anCut(feature, why) : 0;
+}
+// Repetición del corte por el tilde del recorrido: solo si el tilde, leído de la base, sigue apagado.
+async function _anCutIfTildeOff(why) {
+  let c; try { c = await _anCfgStrict(); } catch (_) { return 0; }
+  return c.journeyAuto === false ? _anCut('notifCenter', why) : 0;
 }
 const _anLastOn = { autopilot: null, notifCenter: null }; // lo último que ESTA instancia vio de cada llave
 onFeaturesChanged(async (info, by) => {
@@ -28705,7 +28790,7 @@ onFeaturesChanged(async (info, by) => {
     if (info.after[f]) continue;
     const n = await _anCut(f, 'llave apagada por ' + by);
     logger.info(`[avisos-auto] ${f} apagado por ${by}${n ? `: ${n} lote/s cortados` : ''}`);
-    for (const ms of [35000, 70000]) setTimeout(() => { _anCutIfOff(f, 'llave apagada por ' + by).catch(() => {}); }, ms);
+    for (const ms of AN_CUT_SWEEPS_MS) setTimeout(() => { _anCutIfOff(f, 'llave apagada por ' + by).catch(() => {}); }, ms);
   }
 });
 // Cada 20 s mira las dos llaves con la memoria de 30 s de siempre. Solo si ve pasar una de PRENDIDA a APAGADA corta lo suyo.
@@ -28720,39 +28805,57 @@ setInterval(() => { _anFlagWatch().catch(() => {}); }, 20 * 1000);
 
 // ÚNICO punto del bloque que crea lotes. SIEMPRE sin regalo (`giftType:'none'`, `amount:0`): los campos van después del
 // `Object.assign`, así que ni un `body` con regalo los puede pisar. `okNow()` = ¿sigue permitido mandar? (horario / tilde).
-async function _anSend(feature, logKey, body, usernames, okNow) {
-  const out = { sent: 0, batchIds: [], cut: false, error: null };
+async function _anSend(feature, logKey, holder, body, users, okNow, cap) {
+  const out = { sent: 0, batchIds: [], cut: null, error: null, dropped: 0 };
   const by = { username: AN_SENDER[feature], role: 'admin', userId: null };
-  for (let i = 0; i < usernames.length && i < AN_MAX_PER_DAY; i += AN_CHUNK) {
+  const rowLive = async () => { const r = await AutoNoticeLog.findOne({ key: logKey }).select('status').maxTimeMS(AN_QUERY_MS).lean(); return !!r && r.status === 'claimed'; };
+  const max = Math.min(users.length, AN_MAX_PER_DAY);
+  for (let i = 0; i < max; i += AN_CHUNK) {
     // GOTEO: lo que todavía no salió NO está en ningún lote. Así, apagar la llave frena de verdad aunque el corte en la base
     // (`_anCut`) tarde: a lo sumo termina de salir el lote en curso (≤ AN_CHUNK).
-    if (out.batchIds.length && !(await _anWaitBatchDone(out.batchIds[out.batchIds.length - 1]))) { out.error = 'el lote anterior no terminó de salir: no se siguió'; break; }
-    let on = false; try { on = await featureFlags.isOnFresh(feature); } catch (_) { on = false; }
-    if (!on) { out.cut = true; break; }
-    let ok = false; try { ok = (await okNow()) === true; } catch (_) { ok = false; }
-    if (!ok) { out.error = 'dejó de estar permitido mandar (horario o tilde)'; break; }
-    const b = Object.assign({}, { name: body.name, title: body.title, message: body.message }, { audienceType: 'list', usernames: usernames.slice(i, Math.min(i + AN_CHUNK, AN_MAX_PER_DAY)), mode: 'window', giftType: 'none', amount: 0, validHours: 24 });
+    if (out.batchIds.length && !(await _anWaitBatchDone(out.batchIds[out.batchIds.length - 1], holder))) { out.error = 'el lote anterior no terminó de salir: no se siguió'; break; }
+    if (!(await _anSlotHold(holder))) { out.error = 'se perdió el turno de envío; se frenó'; break; }
+    // La FILA manda: si alguien la cortó (llave o tilde apagados, aunque los hayan vuelto a prender), el día terminó.
+    let live; try { live = await rowLive(); } catch (_) { out.error = 'no se pudo leer el registro; se frenó'; break; }
+    if (!live) { out.cut = 'cortado: el envío de hoy no se reanuda'; break; }
+    let on; try { on = await featureFlags.isOnFresh(feature); } catch (_) { out.error = 'no se pudo leer la llave; se frenó'; break; }
+    if (!on) { out.cut = 'la llave se apagó durante el envío'; break; }
+    let ok; try { ok = await okNow(); } catch (_) { ok = 'no se pudo leer la configuración'; }
+    if (ok !== true) { if (ok === 'tilde') out.cut = 'el tilde del recorrido se apagó durante el envío'; else out.error = 'dejó de estar permitido mandar (' + ok + ')'; break; }
+    // Topes OTRA VEZ, para esta tanda y con lo que hay AHORA en la base (un lote a mano o de la otra función creado mientras
+    // se goteaba): quien ya tiene un lote hoy o llegó al tope del mes, sale.
+    let part = users.slice(i, Math.min(i + AN_CHUNK, max)); const n0 = part.length;
+    try {
+      const counts = await _anLoteCounts(new Date());
+      part = part.filter((u) => { const c = counts.get(u.id) || {}; return (c.d || 0) < apPlan.DAILY_CAP && (c.m || 0) < cap; });
+      part = await _anListSafe(part);
+    } catch (_) { out.error = 'no se pudieron leer los lotes de hoy; se frenó'; break; }
+    out.dropped += n0 - part.length;
+    if (!part.length) continue;
+    const b = Object.assign({}, { name: body.name, title: body.title, message: body.message }, { audienceType: 'list', usernames: part.map((u) => u.username), mode: 'window', giftType: 'none', amount: 0, validHours: 24 });
     const r = await _createNotifBatchFromBody(b, by);
     if (!r || r.http !== 200 || !r.body || !r.body.success) { out.error = String((r && r.body && r.body.error) || 'el lote no se pudo crear').slice(0, 200); break; }
     const n = (r.body.totals && Number(r.body.totals.recipients)) || 0;
     out.batchIds.push(r.body.id); out.sent += n;
     await AutoNoticeLog.updateOne({ key: logKey }, { $push: { batchIds: r.body.id }, $inc: { recipients: n } }).catch(() => {});
+    // El corte pudo llegar mientras se creaba este lote (antes de que su id quedara anotado): se mira de nuevo y se corta ya.
+    let live2 = true; try { live2 = await rowLive(); } catch (_) { live2 = true; }
+    let ok2 = true; try { ok2 = await okNow(); } catch (_) { ok2 = true; }
+    if (!live2) { out.cut = 'cortado durante el envío'; break; }
+    if (ok2 === 'tilde') { out.cut = 'el tilde del recorrido se apagó durante el envío'; break; }
   }
-  // La llave se pudo apagar mientras se creaba el último lote: se corta ya, sin esperar al barrido.
-  if (out.batchIds.length && !out.cut) {
-    let on = true; try { on = await featureFlags.isOnFresh(feature); } catch (_) { on = true; }
-    if (on === false) { out.cut = true; await _anCut(feature, 'llave apagada durante el envío').catch(() => {}); }
-  }
+  if (out.cut) await _anCut(feature, out.cut).catch(() => {});
   return out;
 }
 // Espera a que un lote termine de salir (lo marca el motor de lotes). false = no terminó en AN_DRIP_MAX_MS o no se pudo leer.
-async function _anWaitBatchDone(id) {
-  const t0 = Date.now();
+async function _anWaitBatchDone(id, holder) {
+  const t0 = Date.now(); let beat = Date.now();
   for (;;) {
     let b = null; try { b = await NotifBatch.findOne({ id }).select('sendDone').maxTimeMS(AN_QUERY_MS).lean(); } catch (_) { return false; }
     if (!b) return false;
     if (b.sendDone === true) return true;
     if (Date.now() - t0 > AN_DRIP_MAX_MS) return false;
+    if (holder && Date.now() - beat >= AN_SLOT_BEAT_MS) { beat = Date.now(); await _anSlotHold(holder); }
     await new Promise((r) => setTimeout(r, AN_DRIP_POLL_MS));
   }
 }
@@ -28762,14 +28865,18 @@ function _anRouteWait(p) {
   return Promise.race([bg, new Promise((r) => setTimeout(() => r({ started: true }), AN_ROUTE_WAIT_MS))]);
 }
 // Toma el candado del día (fila única). true = esta instancia sigue; false = ya lo tiene / lo decidió otra (o una persona lo salteó).
-async function _anClaim(key, feature, dayKey, by) {
-  try { await AutoNoticeLog.create({ key, feature, dayKey, status: 'claimed', reason: '', by: by || 'motor', at: new Date() }); return true; }
+async function _anClaim(key, feature, dayKey, by, kind) {
+  try { await AutoNoticeLog.create({ key, kind: kind || 'send', feature, dayKey, status: 'claimed', reason: '', by: by || 'motor', at: new Date() }); return true; }
   catch (e) { if (e && e.code === 11000) return false; throw e; }
 }
 // Cierra una fila SOLO si sigue 'claimed' (un corte ya anotado no se pisa).
 async function _anEnd(key, status, reason, extra) {
-  await AutoNoticeLog.updateOne({ key, status: 'claimed' }, { $set: Object.assign({ status, reason: String(reason || '').slice(0, 300), endedAt: new Date() }, extra || {}) }).catch(() => {});
-  return { status, reason };
+  let r = null;
+  try { r = await AutoNoticeLog.updateOne({ key, status: 'claimed' }, { $set: Object.assign({ status, reason: String(reason || '').slice(0, 300), endedAt: new Date() }, extra || {}) }); } catch (_) { r = null; }
+  if (r && r.matchedCount === 1) return { status, reason };
+  // No estaba 'claimed' (la cortaron): se devuelve lo que la fila DICE, no lo que se quiso anotar.
+  let cur = null; try { cur = await AutoNoticeLog.findOne({ key }).select('status reason').maxTimeMS(AN_QUERY_MS).lean(); } catch (_) { cur = null; }
+  return cur ? { status: cur.status, reason: cur.reason } : { status, reason };
 }
 
 // ---- 🤖 PILOTO AUTOMÁTICO ----
@@ -28790,9 +28897,9 @@ async function _apHumanToday(dayKey) {
 }
 // A quién le sale el aviso de hoy: su grupo → con la app y avisos permitidos → bajo el tope del mes → sin lote hoy.
 async function _apAudience(item, now) {
-  const rows = await User.find({ role: 'user', isBlocked: { $ne: true }, isActive: { $ne: false } }).select(NOTIF_BATCH_USER_SELECT).limit(AN_SCAN_MAX + 1).maxTimeMS(AN_QUERY_MS).lean();
-  const c = { scanned: Math.min(rows.length, AN_SCAN_MAX), scanTruncated: rows.length > AN_SCAN_MAX, group: 0, noApp: 0, monthCapped: 0, dayCapped: 0, overMax: 0, recipients: 0 };
-  let users = rows.slice(0, AN_SCAN_MAX).filter((u) => apPlan.rotGroupOf(u.id, item.groups) === item.group); c.group = users.length;
+  const sc = await _anScanUsers('autopilot', null, NOTIF_BATCH_USER_SELECT);
+  const c = { scanned: sc.rows.length, scanTruncated: sc.truncated, group: 0, noApp: 0, monthCapped: 0, dayCapped: 0, overMax: 0, recipients: 0 };
+  let users = sc.rows.filter((u) => apPlan.rotGroupOf(u.id, item.groups) === item.group); c.group = users.length;
   let n = users.length; users = users.filter((u) => _notifChannelOf(u) === 'app' && u.notifPermission !== 'denied'); c.noApp = n - users.length;
   if (users.length) {
     const counts = await _anLoteCounts(now);
@@ -28801,7 +28908,7 @@ async function _apAudience(item, now) {
   }
   if (users.length > AN_MAX_PER_DAY) { c.overMax = users.length - AN_MAX_PER_DAY; users = users.slice(0, AN_MAX_PER_DAY); }
   c.recipients = users.length;
-  return { users, counts: c };
+  return { users: users.map((u) => ({ id: u.id, username: u.username })), counts: c, scanLast: sc.scanLast };
 }
 let _apRunning = false, _apDoneDay = null;
 async function _apTick(opts) {
@@ -28812,8 +28919,12 @@ async function _apTick(opts) {
   if (!apPlan.inSendWindow(now, force)) return { skipped: 'hours' };
   if (!force && _apDoneDay === today) return { skipped: 'done' };
   _apRunning = true;
-  const key = 'ap-' + today;
+  const key = 'ap-' + today, holder = key + '#' + _anInst; let slot = false;
   try {
+    if (await AutoNoticeLog.findOne({ key }).select('key').maxTimeMS(AN_QUERY_MS).lean()) { _apDoneDay = today; return { skipped: 'claimed' }; }
+    // Primero el turno de envío (si el recorrido u otra instancia está mandando, se prueba en el próximo pase), después el día.
+    slot = await _anSlotTake(holder, 'autopilot', today);
+    if (!slot) return { skipped: 'busy' };
     if (!(await _anClaim(key, 'autopilot', today, by))) { _apDoneDay = today; return { skipped: 'claimed' }; }
     _apDoneDay = today;
     try {
@@ -28824,19 +28935,20 @@ async function _apTick(opts) {
       const human = await _apHumanToday(today);
       if (human) return await _anEnd(key, 'skipped', `hoy una persona ya mandó o programó algo masivo en el Cronograma ("${human}"): el piloto no manda`, { detail });
       const aud = await _apAudience(item, now); detail.counts = aud.counts;
-      if (!aud.users.length) return await _anEnd(key, 'skipped', 'no quedó ningún cliente para avisar (sin app, o ya recibieron su aviso de hoy o su tope del mes)', { detail });
-      await AutoNoticeLog.updateOne({ key }, { $set: { detail } }).catch(() => {});
-      const s = await _anSend('autopilot', key, { name: item.name, title: item.title, message: item.message }, aud.users.map((u) => u.username), async () => apPlan.inSendWindow(new Date(), force));
-      logger.info(`[piloto] ${today}: grupo ${item.group + 1}/${item.groups} · ${s.sent} destinatarios · ${s.batchIds.length} lote/s${s.cut ? ' · CORTADO' : ''}${s.error ? ' · ' + s.error : ''}`);
-      if (s.cut) return await _anEnd(key, 'cut', 'la llave se apagó durante el envío');
-      if (!s.sent) return await _anEnd(key, 'error', s.error || 'no se pudo crear el lote');
-      return await _anEnd(key, 'sent', s.error ? 'salió una parte: ' + s.error : item.reason);
+      if (!aud.users.length) return await _anEnd(key, 'skipped', 'no quedó ningún cliente para avisar (sin app, o ya recibieron su aviso de hoy o su tope del mes)', { detail, scanLast: aud.scanLast });
+      await AutoNoticeLog.updateOne({ key }, { $set: { detail, planned: aud.users.length, scanLast: aud.scanLast } }).catch(() => {});
+      const s = await _anSend('autopilot', key, holder, { name: item.name, title: item.title, message: item.message }, aud.users, async () => (apPlan.inSendWindow(new Date(), force) ? true : 'horario'), item.cap);
+      logger.info(`[piloto] ${today}: grupo ${item.group + 1}/${item.groups} · ${s.sent} destinatarios · ${s.batchIds.length} lote/s${s.dropped ? ' · ' + s.dropped + ' sacados al enviar' : ''}${s.cut ? ' · CORTADO' : ''}${s.error ? ' · ' + s.error : ''}`);
+      const extra = { 'detail.dropped': s.dropped };
+      if (s.cut) return await _anEnd(key, 'cut', s.cut, extra);
+      if (!s.sent) return await _anEnd(key, s.error ? 'error' : 'skipped', s.error || 'al momento de enviar ya no quedaba nadie (recibieron otro lote hoy)', extra);
+      return await _anEnd(key, 'sent', s.error ? 'salió una parte: ' + s.error : item.reason, extra);
     } catch (e) {
       logger.warn('[piloto] ' + e.message);
       return await _anEnd(key, 'error', 'no se mandó: ' + e.message);
     }
   } catch (e) { logger.warn('[piloto] candado: ' + e.message); return { error: e.message }; }
-  finally { _apRunning = false; }
+  finally { if (slot) await _anSlotFree(holder); _apRunning = false; }
 }
 setInterval(() => { _apTick().catch(() => {}); }, 60 * 1000);
 
@@ -28846,7 +28958,7 @@ app.get('/api/admin/cronograma-autopilot', authMiddleware, adminMiddleware, _anG
     const now = new Date(); const a = apPlan.artParts(now); const cur = a.dayKey.slice(0, 7);
     const months = [cur, apPlan.monthAdd(cur, 1)].map((m) => ({ month: m, groups: apPlan.groupsFor(m, cfg.monthlyCap),
       items: apPlan.monthItems(m, { cap: cfg.monthlyCap }).map((i) => ({ dayKey: i.dayKey, day: i.day, dow: i.dow, time: i.time, reason: i.reason, special: i.special, group: i.group + 1, groups: i.groups, title: i.title, message: i.message, idea: i.idea })) }));
-    const logs = await AutoNoticeLog.find({ feature: 'autopilot' }).sort({ dayKey: -1 }).limit(60).maxTimeMS(AN_QUERY_MS).lean();
+    const logs = await AutoNoticeLog.find({ feature: 'autopilot', kind: 'send' }).sort({ dayKey: -1 }).limit(60).maxTimeMS(AN_QUERY_MS).lean();
     res.set('Cache-Control', 'no-store');
     res.json({ success: true, today: a.dayKey, hourNow: a.hour, config: { cap: cfg.monthlyCap, dailyCap: apPlan.DAILY_CAP, time: `${apPlan.SEND_HOUR}:00`, until: `${apPlan.SEND_HOUR_END}:00`, manualFrom: `${apPlan.ALLOWED_HOUR_MIN}:00`, maxPerDay: AN_MAX_PER_DAY },
       legacyNotifs: await featureFlags.isOn('legacyNotifs'), months, log: logs.map(_anLogPublic) });
@@ -28865,7 +28977,7 @@ app.post('/api/admin/cronograma-autopilot/skip', authMiddleware, adminMiddleware
       logger.info(`[piloto] ${req.user.username} volvió a permitir el aviso del ${dayKey}`);
       return res.json({ success: true, skipped: false });
     }
-    try { await AutoNoticeLog.create({ key, feature: 'autopilot', dayKey, status: 'skipped', manual: true, reason: 'salteado a mano por ' + req.user.username, by: req.user.username, at: new Date(), endedAt: new Date() }); }
+    try { await AutoNoticeLog.create({ key, kind: 'send', feature: 'autopilot', dayKey, status: 'skipped', manual: true, reason: 'salteado a mano por ' + req.user.username, by: req.user.username, at: new Date(), endedAt: new Date() }); }
     catch (e) { if (e && e.code === 11000) return res.status(409).json({ error: 'Ese día ya está decidido (enviado, salteado o en curso).' }); throw e; }
     logger.info(`[piloto] ${req.user.username} salteó el aviso del ${dayKey}`);
     res.json({ success: true, skipped: true });
@@ -28876,7 +28988,7 @@ app.post('/api/admin/cronograma-autopilot/run-today', authMiddleware, adminMiddl
   try {
     if (!apPlan.inSendWindow(new Date(), true)) return res.status(409).json({ error: `Fuera de horario: los avisos solo salen de ${apPlan.ALLOWED_HOUR_MIN}:00 a ${apPlan.SEND_HOUR_END}:00 (hora argentina).` });
     const r = await _anRouteWait(_apTick({ force: true, by: req.user.username }));
-    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'claimed' ? 'El aviso de hoy ya está decidido (enviado, salteado o en curso): sale una sola vez por día.' : 'No se pudo mandar ahora (' + r.skipped + ').' });
+    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'busy' ? 'Ahora mismo hay otro envío automático en curso (el recorrido del Centro de avisos u otra instancia). Probá en unos minutos.' : r.skipped === 'claimed' ? 'El aviso de hoy ya está decidido (enviado, salteado o en curso): sale una sola vez por día.' : 'No se pudo mandar ahora (' + r.skipped + ').' });
     res.json({ success: true, result: r });
   } catch (e) { logger.error('POST /api/admin/cronograma-autopilot/run-today: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
 });
@@ -28886,15 +28998,16 @@ app.post('/api/admin/cronograma-autopilot/run-today', authMiddleware, adminMiddl
 // los últimos 3 días no entra a ningún paso (así un paso que se ofrece 3 días seguidos no lo contacta dos veces).
 async function _ncScan(now, cap) {
   const since = new Date(now.getTime() - (retentionJourney.MAX_DAYS + 1) * 86400000), since90 = new Date(now.getTime() - 90 * 86400000);
-  const [rows, agg, counts] = await Promise.all([
-    User.find({ role: 'user', isBlocked: { $ne: true }, isActive: { $ne: false }, createdAt: { $lte: new Date(now.getTime() - 86400000) } }).select(NOTIF_BATCH_USER_SELECT + ' createdAt').limit(AN_SCAN_MAX + 1).maxTimeMS(AN_QUERY_MS).lean(),
+  const [sc, agg, counts] = await Promise.all([
+    _anScanUsers('notifCenter', { createdAt: { $lte: new Date(now.getTime() - 86400000) } }, NOTIF_BATCH_USER_SELECT + ' createdAt'),
     Transaction.aggregate([{ $match: Object.assign({ timestamp: { $gte: since } }, SCHED_ADAPTER.realDepositMatch()) }, { $group: { _id: '$userId', n: { $sum: 1 }, last: { $max: '$timestamp' }, total: { $sum: '$amount' },
       n90: { $sum: { $cond: [{ $gte: ['$timestamp', since90] }, 1, 0] } }, total90: { $sum: { $cond: [{ $gte: ['$timestamp', since90] }, '$amount', 0] } } } }]).option({ maxTimeMS: AN_QUERY_MS, allowDiskUse: true }),
     _anLoteCounts(now)
   ]);
   const dep = new Map(agg.map((x) => [x._id, x]));
   const segments = {}; const steps = new Map();
-  for (const u of rows.slice(0, AN_SCAN_MAX)) {
+  const rows = sc.rows;
+  for (const u of rows) {
     const d = dep.get(u.id);
     const st = { createdAt: u.createdAt, deposits: d ? d.n : 0, lastDepositAt: d ? d.last : null, avgDeposit: d ? (d.n90 ? d.total90 / d.n90 : d.total / d.n) : 0 };
     const c = retentionJourney.classify(st, now); segments[c.segment] = (segments[c.segment] || 0) + 1;
@@ -28904,12 +29017,12 @@ async function _ncScan(now, cap) {
     if ((lc.r || 0) > 0) g.excluded.recent++;
     else if (p.auto && (_notifChannelOf(u) === 'none' || u.notifPermission === 'denied')) g.excluded.noChannel++;
     else if (p.auto && (lc.m || 0) >= cap) g.excluded.monthCap++;
-    else g.users.push({ username: u.username, tier: p.tier, amount: p.amount });
+    else g.users.push({ id: u.id, username: u.username, tier: p.tier, amount: p.amount });
     steps.set(p.step.id, g);
   }
-  return { at: now.toISOString(), total: Math.min(rows.length, AN_SCAN_MAX), truncated: rows.length > AN_SCAN_MAX, segments, steps: [...steps.values()] };
+  return { at: now.toISOString(), total: rows.length, truncated: sc.truncated, scanLast: sc.scanLast, segments, steps: [...steps.values()] };
 }
-let _ncPreview = { at: 0, v: null };
+let _ncPreview = { at: 0, v: null }, _ncPreviewP = null;
 let _ncRunning = false, _ncDoneDay = null;
 // Motor del recorrido: SOLO los pasos sin regalo (`step.auto`), y solo con el tilde propio prendido.
 async function _ncJourneyTick(opts) {
@@ -28921,31 +29034,37 @@ async function _ncJourneyTick(opts) {
   if (!hoursOk(now)) return { skipped: 'hours' };
   if (!force && _ncDoneDay === today) return { skipped: 'done' };
   _ncRunning = true;
-  const key = 'nc-' + today;
+  const key = 'nc-' + today, holder = key + '#' + _anInst; let slot = false;
   try {
     const cfg = await _anCfgStrict();
     if (!cfg.journeyAuto) return { skipped: 'auto_off' };
+    if (await AutoNoticeLog.findOne({ key }).select('key').maxTimeMS(AN_QUERY_MS).lean()) { _ncDoneDay = today; return { skipped: 'claimed' }; }
+    slot = await _anSlotTake(holder, 'notifCenter', today);
+    if (!slot) return { skipped: 'busy' };
     if (!(await _anClaim(key, 'notifCenter', today, by))) { _ncDoneDay = today; return { skipped: 'claimed' }; }
     _ncDoneDay = today;
     try {
       if (!(await featureFlags.isOnFresh('notifCenter'))) return await _anEnd(key, 'cut', 'la llave se apagó antes de enviar');
       const scan = await _ncScan(now, cfg.monthlyCap);
       const detail = { total: scan.total, truncated: scan.truncated, segments: scan.segments, steps: [], forced: force };
-      const okNow = async () => hoursOk(new Date()) && (await _anCfgStrict()).journeyAuto === true;
-      let budget = AN_MAX_PER_DAY, sent = 0, cut = false, err = null;
+      const okNow = async () => { if (!hoursOk(new Date())) return 'horario'; return (await _anCfgStrict()).journeyAuto === true ? true : 'tilde'; };
+      const autos = scan.steps.filter((g) => g.step.auto);
+      await AutoNoticeLog.updateOne({ key }, { $set: { planned: Math.min(AN_MAX_PER_DAY, autos.reduce((n, g) => n + g.users.length, 0)), scanLast: scan.scanLast } }).catch(() => {});
+      let budget = AN_MAX_PER_DAY, sent = 0, dropped = 0, cut = null, err = null;
       for (const g of scan.steps) {
         if (!g.step.auto) continue; // un paso con regalo NUNCA sale solo
         const row = { id: g.step.id, name: g.step.name, candidates: g.users.length, excluded: g.excluded, sent: 0 };
         detail.steps.push(row);
         if (!g.users.length || budget <= 0 || cut || err) continue;
         const body = retentionJourney.batchBody(g.step, []); // tira si el paso tiene regalo
-        const s = await _anSend('notifCenter', key, body, g.users.slice(0, budget).map((x) => x.username), okNow);
-        row.sent = s.sent; sent += s.sent; budget -= s.sent; cut = s.cut; err = s.error;
+        const s = await _anSend('notifCenter', key, holder, body, g.users.slice(0, budget), okNow, cfg.monthlyCap);
+        row.sent = s.sent; sent += s.sent; dropped += s.dropped; budget -= s.sent; cut = s.cut; err = s.error;
       }
+      detail.dropped = dropped;
       await AutoNoticeLog.updateOne({ key }, { $set: { detail } }).catch(() => {});
       _ncPreview = { at: 0, v: null };
       logger.info(`[recorrido] ${today}: ${scan.total} clientes · ${sent} avisos sin regalo${cut ? ' · CORTADO' : ''}${err ? ' · ' + err : ''}`);
-      if (cut) return await _anEnd(key, 'cut', 'la llave se apagó durante el envío');
+      if (cut) return await _anEnd(key, 'cut', cut);
       if (!sent) return await _anEnd(key, err ? 'error' : 'skipped', err || 'hoy no le tocaba un aviso sin regalo a nadie');
       return await _anEnd(key, 'sent', err ? 'salió una parte: ' + err : 'avisos sin regalo del recorrido');
     } catch (e) {
@@ -28953,21 +29072,23 @@ async function _ncJourneyTick(opts) {
       return await _anEnd(key, 'error', 'no se mandó: ' + e.message);
     }
   } catch (e) { logger.warn('[recorrido] ' + e.message); return { error: e.message }; }
-  finally { _ncRunning = false; }
+  finally { if (slot) await _anSlotFree(holder); _ncRunning = false; }
 }
 setInterval(() => { _ncJourneyTick().catch(() => {}); }, 5 * 60 * 1000);
 
 const _ncStepPublic = (x) => ({ id: x.id, segment: x.segment, day: x.day, name: x.name, auto: x.auto === true, title: x.title, text: x.text, suggest: retentionJourney.suggestText(x) });
 async function _ncPreviewGet(refresh, cap) {
   const age = Date.now() - _ncPreview.at;
-  if (!_ncPreview.v || age > 10 * 60000 || (refresh && age > 60000)) _ncPreview = { at: Date.now(), v: await _ncScan(new Date(), cap) };
-  return _ncPreview.v;
+  if (_ncPreview.v && age <= 10 * 60000 && !(refresh && age > 60000)) return _ncPreview.v;
+  // Una sola foto en vuelo por instancia: dos pedidos a la vez con la foto vencida comparten la misma lectura.
+  if (!_ncPreviewP) _ncPreviewP = _ncScan(new Date(), cap).then((v) => { _ncPreview = { at: Date.now(), v }; return v; }).finally(() => { _ncPreviewP = null; });
+  return _ncPreviewP;
 }
 app.get('/api/admin/notif-center', authMiddleware, adminMiddleware, _anGate('notifCenter'), async (req, res) => {
   try {
     const cfg = _anNormCfg(await getConfig(AN_CFG_KEY, null));
     const sc = await _ncPreviewGet(req.query.refresh === '1', cfg.monthlyCap);
-    const logs = await AutoNoticeLog.find({ feature: 'notifCenter' }).sort({ dayKey: -1 }).limit(30).maxTimeMS(AN_QUERY_MS).lean();
+    const logs = await AutoNoticeLog.find({ feature: 'notifCenter', kind: 'send' }).sort({ dayKey: -1 }).limit(30).maxTimeMS(AN_QUERY_MS).lean();
     const a = apPlan.artParts(new Date());
     res.set('Cache-Control', 'no-store');
     res.json({ success: true, today: a.dayKey, hourNow: a.hour, config: cfg, capRange: { min: apPlan.CAP_MIN, max: apPlan.CAP_MAX, def: apPlan.CAP_DEFAULT },
@@ -29009,7 +29130,11 @@ app.put('/api/admin/notif-center', authMiddleware, adminMiddleware, _anGate('not
     await Config.set(AN_CFG_KEY, next, req.user.username);
     _ncPreview = { at: 0, v: null };
     let cutN = 0;
-    if (b.journeyAuto === false) cutN = await _anCut('notifCenter', 'tilde del recorrido apagado por ' + req.user.username).catch(() => 0);
+    if (b.journeyAuto === false) {
+      const why = 'tilde del recorrido apagado por ' + req.user.username;
+      cutN = await _anCut('notifCenter', why).catch(() => 0);
+      for (const ms of AN_CUT_SWEEPS_MS) setTimeout(() => { _anCutIfTildeOff(why).catch(() => {}); }, ms); // como al apagar la llave
+    }
     logger.info(`[centro-avisos] ${req.user.username} guardó: tope ${_anNormCfg(next).monthlyCap}/mes · recorrido solo ${_anNormCfg(next).journeyAuto ? 'PRENDIDO' : 'apagado'}${cutN ? ` · ${cutN} lote/s cortados` : ''}`);
     res.json({ success: true, config: _anNormCfg(next), cut: cutN });
   } catch (e) { logger.error('PUT /api/admin/notif-center: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
@@ -29019,41 +29144,55 @@ app.post('/api/admin/notif-center/run', authMiddleware, adminMiddleware, _anGate
   try {
     if (!apPlan.inSendWindow(new Date(), true)) return res.status(409).json({ error: `Fuera de horario: los avisos solo salen de ${apPlan.ALLOWED_HOUR_MIN}:00 a ${apPlan.SEND_HOUR_END}:00 (hora argentina).` });
     const r = await _anRouteWait(_ncJourneyTick({ force: true, by: req.user.username }));
-    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'auto_off' ? 'Primero prendé el tilde "Mandar solos los avisos sin regalo".' : r.skipped === 'claimed' ? 'Los avisos de hoy ya están decididos (enviados o en curso): salen una sola vez por día.' : 'No se pudo mandar ahora (' + r.skipped + ').' });
+    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'auto_off' ? 'Primero prendé el tilde "Mandar solos los avisos sin regalo".' : r.skipped === 'busy' ? 'Ahora mismo hay otro envío automático en curso (el Piloto u otra instancia). Probá en unos minutos.' : r.skipped === 'claimed' ? 'Los avisos de hoy ya están decididos (enviados o en curso): salen una sola vez por día.' : 'No se pudo mandar ahora (' + r.skipped + ').' });
     res.json({ success: true, result: r });
   } catch (e) { logger.error('POST /api/admin/notif-center/run: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
 });
 
 // ---- 📏 REVISIÓN SEMANAL (solo lectura + guardar el informe) ----
 async function _wrMetrics(now) {
-  const D = 86400000, t0 = now.getTime(); const w1 = new Date(t0 - 7 * D), w2 = new Date(t0 - 14 * D), w3 = new Date(t0 - 21 * D);
+  // Semanas por DÍA CALENDARIO argentino: la semana medida son los 7 días completos anteriores a hoy (hoy no entra).
+  const D = 86400000; const end = apPlan.dayStart(apPlan.artParts(now).dayKey); const t0 = end.getTime();
+  const w1 = new Date(t0 - 7 * D), w2 = new Date(t0 - 14 * D), w3 = new Date(t0 - 21 * D);
   const REAL = SCHED_ADAPTER.realDepositMatch(); const opt = { maxTimeMS: AN_QUERY_MS, allowDiskUse: true };
-  const agg = await Transaction.aggregate([{ $match: Object.assign({ timestamp: { $gte: w3 } }, REAL) }, { $group: { _id: '$userId',
+  const agg = await Transaction.aggregate([{ $match: Object.assign({ timestamp: { $gte: w3, $lt: end } }, REAL) }, { $group: { _id: '$userId',
     n1: { $sum: { $cond: [{ $gte: ['$timestamp', w1] }, 1, 0] } }, a1: { $sum: { $cond: [{ $gte: ['$timestamp', w1] }, '$amount', 0] } },
     in2: { $max: { $cond: [{ $and: [{ $gte: ['$timestamp', w2] }, { $lt: ['$timestamp', w1] }] }, 1, 0] } }, in3: { $max: { $cond: [{ $lt: ['$timestamp', w2] }, 1, 0] } } } }]).option(opt);
   let dep1 = 0, amt1 = 0, cnt1 = 0, dep2 = 0, both12 = 0, dep3 = 0, both23 = 0; const weekIds = [];
   for (const x of agg) { const i1 = x.n1 > 0; if (i1) { dep1++; amt1 += x.a1; cnt1 += x.n1; weekIds.push(x._id); } if (x.in2) { dep2++; if (i1) both12++; } if (x.in3) { dep3++; if (x.in2) both23++; } }
-  const regAgg = await Transaction.aggregate([{ $match: { type: { $in: WR_GIFT_TX_TYPES }, status: { $nin: ['failed', 'cancelled'] }, timestamp: { $gte: w1 } } }, { $group: { _id: null, t: { $sum: '$amount' } } }]).option(opt);
-  const cReg = (regAgg[0] && regAgg[0].t) || 0, cDep = amt1;
-  // Conversión de los lotes de hace 7–14 días: ¿cuántos de los contactados cargaron después? (recorrido: 7 días; el resto: 48 h)
+  // "Regalado" = lo mismo que Sorteos llama regalo (SORTEO_GIFT_TYPES + cargas con origen de regalo), en total (no por cliente: así
+  // entran también las Transaction sin `userId`). El premio de ruleta se suma UNA vez, desde los giros (#235): su Transaction se excluye.
+  const regAgg = await Transaction.aggregate([{ $match: { timestamp: { $gte: w1, $lt: end }, status: { $nin: ['failed', 'cancelled'] }, 'metadata.source': { $ne: 'daily_roulette' },
+    $or: [{ type: { $in: SORTEO_GIFT_TYPES } }, { type: 'deposit', 'metadata.source': { $in: SORTEO_GIFT_SOURCES } }] } }, { $group: { _id: null, t: { $sum: '$amount' } } }]).option(opt);
+  const spinAgg = await DailyRouletteSpin.aggregate([{ $match: { status: 'credited', prizeARS: { $gt: 0 }, spunAt: { $gte: w1, $lt: end } } }, { $group: { _id: null, t: { $sum: '$prizeARS' } } }]).option(opt);
+  const cRoulette = (spinAgg[0] && spinAgg[0].t) || 0; const cReg = ((regAgg[0] && regAgg[0].t) || 0) + cRoulette, cDep = amt1;
+  // Conversión de los lotes de la semana ANTERIOR: ¿cuántos de los contactados cargaron después? (recorrido: 7 días; el resto: 48 h)
+  // Los lotes con el mismo nombre el mismo día son UNO (el goteo del piloto / recorrido parte un aviso en varios lotes).
   const batches = await NotifBatch.find({ sentAt: { $gte: w2, $lt: w1 }, isPublic: { $ne: true } }).select('name sentAt recipients.userId').sort({ sentAt: 1 }).limit(WR_MAX_BATCHES + 1).maxTimeMS(AN_QUERY_MS).lean();
-  const steps = {}; const camp = { targets: 0, converted: 0 }; const jny = { targets: 0, converted: 0 };
+  const logical = new Map();
   for (const b of batches.slice(0, WR_MAX_BATCHES)) {
-    const ids = [...new Set((b.recipients || []).map((r) => r.userId).filter(Boolean))]; if (!ids.length) continue;
-    const isJ = /^Recorrido/.test(b.name || ''); const sentAt = new Date(b.sentAt); const until = new Date(sentAt.getTime() + (isJ ? 7 : 2) * D);
-    const conv = await Transaction.distinct('userId', Object.assign({ userId: { $in: ids }, timestamp: { $gt: sentAt, $lte: until } }, REAL)).maxTimeMS(AN_QUERY_MS);
-    const tgt = isJ ? jny : camp; tgt.targets += ids.length; tgt.converted += conv.length;
-    if (isJ) { const k = String(b.name).replace(/^Recorrido · /, '').slice(0, 60); steps[k] = steps[k] || { targets: 0, converted: 0 }; steps[k].targets += ids.length; steps[k].converted += conv.length; }
+    const k = _schedArtKey(b.sentAt) + '|' + String(b.name || '');
+    const g = logical.get(k) || { name: String(b.name || ''), sentAt: new Date(b.sentAt), ids: new Set() };
+    for (const r of b.recipients || []) if (r && r.userId) g.ids.add(r.userId);
+    logical.set(k, g);
   }
-  const rc = await RefundClaim.aggregate([{ $match: { claimedAt: { $gte: w1 } } }, { $group: { _id: '$type', n: { $sum: 1 }, amount: { $sum: { $ifNull: ['$amount', 0] } } } }]).option(opt);
-  const [regs, totalUsers] = await Promise.all([User.countDocuments({ role: 'user', createdAt: { $gte: w1 } }).maxTimeMS(AN_QUERY_MS), User.countDocuments({ role: 'user' }).maxTimeMS(AN_QUERY_MS)]);
-  const dep30 = await Transaction.distinct('userId', Object.assign({ timestamp: { $gte: new Date(t0 - 30 * D) } }, REAL)).maxTimeMS(AN_QUERY_MS);
+  const lotes = [...logical.values()].filter((g) => g.ids.size);
+  const steps = {}; const camp = { targets: 0, converted: 0 }; const jny = { targets: 0, converted: 0 };
+  for (const g of lotes.slice(0, WR_MAX_LOTES)) {
+    const ids = [...g.ids]; const isJ = /^Recorrido/.test(g.name); const until = new Date(g.sentAt.getTime() + (isJ ? 7 : 2) * D);
+    const conv = await Transaction.distinct('userId', Object.assign({ userId: { $in: ids }, timestamp: { $gt: g.sentAt, $lte: until } }, REAL)).maxTimeMS(AN_QUERY_MS);
+    const tgt = isJ ? jny : camp; tgt.targets += ids.length; tgt.converted += conv.length;
+    if (isJ) { const k = g.name.replace(/^Recorrido · /, '').slice(0, 60); steps[k] = steps[k] || { targets: 0, converted: 0 }; steps[k].targets += ids.length; steps[k].converted += conv.length; }
+  }
+  const rc = await RefundClaim.aggregate([{ $match: { claimedAt: { $gte: w1, $lt: end } } }, { $group: { _id: '$type', n: { $sum: 1 }, amount: { $sum: { $ifNull: ['$amount', 0] } } } }]).option(opt);
+  const [regs, totalUsers] = await Promise.all([User.countDocuments({ role: 'user', createdAt: { $gte: w1, $lt: end } }).maxTimeMS(AN_QUERY_MS), User.countDocuments({ role: 'user' }).maxTimeMS(AN_QUERY_MS)]);
+  const dep30 = await Transaction.distinct('userId', Object.assign({ timestamp: { $gte: new Date(t0 - 30 * D), $lt: end } }, REAL)).maxTimeMS(AN_QUERY_MS);
   const withApp = dep30.length ? await User.countDocuments({ id: { $in: dep30 }, $or: [{ fcmTokenContext: 'standalone' }, { 'fcmTokens.context': 'standalone' }] }).maxTimeMS(AN_QUERY_MS) : 0;
   // Primeras cargas de la semana = cargaron esta semana y no tienen ninguna carga real anterior.
   const before = weekIds.length ? await Transaction.distinct('userId', Object.assign({ userId: { $in: weekIds }, timestamp: { $lt: w1 } }, REAL)).maxTimeMS(AN_QUERY_MS) : [];
   return { week: { from: _schedArtKey(w1), to: _schedArtKey(new Date(t0 - D)) }, deposits: { users: dep1, count: cnt1, amount: Math.round(amt1), prevUsers: dep2 }, repeatRate: dep2 ? both12 / dep2 : null, prevRepeatRate: dep3 ? both23 / dep3 : null,
-    giftRatio: cDep > 0 ? cReg / cDep : null, gifts: { regalos: Math.round(cReg), depositos: Math.round(cDep) }, journey: Object.assign({ steps }, jny), campaigns: camp,
-    batchesAnalyzed: Math.min(batches.length, WR_MAX_BATCHES), batchesTruncated: batches.length > WR_MAX_BATCHES,
+    giftRatio: cDep > 0 ? cReg / cDep : null, gifts: { regalos: Math.round(cReg), ruleta: Math.round(cRoulette), depositos: Math.round(cDep) }, journey: Object.assign({ steps }, jny), campaigns: camp,
+    batchesAnalyzed: Math.min(lotes.length, WR_MAX_LOTES), batchesTruncated: batches.length > WR_MAX_BATCHES || lotes.length > WR_MAX_LOTES,
     refunds: Object.fromEntries(rc.map((r) => [r._id, { n: r.n, amount: Math.round(r.amount || 0) }])),
     app: { depositors30: dep30.length, withApp, appPct: dep30.length ? withApp / dep30.length : null }, newRegs: regs, firstDeposits: Math.max(0, weekIds.length - before.length), totalUsers };
 }
@@ -29072,7 +29211,7 @@ async function _wrTick(opts) {
     const cur = await Config.get(WR_CFG_KEY, null);
     if (force && cur && cur.at && Date.now() - new Date(cur.at).getTime() < WR_FORCE_GAP_MS) return { skipped: 'recent' };
     if (!force) {
-      if (!(await _anClaim('wr-' + weekKey, 'notifCenter', a.dayKey, by))) { _wrDoneWeek = weekKey; return { skipped: 'claimed' }; }
+      if (!(await _anClaim('wr-' + weekKey, 'notifCenter', a.dayKey, by, 'review'))) { _wrDoneWeek = weekKey; return { skipped: 'claimed' }; }
       _wrDoneWeek = weekKey;
     }
     try {
@@ -29099,7 +29238,9 @@ app.get('/api/admin/weekly-review', authMiddleware, adminMiddleware, _anGate('no
 });
 app.post('/api/admin/weekly-review/run', authMiddleware, adminMiddleware, _anGate('notifCenter', true), async (req, res) => {
   try {
-    const r = await _wrTick({ force: true, by: req.user.username });
+    // Contesta a lo sumo en AN_ROUTE_WAIT_MS: si el informe tarda más, sigue armándose y el panel lo vuelve a pedir (GET).
+    const r = await _anRouteWait(_wrTick({ force: true, by: req.user.username }));
+    if (r && r.started) return res.json({ success: true, started: true });
     if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'recent' ? 'La revisión se armó hace menos de 5 minutos. Esperá un poco.' : 'Ya se está armando. Esperá un momento.' });
     if (!r || r.error) return res.status(500).json({ error: 'No se pudo armar la revisión. Reintentá.' });
     res.json({ success: true, report: r.report, text: weeklyReview.reportText(r.report) });

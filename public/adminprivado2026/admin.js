@@ -17655,6 +17655,7 @@ function _anLogHtml(rows) {
             ' · ' + _anNum(l.recipients) + ' destinatarios' + (l.batches ? ' en ' + _anNum(l.batches) + ' lote/s' : '') +
             ' · por ' + escapeHtml(String(l.by || 'motor')) + ' · ' + escapeHtml(_anFmt(l.at)) +
             (l.reason ? '<div style="color:#bbb">' + escapeHtml(String(l.reason)) + '</div>' : '') +
+            (l.cut ? '<div style="color:#fca5a5">Al cortar: de ' + _anNum(l.planned) + ' previstos, ' + _anNum(l.cut.done) + ' procesados · ' + _anNum(l.cut.cut) + ' cortados (no se enviaron) · ' + _anNum(l.cut.notCreated) + ' no llegaron a entrar en un lote' + (l.cut.inFlight ? ' · ' + _anNum(l.cut.inFlight) + ' todavía en vuelo' : '') + '</div>' : '') +
             (l.detail && l.detail.title ? '<div style="color:#a5b4fc">' + escapeHtml(String(l.detail.title)) + '</div>' : '') +
             ((cuentas || pasos) ? '<div style="color:#888">' + cuentas.replace(/^ · /, '') + pasos + '</div>' : '') +
             '</div>';
@@ -17755,9 +17756,10 @@ async function ncStepUsers(stepId) {
 
 // ---- 📏 Revisión semanal ----
 let _wrText = '';
+let _wrAt = null;
 function _wrRender(j) {
     const el = document.getElementById('wrBody'); if (!el) return;
-    _wrText = j.text || '';
+    _wrText = j.text || ''; _wrAt = (j.report && j.report.at) || null;
     const rep = j.report;
     if (!rep || !rep.metrics) { el.innerHTML = '<div class="card">Todavía no hay revisión. Se arma sola el lunes entre las 10 y las 14 (hora argentina), o tocá "Armar ahora".</div>'; return; }
     const v = (rep.review && rep.review.verdict) || 'mantener';
@@ -17785,6 +17787,16 @@ async function wrRunNow() {
         const r = await authFetch('/api/admin/weekly-review/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         const j = await r.json().catch(function () { return {}; });
         if (!r.ok) { showToast(j.error || 'No se pudo armar', 'error'); return; }
+        if (j.started) {
+            // El informe tarda: el server sigue armándolo. Se vuelve a pedir cada 5 s (hasta 2 minutos) hasta que cambie.
+            const prev = _wrAt; showToast('Armando la revisión… puede tardar un minuto', 'success');
+            for (let i = 0; i < 24; i++) {
+                await new Promise(function (res) { setTimeout(res, 5000); });
+                const r2 = await authFetch('/api/admin/weekly-review'); const j2 = await r2.json().catch(function () { return {}; });
+                if (r2.ok && j2.report && j2.report.at && j2.report.at !== prev) { _wrRender(j2); showToast('Revisión armada', 'success'); return; }
+            }
+            showToast('Todavía no terminó: volvé a abrir la sección en un rato', 'error'); return;
+        }
         _wrRender(j); showToast('Revisión armada', 'success');
     } catch (_) { showToast('Error de conexión', 'error'); }
     finally { if (btn) btn.disabled = false; }

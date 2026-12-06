@@ -63,6 +63,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   No lo importa nadie; es el mapa de la mudanza (ver la nota de arriba).
 - `src/models/Story*.js`, `src/services/storyAutopilot.js` · `storyImage.js`, `public/js/stories.js` — 📽️ Historias (#237, llave `stories`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §15.
 - `src/models/AutoNoticeLog.js`, `src/services/autopilotPlan.js` · `retentionJourney.js` · `weeklyReview.js`, `src/utils/arCalendar.js` — 🧭 Centro de avisos + 📏 Revisión semanal (#238, llave `notifCenter`) y 🤖 Piloto automático (#239, llave `autopilot`), APAGADOS de fábrica. Detalle en `docs/ARCHITECTURE.md` §16.
+- `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#242, llave `dniCbu`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §17.
 - `src/services/featureFlags.js` — interruptores (#225): `sorteos` (función nueva, APAGADA de fábrica) y `legacyNotifs` (#231: las notificaciones
   automáticas de siempre — reglas, encuesta y plantillas programadas —, **PRENDIDA de fábrica**; no copiar ese patrón para una función nueva).
   `src/services/sorteos.js` — reglas de los sorteos.
@@ -93,6 +94,14 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   de admin.js, cookie httpOnly, SW propio `admin-sw.js` con scope /adminprivado2026/).
 
 ## Cosas que NO hay que romper (gotchas)
+
+- **CBU por DNI (#242; APAGADO de fábrica, llave `dniCbu` + `Config['dniCbu']`):** todo lugar NUEVO que le muestre o le valide el CBU
+  a un cliente pasa por la función central `_cbuForUser(userId)` (nunca `getConfig('cbu')` directo): según el DNI o el modo manual
+  devuelve el de todos o el ESPECIAL. El especial vive solo en `Config['dniCbu']`: no sumarlo a `Config['cbu']`, a la rotación ni a las
+  cuentas de un banco (es una cuenta SIN carga automática). `User.dni` guarda SIEMPRE el DNI (nunca CUIT/CUIL), sale solo de
+  `dniCbu.dniFromIdDoc` sobre un campo de ORIGEN (banco / comprobante / a mano), jerarquía manual > banco > comprobante, sin pisar.
+  Los campos `dni*` / `cbuMode*` son `select:false`: no mandarlos a la app, a publicistas ni a un log en claro (`maskDni`). No renombrar
+  `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====`. Detalle en `docs/ARCHITECTURE.md` §17. Test: `node scripts/test-dni-cbu.js`.
 
 - **Página del casino (#193):** se cambia en COMANDOS → `/sys_casino_url` (solo admin general; vacío = jugaygana44.bet). La PWA la pide en
   `GET /api/config/casino-url`. JUGAYGANA no tiene login automático al casino: solo cambia el link. Usar `getCasinoPlayUrl()`, nunca el
@@ -376,6 +385,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
 - **Tope del bono de historia (owner, 2026-12-06):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero de base q este tope 30%". El % máximo del bono de una historia es configurable desde el panel (solo admin general), de fábrica 30, entre 1 y 100 — nunca más de 100. Vale SOLO para el bono de historia: el tope de 30% del resto de lo automático no se toca. No cambiar el valor de fábrica ni el máximo sin que lo pida.
+- **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
+  ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial
+  por sí solo ("no va a pasar nunca q fingan un dni falso"). Sin DNI conocido ⇒ el CBU de todos. No cambiarlo sin que el owner lo pida.
 - **Sorteos — quién ve y quién toca (owner, 2026-12-05):** la sección Sorteos del panel la pueden VER todos los roles del panel; configurar y acreditar premios, solo el admin general (sea o no el owner). No restringir la lectura ni abrir la escritura sin que lo pida.
 - **Reenvío de webhooks de hgcash (owner, 2026-12-05):** el destino por defecto del reenvío (a otra app) es INTENCIONAL: sirve para usar la misma cuenta hgcash en dos apps. No quitarlo ni cambiarlo sin que el owner lo pida.
 

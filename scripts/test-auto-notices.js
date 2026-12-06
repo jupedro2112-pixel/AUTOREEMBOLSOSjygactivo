@@ -618,7 +618,7 @@ const mut = (a, b) => { if (!BLOCK.includes(a)) throw new Error('mutación sin b
     t('panel: la tarjeta del piloto no pide nada con la llave apagada o sin ser admin general', /const on = !!\(_featuresCache && _featuresCache\.autopilot === true\) && currentAdmin\?\.role === 'admin';\s*card\.style\.display = on \? '' : 'none';\s*if \(!on\) return;/.test(jb));
     t('panel: entrar a las secciones exige admin general + llave', /if \(section === 'notifCenter' \|\| section === 'weeklyReview'\) \{\s*if \(currentAdmin\?\.role !== 'admin'\)[^}]+\}\s*if \(!_featureOnOrToast\('notifCenter', 'Centro de avisos'\)\) return;/.test(js));
     t('panel: el detalle del lote muestra "cortado"', /u\.delivery === 'cut' \?/.test(js));
-    t('panel: versión del SW del panel v107', /CACHE_VERSION = 'v107'/.test(asw));
+    t('panel: versión del SW del panel v108', /CACHE_VERSION = 'v108'/.test(asw));
     t('PWA: no se tocó (sigue en v86)', /CACHE_VERSION = 'v86'/.test(read('public/firebase-messaging-sw.js')));
     const dup = (src) => { const n = {}; (src.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []).forEach((x) => { const k = x.split(' ').pop(); n[k] = (n[k] || 0) + 1; }); return Object.keys(n).filter((k) => n[k] > 1); };
     t('sin funciones duplicadas en server.js ni en admin.js', dup(srv).length === 0 && dup(js).length === 0);

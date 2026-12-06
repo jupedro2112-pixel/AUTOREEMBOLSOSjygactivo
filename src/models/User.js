@@ -426,6 +426,30 @@ const userSchema = new mongoose.Schema({
     default: null
   },
 
+  // ── #242 CBU POR DNI ──────────────────────────────────────────────────────────
+  // DNI del cliente (texto de 7–8 dígitos, sin ceros a la izquierda; SIEMPRE el DNI, nunca el CUIT/CUIL: lo normaliza
+  // `dniCbu.dniFromIdDoc`) y modo manual del CBU. Dato personal sensible:
+  //   · `select: false` ⇒ NINGUNA consulta los trae salvo que los pida a propósito (`+dni`): no salen hacia la app, los
+  //     publicistas ni las exportaciones aunque devuelvan el usuario entero.
+  //   · SIN valor por defecto ⇒ con la función apagada no se escribe nada en ningún usuario.
+  // Los escribe SOLO el bloque `#242 CBU POR DNI` de server.js. Ninguna ruta del cliente acepta DNI ni modo.
+  dni: { type: String, select: false },
+  dniSource: { type: String, select: false },     // 'manual' (admin general) > 'bank' (CUIT/CUIL del originante) > 'comprobante' (IA)
+  dniAt: { type: Date, select: false },
+  dniRef: { type: String, select: false },        // rastro del origen: 'mov:<movementId>' | 'comp:<comprobanteId>' | 'admin:<usuario>'
+  dniPrev: { type: String, select: false },       // DNI anterior cuando una fuente más confiable lo reemplazó
+  dniPrevSource: { type: String, select: false },
+  dniPrevAt: { type: Date, select: false },
+  dniOther: { type: String, select: false },      // último documento DISTINTO que llegó y NO se aplicó (p. ej. cuenta de un familiar)
+  dniOtherSource: { type: String, select: false },
+  dniOtherRef: { type: String, select: false },
+  dniOtherAt: { type: Date, select: false },
+  dniOtherCount: { type: Number, select: false },
+  dniSharedSeen: { type: String, select: false }, // último DNI que NO se asignó por estar ya en muchas cuentas (para avisar una sola vez)
+  cbuMode: { type: String, select: false },       // 'special' | 'normal' | (ausente / 'auto' = según el DNI)
+  cbuModeBy: { type: String, select: false },
+  cbuModeAt: { type: Date, select: false },
+
   // Bono one-time por instalar la app (PWA). Se reclama una sola vez desde la
   // app instalada (standalone). Hasta 2026-07-28 acreditaba $5.000; ahora el
   // reclamo otorga un CUPÓN de 100% extra en la próxima carga (campos de abajo).
@@ -574,6 +598,8 @@ userSchema.index({ role: 1, lastLogin: 1 });
 // Canje del link de autologin: se busca por el hash del token. Sparse porque
 // sólo una minoría de usuarios tiene un link vivo en un momento dado.
 userSchema.index({ autologinTokenHash: 1 }, { sparse: true });
+// #242 CBU por DNI: "¿en cuántas cuentas está este DNI?" (chequeo cruzado). Parcial: solo usuarios que tienen DNI.
+userSchema.index({ dni: 1 }, { partialFilterExpression: { dni: { $type: 'string' } } });
 // #226 (mudanza, paso e del tick): candados de mudanza SIN DUEÑO. Índice PARCIAL: solo entran los usuarios con el candado
 // puesto (normalmente ninguno o un puñado), así que no pesa nada y la consulta del tick
 // (`{ platformMigrating: true, platformMigratingAt: { $lt } }` ordenada por fecha) no recorre la colección.

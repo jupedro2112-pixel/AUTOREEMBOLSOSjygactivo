@@ -1742,6 +1742,7 @@ async function selectConversation(userId, username) {
     // Reset banner de bloqueo y botones hasta que loadUserInfo confirme el estado
     if (elements.chatBlockedBanner) elements.chatBlockedBanner.style.display = 'none';
     { const _fb = document.getElementById('chatFraudBanner'); if (_fb) { _fb.style.display = 'none'; _fb.innerHTML = ''; } }
+    { const _db = document.getElementById('chatDniCbuBanner'); if (_db) { _db.style.display = 'none'; _db.innerHTML = ''; } } // #242
     if (elements.chatBlockedReason) elements.chatBlockedReason.textContent = '';
     if (elements.btnBlock) elements.btnBlock.style.display = 'none';
     if (elements.btnUnblock) elements.btnUnblock.style.display = 'none';
@@ -2598,6 +2599,7 @@ async function loadUserInfo(userId) {
 
         // Alerta de posible multicuenta (fire-and-forget; nunca frena el chat).
         renderFraudBanner(userId);
+        renderDniCbuBanner(userId); // #242: cartel "🏦 CBU ESPECIAL" + DNI (no pide nada con la función apagada)
 
         // Publicista de adquisición: si el cliente llegó por un link de pauta,
         // mostrar el nombre del publicista al lado del nombre en la cabecera.
@@ -3303,7 +3305,9 @@ async function sendCBU() {
             throw new Error(data.error || 'Error al enviar CBU');
         }
         
-        showToast('CBU enviado correctamente', 'success');
+        let _cbuSpecial = false; // #242: a este cliente le corresponde el CBU especial
+        try { const _d = await response.json(); _cbuSpecial = !!(_d && _d.special === true); } catch (_) {}
+        showToast(_cbuSpecial ? '🏦 Se envió el CBU ESPECIAL (este cliente transfiere a la cuenta especial)' : 'CBU enviado correctamente', 'success');
         
         // Reload messages to show the CBU message
         loadMessages(selectedUserId);
@@ -4358,7 +4362,7 @@ function renderUsers(users) {
 
         return `
         <tr class="${isAdminUser ? 'admin-row' : ''}">
-            <td>${escapeHtml(user.username)} ${platformBadgeHtml(user)}${tagsHtml}</td>
+            <td>${escapeHtml(user.username)} ${platformBadgeHtml(user)}${dniCbuBadgeHtml(user)}${tagsHtml}</td>
             <td>${escapeHtml(user.accountNumber || user.accountId || '-')}</td>
             <td>${escapeHtml(user.email || '-')}</td>
             <td>${escapeHtml(user.phone || '-')}</td>
@@ -16692,6 +16696,7 @@ async function loadFeaturesCard() {
         if (!r.ok) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
         const j = await r.json(); const f = j.features || {}; const labels = j.labels || {};
         applyFeatureNav(f);
+        loadDniCbuCard(); // #242: la tarjeta aparece / desaparece con la llave
         if (!j.canEdit) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
         if (form) form.style.display = ''; if (header) header.style.display = '';
         const list = document.getElementById('featuresList');
@@ -17204,6 +17209,202 @@ async function saveRegistrationMode() {
     finally { if (btn) btn.disabled = false; }
 }
 window.saveRegistrationMode = saveRegistrationMode; window.loadRegistrationMode = loadRegistrationMode;
+
+// ====== #242 CBU por DNI (server: bloque `#242 CBU POR DNI` + src/services/dniCbu.js). Solo con la función prendida. ======
+// Tarjeta en COMANDOS (admin general) + cartel "🏦 CBU ESPECIAL" en el chat y distintivo en Usuarios (admin, cargas, retiros).
+// Nada del cliente va dentro de un onclick: los botones llevan data-* y el DNI se pinta con escapeHtml.
+function _dniCbuUi() { try { return !!(_featuresCache && _featuresCache.dniCbu === true); } catch (_) { return false; } }
+function _dniCbuCanView() { return ['admin', 'depositor', 'withdrawer'].includes(currentAdmin && currentAdmin.role); }
+function _dniFmt(d) { const s = String(d == null ? '' : d).replace(/\D/g, ''); return s ? s.replace(/\B(?=(\d{3})+(?!\d))/g, '.') : '—'; }
+function _dniSrcLabel(s) { return s === 'manual' ? 'cargado a mano' : (s === 'bank' ? 'por el banco' : (s === 'comprobante' ? 'por el comprobante' : '—')); }
+function _dniDate(d) { try { return d ? new Date(d).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', dateStyle: 'short', timeStyle: 'short' }) : ''; } catch (_) { return ''; } }
+
+// Distintivo para la lista de Usuarios (el server manda `cbuSpecial` solo con la función activa y a los roles que lo ven).
+function dniCbuBadgeHtml(user) {
+    if (!user || (user.cbuSpecial !== 'dni' && user.cbuSpecial !== 'manual')) return '';
+    const t = user.cbuSpecial === 'manual' ? 'Asignado a mano' : 'Su DNI entra en el rango';
+    return ` <span title="${t}: este cliente ve el CBU ESPECIAL (cuenta sin carga automática). Sus transferencias se buscan en esa cuenta y se cargan a mano." style="display:inline-block;border-radius:6px;padding:1px 7px;font-size:10.5px;font-weight:700;letter-spacing:.3px;vertical-align:middle;white-space:nowrap;background:rgba(255,140,0,.16);border:1px solid #ff8c00;color:#ffa733;">🏦 CBU ESPECIAL</span>`;
+}
+window.dniCbuBadgeHtml = dniCbuBadgeHtml;
+
+function _dniCbuBannerHtml(c) {
+    const btn = 'border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:700;font-size:12px;';
+    const uid = escapeHtml(c.userId);
+    const why = c.why === 'manual' ? 'asignado A MANO' : 'su DNI entra en el rango';
+    const head = c.special
+        ? `<div data-dc-toggle="1" style="padding:10px 14px;background:linear-gradient(90deg,#d2691e 0%,#8a3d00 100%);color:#fff;font-size:13px;border-bottom:1px solid #6e3000;cursor:pointer;user-select:none;">`
+          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y cargá a mano <span style="float:right">▸</span></div>`
+        : `<div data-dc-toggle="1" style="padding:5px 14px;background:rgba(255,255,255,.04);color:#9ab;font-size:11.5px;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer;user-select:none;">`
+          + `🏦 CBU de todos${c.mode === 'normal' ? ' (asignado a mano)' : ''} · DNI ${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'todavía no identificado'} <span style="float:right">▸</span></div>`;
+    const rows = [];
+    rows.push(`<div>🪪 DNI: <strong>${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'sin identificar'}</strong>${c.dni ? ' · ' + escapeHtml(_dniSrcLabel(c.dniSource)) + (c.dniAt ? ' · ' + escapeHtml(_dniDate(c.dniAt)) : '') : ' — se toma solo con su próxima transferencia o comprobante'}</div>`);
+    if (c.range) rows.push(`<div style="margin-top:3px;opacity:.9;">Rango del CBU especial: ${escapeHtml(_dniFmt(c.range.desde))} a ${escapeHtml(_dniFmt(c.range.hasta))}${c.dni ? (c.inRange ? ' → <strong>entra</strong>' : ' → no entra') : ''}</div>`);
+    if (c.other) rows.push(`<div style="margin-top:3px;color:#ffd27a;">⚠️ También llegó OTRO documento: ${escapeHtml(_dniFmt(c.other.dni))} (${escapeHtml(_dniSrcLabel(c.other.source))}${c.other.count > 1 ? ', ' + Number(c.other.count) + ' veces' : ''}${c.other.at ? ', último ' + escapeHtml(_dniDate(c.other.at)) : ''}). No se cambió solo.</div>`);
+    if (c.prev) rows.push(`<div style="margin-top:3px;opacity:.8;">Antes tenía: ${escapeHtml(_dniFmt(c.prev.dni))} (${escapeHtml(_dniSrcLabel(c.prev.source))})</div>`);
+    if (c.mode !== 'auto') rows.push(`<div style="margin-top:3px;opacity:.9;">Modo puesto a mano${c.modeBy ? ' por ' + escapeHtml(c.modeBy) : ''}${c.modeAt ? ' · ' + escapeHtml(_dniDate(c.modeAt)) : ''}</div>`);
+    let ctl = '';
+    if (c.can && c.can.mode) {
+        const mk = (m, label) => `<button type="button" data-dc-mode="${m}" data-dc-user="${uid}" style="${btn}${c.mode === m ? 'background:#ff8c00;color:#000;' : 'background:rgba(255,255,255,.12);color:#fff;'}">${label}${c.mode === m ? ' ✓' : ''}</button>`;
+        ctl += `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><span style="opacity:.85;">Qué CBU ve:</span>${mk('auto', 'Automático (según DNI)')}${mk('special', '🏦 CBU especial')}${mk('normal', 'CBU de todos')}</div>`;
+    }
+    if (c.can && c.can.admin) {
+        ctl += `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><button type="button" data-dc-dni="set" data-dc-user="${uid}" style="${btn}background:rgba(255,255,255,.12);color:#fff;">✏️ ${c.dni ? 'Corregir' : 'Cargar'} DNI</button>`
+            + (c.dni ? `<button type="button" data-dc-dni="clear" data-dc-user="${uid}" style="${btn}background:rgba(220,53,69,.25);color:#fff;">🗑️ Borrar DNI</button>` : '') + `</div>`;
+    }
+    return head + `<div data-dc-detail="1" style="display:none;padding:9px 14px;background:rgba(0,0,0,.28);color:#fff;font-size:12.5px;border-bottom:1px solid rgba(0,0,0,.3);">${rows.join('')}${ctl}</div>`;
+}
+function _dniCbuPaint(card, keepOpen) {
+    const banner = document.getElementById('chatDniCbuBanner');
+    if (!banner) return;
+    if (!card || !card.active) { banner.style.display = 'none'; banner.innerHTML = ''; return; }
+    banner.innerHTML = _dniCbuBannerHtml(card);
+    banner.style.display = 'block';
+    if (keepOpen) { const d = banner.querySelector('[data-dc-detail]'); if (d) d.style.display = 'block'; }
+}
+// Cartel del chat. Con la función apagada (o un rol que no lo ve) no pide nada.
+async function renderDniCbuBanner(userId) {
+    const banner = document.getElementById('chatDniCbuBanner');
+    if (!banner) return;
+    banner.style.display = 'none'; banner.innerHTML = '';
+    if (!_dniCbuUi() || !_dniCbuCanView()) return;
+    try {
+        const r = await authFetch('/api/admin/dni-cbu/user/' + encodeURIComponent(userId));
+        if (!r.ok) return;
+        const j = await r.json();
+        if (userId !== activeConversationId) return; // ya se cambió de chat
+        _dniCbuPaint(j.card, false);
+    } catch (_) { /* nunca romper el chat por esto */ }
+}
+async function _dniCbuPost(userId, path, body) {
+    const r = await authFetch('/api/admin/dni-cbu/user/' + encodeURIComponent(userId) + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, j };
+}
+// Un solo listener para todo el cartel (los datos van en data-*).
+document.addEventListener('click', async (ev) => {
+    const banner = document.getElementById('chatDniCbuBanner');
+    if (!banner || !ev.target || !banner.contains(ev.target)) return;
+    const tog = ev.target.closest('[data-dc-toggle]');
+    if (tog) { const d = banner.querySelector('[data-dc-detail]'); if (d) d.style.display = d.style.display === 'none' ? 'block' : 'none'; return; }
+    const b = ev.target.closest('button[data-dc-user]');
+    if (!b) return;
+    const userId = b.dataset.dcUser;
+    try {
+        if (b.dataset.dcMode) {
+            const mode = b.dataset.dcMode;
+            const txt = mode === 'special' ? 'Este cliente va a ver el CBU ESPECIAL (cuenta sin carga automática), tenga el DNI que tenga.' : (mode === 'normal' ? 'Este cliente va a ver el CBU de todos, tenga el DNI que tenga.' : 'Vuelve a decidirse solo, según su DNI.');
+            if (!confirm(txt + '\n\n¿Confirmás?')) return;
+            b.disabled = true;
+            const x = await _dniCbuPost(userId, '/mode', { mode });
+            if (!x.ok) { showToast(x.j.error || 'No se pudo cambiar', 'error'); b.disabled = false; return; }
+            showToast('CBU del cliente actualizado', 'success');
+            if (userId === activeConversationId) _dniCbuPaint(x.j.card, true);
+            return;
+        }
+        if (b.dataset.dcDni === 'clear') {
+            if (!confirm('Vas a BORRAR el DNI guardado de este cliente.\n\nSe vuelve a tomar solo con su próxima transferencia o comprobante. Si lo que querés es que no cambie más, corregilo a mano en vez de borrarlo.\n\n¿Confirmás?')) return;
+            const x = await _dniCbuPost(userId, '/dni', { clear: true });
+            if (!x.ok) { showToast(x.j.error || 'No se pudo borrar', 'error'); return; }
+            showToast('DNI borrado', 'success');
+            if (userId === activeConversationId) _dniCbuPaint(x.j.card, true);
+            return;
+        }
+        if (b.dataset.dcDni === 'set') {
+            const v = prompt('DNI del cliente (7 u 8 dígitos; también podés pegar su CUIT/CUIL y se toma el DNI).\n\nUn DNI cargado a mano no lo cambia el banco ni un comprobante.');
+            if (v == null || !String(v).trim()) return;
+            let x = await _dniCbuPost(userId, '/dni', { dni: String(v).trim() });
+            if (!x.ok && x.status === 409 && x.j.needsConfirm === 'shared') {
+                if (!confirm((x.j.error || 'Ese DNI ya está en varias cuentas.') + '\n\n¿Lo cargás igual?')) return;
+                x = await _dniCbuPost(userId, '/dni', { dni: String(v).trim(), confirmShared: true });
+            }
+            if (!x.ok) { showToast(x.j.error || 'No se pudo guardar', 'error'); return; }
+            showToast('DNI guardado', 'success');
+            if (userId === activeConversationId) _dniCbuPaint(x.j.card, true);
+        }
+    } catch (_) { showToast('Error de conexión', 'error'); }
+});
+
+// ---- Tarjeta de COMANDOS (solo admin general, solo con la llave prendida) ----
+function _dniCbuCardInfo(j) {
+    const el = document.getElementById('dniCbuInfo'); if (!el) return;
+    const parts = [];
+    const c = j.config || {};
+    if (j.counts) parts.push(`Clientes con DNI identificado: <b>${Number(j.counts.withDni) || 0}</b> · forzados a especial: <b>${Number(j.counts.forcedSpecial) || 0}</b> · forzados al de todos: <b>${Number(j.counts.forcedNormal) || 0}</b>`);
+    if (Array.isArray(j.coverage)) {
+        parts.push(j.coverage.length
+            ? '¿El banco informa el CUIT/CUIL de quien transfiere? (entrantes de los últimos 30 días) — ' + j.coverage.map((r) => `<b>${escapeHtml(r.bank === 'finpro' ? 'Finpro' : 'hgcash')}</b>: ${Number(r.withDoc) || 0} de ${Number(r.total) || 0}`).join(' · ') + '. Si un banco da 0, de ese banco el DNI no se puede tomar solo (queda el comprobante y la carga a mano).'
+            : 'Todavía no hay transferencias entrantes registradas de los últimos 30 días para saber si el banco informa el CUIT/CUIL de origen.');
+    }
+    if (c.enabled && !c.complete) parts.push('<span style="color:#ffb347;">⚠️ Está activado pero incompleto (falta el rango, el CBU, el titular o el banco): mientras tanto todos ven el CBU de siempre.</span>');
+    if (Array.isArray(j.alerts) && j.alerts.length) {
+        parts.push('<span style="color:#ffb347;"><b>⚠️ Alertas</b> (un mismo DNI en ' + Number(j.sharedMax || 3) + ' cuentas o más: no se le asignó solo a la siguiente; revisá si es un documento nuestro y sumalo arriba, o cargalo a mano desde el chat):</span><br>'
+            + j.alerts.slice(0, 10).map((a) => `· ${escapeHtml(_dniDate(a.at))} — DNI ${escapeHtml(a.dniMasked || '')} en ${Number(a.count) || 0} cuentas, no asignado a <b>${escapeHtml(a.username || '')}</b> (${escapeHtml(_dniSrcLabel(a.source))})`).join('<br>'));
+    }
+    el.innerHTML = parts.join('<br>');
+}
+async function loadDniCbuCard() {
+    const form = document.getElementById('dniCbuForm'); const header = document.getElementById('dniCbuHeader');
+    const hide = () => { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; };
+    if (!form || !_dniCbuUi() || !(currentAdmin && currentAdmin.role === 'admin')) { hide(); return; }
+    try {
+        const r = await authFetch('/api/admin/dni-cbu/config');
+        if (!r.ok) { hide(); return; }
+        const j = await r.json(); const c = j.config || {};
+        form.style.display = ''; if (header) header.style.display = '';
+        const set = (id, v) => { const e = document.getElementById(id); if (e) e.value = v == null ? '' : String(v); };
+        const chk = document.getElementById('dniCbuEnabled'); if (chk) chk.checked = c.enabled === true;
+        set('dniCbuDesde', c.desde); set('dniCbuHasta', c.hasta); set('dniCbuBanco', c.banco); set('dniCbuTitular', c.titular);
+        set('dniCbuNumber', c.cbu); set('dniCbuAlias', c.alias); set('dniCbuOwnDocs', (c.ownDocs || []).join('\n'));
+        const st = document.getElementById('dniCbuState');
+        if (st) st.textContent = c.active ? ('Ahora: 🟢 ACTIVO — DNI de ' + _dniFmt(c.desde) + ' a ' + _dniFmt(c.hasta) + ' ven la cuenta …' + String(c.cbu || '').slice(-4)) : 'Ahora: ⚪ sin efecto (todos ven el CBU de siempre)';
+        _dniCbuCardInfo(j);
+    } catch (_) { hide(); }
+}
+async function saveDniCbuCard() {
+    const val = (id) => { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; };
+    const chk = document.getElementById('dniCbuEnabled');
+    const body = {
+        enabled: !!(chk && chk.checked), desde: val('dniCbuDesde'), hasta: val('dniCbuHasta'), banco: val('dniCbuBanco'), titular: val('dniCbuTitular'),
+        cbu: val('dniCbuNumber'), alias: val('dniCbuAlias'), ownDocs: val('dniCbuOwnDocs').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)
+    };
+    if (body.enabled && !confirm('Vas a ACTIVAR el CBU por DNI.\n\nLos clientes con DNI de ' + body.desde + ' a ' + body.hasta + ' van a ver la cuenta ' + body.cbu + ' (' + body.titular + ') en vez de la de todos. Esa cuenta no tiene carga automática.\n\n¿Confirmás?')) return;
+    const btn = document.getElementById('dniCbuSaveBtn'); if (btn) btn.disabled = true;
+    try {
+        const send = (b) => authFetch('/api/admin/dni-cbu/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
+        let r = await send(body); let j = await r.json().catch(() => ({}));
+        if (!r.ok && j.needsConfirm === 'checksum') {
+            if (!confirm((j.error || 'Los dígitos verificadores no cierran.') + '\n\n¿Guardar igual?')) return;
+            r = await send(Object.assign({}, body, { confirmChecksum: true })); j = await r.json().catch(() => ({}));
+        }
+        if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        showToast((j.warnings && j.warnings.length) ? ('Guardado. ' + j.warnings.join(' ')) : 'CBU por DNI guardado', 'success');
+        loadDniCbuCard();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+async function dniCbuBackfill() {
+    if (!confirm('Se van a revisar las transferencias que YA están acreditadas y se va a tomar el DNI de las que traen el CUIT/CUIL de quien transfirió.\n\nNo mueve plata ni escribe en los chats. Va por tandas; puede tardar.\n\n¿Empezar?')) return;
+    const btn = document.getElementById('dniCbuBackfillBtn'); const st = document.getElementById('dniCbuState');
+    if (btn) btn.disabled = true;
+    const tot = { seen: 0, set: 0, upgrade: 0, replace: 0, other: 0, shared: 0, skipped: 0 };
+    try {
+        let after = null;
+        for (let i = 0; i < 400; i++) {
+            const r = await authFetch('/api/admin/dni-cbu/backfill', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(after ? { after } : {}) });
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok) { showToast(j.error || 'No se pudo recorrer', 'error'); break; }
+            Object.keys(tot).forEach((k) => { tot[k] += Number((j.summary || {})[k]) || 0; });
+            if (st) st.textContent = 'Recorriendo… ' + tot.seen + ' transferencias vistas, ' + tot.set + ' DNI nuevos';
+            if (!j.more || !j.next || j.next === after) break;
+            after = j.next;
+        }
+        showToast('Listo: ' + tot.seen + ' transferencias vistas · ' + tot.set + ' DNI nuevos · ' + (tot.upgrade + tot.replace) + ' actualizados · ' + tot.other + ' distintos · ' + tot.shared + ' no asignados (repetidos) · ' + tot.skipped + ' sin dato', 'success');
+        loadDniCbuCard();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+window.renderDniCbuBanner = renderDniCbuBanner; window.loadDniCbuCard = loadDniCbuCard; window.saveDniCbuCard = saveDniCbuCard; window.dniCbuBackfill = dniCbuBackfill;
+// ====== fin #242 CBU por DNI ======
 
 // ===== #225 SORTEOS (réplica del #271 de BUFFALOGIROX; panel). Sólo con la función prendida (COMANDOS → 🧩 Funciones nuevas). =====
 // Distinto del origen: el rollover de los premios sale de COMANDOS → Rollover de regalos y bonos ("Premios de sorteos"), lo apostado se

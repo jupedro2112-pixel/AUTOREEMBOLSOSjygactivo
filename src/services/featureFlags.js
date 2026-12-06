@@ -1,12 +1,13 @@
 // #225 INTERRUPTORES de funciones nuevas (modelo: `featureFlags.js` de BUFFALOGIROX #208).
 // Cada función nueva arranca APAGADA y se prende/apaga desde el panel → COMANDOS → "🧩 Funciones nuevas —
-// prender / apagar" (solo admin general). Viven en Config['features'] = { sorteos, legacyNotifs, fraudRadar, datosIa, accessLinkStaff, stories, notifCenter, autopilot }.
+// prender / apagar" (solo admin general). Viven en Config['features'] = { sorteos, legacyNotifs, fraudRadar, datosIa, accessLinkStaff, stories, notifCenter, autopilot, dniCbu }.
 // Cache de 30 s por proceso: en AWS EB cada instancia refresca sola leyendo la base (apagar algo tarda como
 // mucho 30 s en todas). Sin base ⇒ todo apagado (el lado seguro).
 // Para sumar una función: agregarla a DEFAULTS (false) y a LABELS; sus rutas/motores consultan `isOn(nombre)`.
 // #232/#233: `fraudRadar` (Alertas de estafa) y `datosIa` (Datos IA + medidor de uso), las dos APAGADAS de fábrica.
 // #234: `accessLinkStaff` (link de acceso de un solo uso también para `depositor` y publicistas), APAGADA de fábrica.
 // #237: `stories` (📽️ Historias en la app + 📖 Cronograma de historias), APAGADA de fábrica.
+// #242: `dniCbu` (🪪 CBU por DNI: CBU especial para un rango de DNI), APAGADA de fábrica.
 // #238: `notifCenter` (🧭 Centro de avisos + 📏 Revisión semanal) y #239: `autopilot` (🤖 Piloto automático, en Cronograma), las dos APAGADAS de fábrica.
 //
 // #231 (réplica del #115 de VIPCARGASANTINOagostonuevo) — `legacyNotifs`: el sistema de notificaciones AUTOMÁTICAS anterior
@@ -27,7 +28,8 @@ const DEFAULTS = Object.freeze({
   accessLinkStaff: false, // #234 (lo que faltaba del #112 de VIPCARGAS): el link de acceso (`autologin*`, `?al=`) también lo generan `depositor` y cada publicista para SUS usuarios
   stories: false, // #237 (réplica del #117 de VIPCARGAS, adaptada): 📽️ Historias en la app (manuales, con o sin bono) + 📖 historias automáticas de servicio (segunda llave propia)
   notifCenter: false, // #238 (réplica RECORTADA del #118 de VIPCARGAS): 🧭 Centro de avisos (segmentos de clientes + avisos SIN regalo a los recién registrados, con tilde propio apagado) + 📏 Revisión semanal (informe). Nada regala solo
-  autopilot: false // #239 (réplica RECORTADA del #118 de VIPCARGAS): 🤖 Piloto automático — UN aviso de servicio por día, SIN regalo, a un grupo que rota (tope por cliente por día y por mes, solo de 19 a 21 h)
+  autopilot: false, // #239 (réplica RECORTADA del #118 de VIPCARGAS): 🤖 Piloto automático — UN aviso de servicio por día, SIN regalo, a un grupo que rota (tope por cliente por día y por mes, solo de 19 a 21 h)
+  dniCbu: false // #242: 🪪 CBU por DNI — a los clientes con DNI en un rango (o marcados a mano) se les muestra un CBU especial, sin carga automática
 });
 
 const LABELS = Object.freeze({
@@ -38,7 +40,8 @@ const LABELS = Object.freeze({
   accessLinkStaff: 'Link de acceso para el equipo: además del admin general, el rol de CARGAS (depositor) puede generar el link de acceso de un cliente (botón 🔗 en Usuarios y al crear un cliente) y cada PUBLICISTA el de los usuarios que él mismo creó ("🔗 Link" en Mis usuarios y al crear). El link entra a la cuenta SIN contraseña, sirve UNA sola vez, vence a las 72 h y obliga a poner contraseña nueva. ⚠️ CON ESTA LLAVE, UN DEPOSITOR O PUBLICISTA PUEDE ENTRAR A LA CUENTA DE UN CLIENTE (cambio de clave obligatorio, sin SMS si ya tiene celular verificado) — prendela solo si confiás en ese equipo. Cada link que generan queda anotado en el chat del cliente (nota interna) y en el registro, con un tope de 20 por hora por persona. Apagado: solo el admin general puede generarlo, como siempre, y los links que ya haya generado el equipo dejan de funcionar',
   stories: 'Historias (secciones 📽️ Historias y 📖 Cronograma historias del panel, solo admin general): lo que publiques lo ve el cliente en la app como historias a pantalla completa (botón Historias y anillo en el ingreso). Una historia puede llevar un BONO: quien toca "Reclamar" recibe un % extra (máximo 30%) en su PRÓXIMA carga, una sola vez, con las mismas reglas que un lote con regalo (va el mayor, nunca se suma a otro bono). Las 5 historias automáticas por día tienen su PROPIA llave dentro de Cronograma historias y también nacen apagadas. Apagado: la app no muestra ni pide nada y los bonos de historia sin usar se dan de baja',
   notifCenter: 'Centro de avisos (secciones 🧭 Centro de avisos y 📏 Revisión semanal del panel, solo admin general): muestra en qué momento está cada cliente (nuevo, activo, enfriando, inactivo, perdido) y a quiénes les tocaría un aviso hoy; y arma cada lunes un informe de la semana con una recomendación. NO regala nada solo: para los pasos con regalo solo te muestra la lista y vos armás el lote a mano. Lo único que puede mandar solo son avisos SIN regalo a quien se registró y todavía no cargó, y recién cuando prendés su tilde propio adentro de la sección',
-  autopilot: 'Piloto automático (tarjeta 🤖 en Cronograma, solo admin general): manda SOLO un aviso de servicio por día, SIN regalo, a las 19 h (hora argentina; nunca después de las 21) a un grupo de clientes con la app instalada que va rotando. Cada cliente recibe a lo sumo 1 por día y el tope por mes que elijas (cuenta también los lotes hechos a mano). No crea bonos ni regala nada. Apagarlo corta al instante, también lo que estuviera saliendo'
+  autopilot: 'Piloto automático (tarjeta 🤖 en Cronograma, solo admin general): manda SOLO un aviso de servicio por día, SIN regalo, a las 19 h (hora argentina; nunca después de las 21) a un grupo de clientes con la app instalada que va rotando. Cada cliente recibe a lo sumo 1 por día y el tope por mes que elijas (cuenta también los lotes hechos a mano). No crea bonos ni regala nada. Apagarlo corta al instante, también lo que estuviera saliendo',
+  dniCbu: 'CBU por DNI (tarjeta 🪪 en COMANDOS, solo admin general): a los clientes cuyo DNI cae en el rango que elijas (o a los que el equipo marque a mano) la app y el chat les muestran un CBU ESPECIAL, distinto del de todos. El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del comprobante. Esa cuenta especial NO tiene carga automática: se acredita a mano, y el cajero ve un cartel "🏦 CBU ESPECIAL" en el chat. Además de esta llave hay que cargar el rango y la cuenta en la tarjeta. Apagado: todos ven el CBU de siempre y no se guarda ni se pide ningún dato nuevo'
 });
 
 let _cache = { at: 0, v: null };

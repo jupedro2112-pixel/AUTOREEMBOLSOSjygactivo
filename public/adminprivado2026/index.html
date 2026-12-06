@@ -380,6 +380,8 @@
                         </div>
                         <!-- Alerta de POSIBLE MULTICUENTA — la llena renderFraudBanner() al abrir el chat -->
                         <div id="chatFraudBanner" style="display:none;"></div>
+                        <!-- #242 cartel "🏦 CBU ESPECIAL" + DNI — lo llena renderDniCbuBanner() al abrir el chat (solo con la función prendida) -->
+                        <div id="chatDniCbuBanner" style="display:none;"></div>
                         <!-- Bono de carga vigente del cliente — lo llena loadChatPromoBonus() -->
                         <div id="chatPromoBonusBanner" style="display:none;"></div>
                         <!-- Premio Fueguito "100% próxima carga" (día 15) pendiente — lo llena loadUserInfo() -->
@@ -881,6 +883,41 @@
                                 <button type="button" class="btn-primary" id="regModeSaveBtn" onclick="saveRegistrationMode()">💾 Guardar registro</button>
                                 <span id="regModeState" style="font-size:11.5px;color:#9ab;"></span>
                             </div>
+                        </div>
+
+                        <!-- #242 CBU por DNI (solo admin general y con la función prendida; oculta de fábrica) -->
+                        <div class="panel-subheader" style="margin-top: 24px; display:none;" id="dniCbuHeader">
+                            <h3>🪪 CBU por DNI</h3>
+                        </div>
+                        <div class="cbu-form" id="dniCbuForm" style="display:none;">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                A los clientes cuyo <b>DNI</b> cae en el rango de abajo (los dos extremos incluidos) la app y el botón CBU les muestran esta
+                                <b>cuenta especial</b> en vez de la de todos. El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del
+                                comprobante. Quien todavía no tiene DNI, o lo tiene fuera del rango (por ejemplo un 95.000.000), ve el CBU de siempre.
+                                Esta cuenta <b>NO tiene carga automática</b>: lo que entre ahí se acredita a mano, y el cajero ve el cartel
+                                <b>🏦 CBU ESPECIAL</b> en el chat. Desde ese cartel se puede forzar a un cliente a "especial" o "de todos".
+                            </p>
+                            <label style="margin:0 0 10px;display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px 10px;border:1px solid rgba(212,175,55,.35);border-radius:10px;background:rgba(212,175,55,.05);">
+                                <input type="checkbox" id="dniCbuEnabled" style="width:auto;"> <b>Activar el CBU por DNI</b> (desmarcado = todos ven el CBU de siempre)
+                            </label>
+                            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
+                                <div><label>DNI desde</label><input type="text" inputmode="numeric" id="dniCbuDesde" maxlength="10" placeholder="40000000" autocomplete="off"></div>
+                                <div><label>DNI hasta</label><input type="text" inputmode="numeric" id="dniCbuHasta" maxlength="10" placeholder="60000000" autocomplete="off"></div>
+                                <div><label>Banco</label><input type="text" id="dniCbuBanco" maxlength="60" autocomplete="off"></div>
+                                <div><label>Titular</label><input type="text" id="dniCbuTitular" maxlength="80" autocomplete="off"></div>
+                                <div><label>CBU / CVU (22 dígitos)</label><input type="text" inputmode="numeric" id="dniCbuNumber" maxlength="26" autocomplete="off"></div>
+                                <div><label>Alias (opcional)</label><input type="text" id="dniCbuAlias" maxlength="20" autocomplete="off"></div>
+                            </div>
+                            <div style="margin-top:10px;">
+                                <label>Documentos NUESTROS (CUIT/CUIL o DNI de los titulares de nuestras cuentas, uno por renglón) — nunca se toman como el DNI de un cliente</label>
+                                <textarea id="dniCbuOwnDocs" rows="2" style="width:100%;" placeholder="30-71234567-8" autocomplete="off"></textarea>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;">
+                                <button type="button" class="btn-primary" id="dniCbuSaveBtn" onclick="saveDniCbuCard()">💾 Guardar CBU por DNI</button>
+                                <button type="button" class="btn-secondary" id="dniCbuBackfillBtn" onclick="dniCbuBackfill()" title="Mira las transferencias que ya están acreditadas y toma el DNI de las que traen el CUIT/CUIL de origen">🔎 Tomar DNI de transferencias anteriores</button>
+                                <span id="dniCbuState" style="font-size:11.5px;color:#9ab;"></span>
+                            </div>
+                            <div id="dniCbuInfo" style="margin-top:10px;font-size:12px;color:#bbb;line-height:1.5;"></div>
                         </div>
 
                         <!-- #233 clave propia de Datos IA (solo admin general y con la función prendida; oculta de fábrica) -->

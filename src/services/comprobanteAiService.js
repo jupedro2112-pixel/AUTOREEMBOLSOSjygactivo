@@ -163,6 +163,17 @@ const USER_TEXT = [
   '- hora: hora impresa, o null.'
 ].join('\n');
 
+// #242 CBU por DNI: SOLO cuando el llamador lo pide (`opts.payerDoc`, función prendida) se suman dos campos al pedido: el
+// documento del que ENVÍA y el del que RECIBE, por separado. Sin `opts.payerDoc` el pedido es byte a byte el de siempre.
+const USER_TEXT_DOCS = [
+  USER_TEXT,
+  '- documento_origen: CUIT, CUIL o DNI de quien ENVÍA el dinero (ordenante / pagador), tal cual está impreso. SOLO si figura',
+  '  en el bloque del que envía o con un rótulo que deje claro que es suyo. Si no figura, si hay un solo documento y no queda',
+  '  claro de quién es, o si dudás, null.',
+  '- documento_destino: CUIT, CUIL o DNI de quien RECIBE el dinero (destinatario / beneficiario), con la misma regla; null si',
+  '  no figura. Nunca repitas el mismo documento en los dos campos y nunca pongas el CUIT del banco o de la billetera.'
+].join('\n');
+
 const nullable = (t) => ({ anyOf: [{ type: t }, { type: 'null' }] });
 const OUTPUT_SCHEMA = {
   type: 'object',
@@ -183,6 +194,13 @@ const OUTPUT_SCHEMA = {
   },
   required: ['es_comprobante', 'confianza', 'numero_operacion', 'numero_operacion_etiqueta', 'codigo_coelsa',
     'monto', 'titular_origen', 'cbu_origen', 'titular_destino', 'cbu_destino', 'banco', 'fecha', 'hora'],
+  additionalProperties: false
+};
+
+const OUTPUT_SCHEMA_DOCS = {
+  type: 'object',
+  properties: Object.assign({}, OUTPUT_SCHEMA.properties, { documento_origen: nullable('string'), documento_destino: nullable('string') }),
+  required: OUTPUT_SCHEMA.required.concat(['documento_origen', 'documento_destino']),
   additionalProperties: false
 };
 
@@ -239,7 +257,8 @@ async function _post(body, { withFallback }) {
  *   operationLabel, coelsaCode, amount, originHolder, originCbu, destHolder, destCbu, bank,
  *   paymentDate, paymentTime, rawText, model } o { ok:false, error } si no se pudo analizar.
  */
-async function analyzeComprobante(content) {
+async function analyzeComprobante(content, opts) {
+  const wantDocs = !!(opts && opts.payerDoc === true); // #242
   const apiKey = getApiKey();
   if (!apiKey) return { ok: false, error: 'ANTHROPIC_API_KEY no configurada' };
 
@@ -254,7 +273,7 @@ async function analyzeComprobante(content) {
     max_tokens: 4096,
     output_config: {
       effort: getEffort(),
-      format: { type: 'json_schema', schema: OUTPUT_SCHEMA }
+      format: { type: 'json_schema', schema: wantDocs ? OUTPUT_SCHEMA_DOCS : OUTPUT_SCHEMA }
     },
     // Bloque 1 estable (cacheable); bloque 2 = reglas extra editables desde el
     // panel (van DESPUÉS del breakpoint de cache para no invalidarlo).
@@ -264,7 +283,7 @@ async function analyzeComprobante(content) {
         : []),
     messages: [{
       role: 'user',
-      content: [imageBlock, { type: 'text', text: USER_TEXT }]
+      content: [imageBlock, { type: 'text', text: wantDocs ? USER_TEXT_DOCS : USER_TEXT }]
     }]
   };
 
@@ -302,7 +321,15 @@ async function analyzeComprobante(content) {
       return { ok: false, error: 'Respuesta de IA sin JSON válido', rawText: raw };
     }
 
-    return {
+    // #242: los documentos NO se guardan con la lectura (`rawText` va a la base): se devuelven aparte y se sacan del texto.
+    let rawOut = raw, docs = null;
+    if (wantDocs) {
+      docs = { originDoc: _str(parsed.documento_origen), destDoc: _str(parsed.documento_destino) };
+      const clean = Object.assign({}, parsed); delete clean.documento_origen; delete clean.documento_destino;
+      rawOut = JSON.stringify(clean);
+    }
+
+    return Object.assign(docs ? { payerDocs: docs } : {}, {
       ok: true,
       isComprobante: !!parsed.es_comprobante,
       confidence: typeof parsed.confianza === 'number' ? parsed.confianza : 0,
@@ -317,9 +344,9 @@ async function analyzeComprobante(content) {
       bank: _str(parsed.banco),
       paymentDate: _str(parsed.fecha),
       paymentTime: _str(parsed.hora),
-      rawText: raw,
+      rawText: rawOut,
       model: data.model || model
-    };
+    });
   } catch (err) {
     const detail = err.response
       ? `HTTP ${err.response.status} ${JSON.stringify(err.response.data).slice(0, 200)}`
@@ -329,4 +356,4 @@ async function analyzeComprobante(content) {
   }
 }
 
-module.exports = { isEnabled, analyzeComprobante, normCoelsa: _normCoelsa, getModel, getEffort, applyConfig, getEffectiveConfig, DEFAULT_MODEL, EFFORTS };
+module.exports = { _docsRequest: { USER_TEXT_DOCS, OUTPUT_SCHEMA_DOCS, USER_TEXT, OUTPUT_SCHEMA }, isEnabled, analyzeComprobante, normCoelsa: _normCoelsa, getModel, getEffort, applyConfig, getEffectiveConfig, DEFAULT_MODEL, EFFORTS };

@@ -1,0 +1,415 @@
+'use strict';
+/**
+ * #242 CBU POR DNI — reglas PURAS (sin base, sin red). El bloque de server.js (entre `// ===== #242 CBU POR DNI` y
+ * `// ===== fin #242 CBU POR DNI =====`) pone la base, las rutas y los enganches; acá vive TODO lo que decide.
+ *
+ * Qué hace la función: a los clientes cuyo DNI cae en un rango configurable (o que el staff marcó a mano) se les muestra un
+ * CBU ESPECIAL, distinto del de todos y SIN carga automática. El resto ve exactamente lo de siempre.
+ *
+ * DE DÓNDE SALE EL DNI (regla del dueño: "siempre hay que agarrar el DNI sí o sí" y "que no confunda el DNI del que envía con
+ * el del banco / titular"):
+ *   · UNA sola normalización: `dniFromIdDoc(valor)` → el DNI (texto, sin ceros a la izquierda) o null. Ante la duda, null.
+ *   · Fuentes y jerarquía: manual (admin general) > banco (`bank`) > comprobante leído por la IA (`comprobante`).
+ *   · Solo se toma el documento del ORIGINANTE, de un campo que el proveedor define como tal (`docFromMovement`,
+ *     `docFromComprobante`). Nunca se busca "un número de 8 dígitos" en texto libre.
+ *   · Se descarta si coincide con un documento NUESTRO (titulares de nuestras cuentas, destinatario del mismo movimiento).
+ */
+
+const PERSON_PREFIXES = Object.freeze(['20', '23', '24', '27']); // CUIT/CUIL de persona física. 30/33/34 = empresa ⇒ sin DNI.
+const DNI_MIN = 1000000;   // 7 dígitos
+const DNI_MAX = 99999999;  // 8 dígitos
+const SOURCE_RANK = Object.freeze({ comprobante: 1, bank: 2, manual: 3 });
+const CBU_MODES = Object.freeze(['auto', 'special', 'normal']);
+// Chequeo cruzado: si el MISMO DNI ya está en esta cantidad de OTRAS cuentas, no se le asigna solo a una más (señal de que se
+// está tomando un documento equivocado: el nuestro, o el de un tercero que carga para varios). El admin general puede ponerlo a mano.
+const SHARED_MAX = 3;
+const OWN_DOCS_MAX = 30;
+
+// ───────────────────────────── CUIT / DNI ─────────────────────────────
+/** Dígito verificador de un CUIT/CUIL de 11 dígitos (módulo 11). */
+function cuitCheckOk(d11) {
+  const d = String(d11 == null ? '' : d11);
+  if (!/^\d{11}$/.test(d)) return false;
+  const w = [5, 4, 3, 2, 7, 6, 5, 4, 3, 2];
+  let s = 0;
+  for (let i = 0; i < 10; i++) s += Number(d[i]) * w[i];
+  const r = 11 - (s % 11);
+  const dv = r === 11 ? 0 : (r === 10 ? -1 : r); // 10 = no existe (a esa persona le dan prefijo 23 / 24)
+  return dv === Number(d[10]);
+}
+
+function _dniOfDigits(d) {
+  let n;
+  if (d.length === 11) {
+    if (!PERSON_PREFIXES.includes(d.slice(0, 2))) return null; // empresa u otro prefijo
+    if (!cuitCheckOk(d)) return null;
+    n = parseInt(d.slice(2, 10), 10);
+  } else if (d.length === 7 || d.length === 8) {
+    n = parseInt(d, 10);
+  } else return null;
+  if (!Number.isInteger(n) || n < DNI_MIN || n > DNI_MAX) return null;
+  return String(n);
+}
+
+// Formas ACEPTADAS de un trozo numérico (cualquier otra ⇒ no se sabe qué es ⇒ null):
+const _FORMS = [
+  /^\d{7,8}$/,                                       // DNI corrido
+  /^\d{1,2}\.\d{3}\.\d{3}$/,                         // DNI con puntos
+  /^\d{11}$/,                                        // CUIT corrido
+  /^\d{2}\s?[-\/.]?\s?\d{8}\s?[-\/.]?\s?\d$/,        // CUIT 20-12345678-9 / 20 12345678 9 / 20/12345678/9
+  /^\d{2}\s?[-\/]?\s?\d{2}\.\d{3}\.\d{3}\s?[-\/]?\s?\d$/ // CUIT 20-12.345.678-9
+];
+
+/**
+ * Normaliza un documento (CUIT, CUIL o DNI, con puntos / guiones / espacios / un rótulo alrededor) y devuelve SOLO el DNI
+ * (texto de 7–8 dígitos, sin ceros a la izquierda) o null.
+ *  · 11 dígitos con prefijo de persona (20/23/24/27) y verificador válido ⇒ los 8 del medio.
+ *  · 11 dígitos de empresa (30/33/34) u otro prefijo, o verificador malo ⇒ null.
+ *  · 7–8 dígitos ⇒ es un DNI tal cual.
+ *  · Cualquier otro número en el mismo dato (CBU de 22, teléfono, 9 / 10 / 12+ dígitos), o dos documentos distintos ⇒ null.
+ */
+function dniFromIdDoc(v) {
+  if (typeof v === 'number') {
+    if (!Number.isSafeInteger(v) || v <= 0) return null;
+    v = String(v);
+  }
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  if (!s || s.length > 60) return null;
+  // Trozos numéricos: corridas de dígitos y separadores (. - / espacio) que empiezan y terminan en dígito.
+  const chunks = s.match(/\d[\d.\-\/ ]*\d|\d/g);
+  if (!chunks || !chunks.length) return null;
+  const found = new Set();
+  for (const c of chunks) {
+    if (!_FORMS.some((re) => re.test(c))) return null; // un número que no es un documento reconocible ⇒ dato dudoso
+    const dni = _dniOfDigits(c.replace(/\D/g, ''));
+    if (!dni) return null;
+    found.add(dni);
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/** DNI para logs / notas: nunca en claro. */
+function maskDni(dni) {
+  const d = String(dni == null ? '' : dni).replace(/\D/g, '');
+  if (d.length < 7) return '••••';
+  return '••.•••.' + d.slice(-3);
+}
+
+function inRange(dni, desde, hasta) {
+  const n = Number(dni), a = Number(desde), b = Number(hasta);
+  if (!Number.isInteger(n) || !Number.isInteger(a) || !Number.isInteger(b)) return false;
+  if (n < DNI_MIN || n > DNI_MAX) return false;
+  return n >= a && n <= b;
+}
+
+// ───────────────────────────── CBU / alias / config ─────────────────────────────
+/** CBU/CVU: 22 dígitos. `checksum` = los dos dígitos verificadores cierran (bloque de 8 y bloque de 14). */
+function validateCbu(v) {
+  const d = String(v == null ? '' : v).replace(/[\s.\-]/g, '');
+  if (!/^\d{22}$/.test(d)) return { ok: false, digits: null, checksum: false };
+  const dv = (digits, weights) => { let s = 0; for (let i = 0; i < weights.length; i++) s += Number(digits[i]) * weights[i]; return (10 - (s % 10)) % 10; };
+  const b1 = d.slice(0, 8), b2 = d.slice(8);
+  const c1 = dv(b1, [7, 1, 3, 9, 7, 1, 3]) === Number(b1[7]);
+  const c2 = dv(b2, [3, 9, 7, 1, 3, 9, 7, 1, 3, 9, 7, 1, 3]) === Number(b2[13]);
+  return { ok: true, digits: d, checksum: c1 && c2 };
+}
+
+/** Alias (6–20: letras, números, punto y guion). '' si no es válido. */
+function normAlias(v) {
+  const a = String(v == null ? '' : v).trim().toLowerCase();
+  return /^[a-z0-9.\-]{6,20}$/.test(a) ? a : '';
+}
+
+function _cleanText(v, max) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+function _intOrNull(v) {
+  if (typeof v === 'number') return Number.isInteger(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  const s = v.trim().replace(/\./g, ''); // se acepta "40.000.000"
+  return /^\d{7,8}$/.test(s) ? parseInt(s, 10) : null;
+}
+
+/**
+ * Valida lo que manda el panel. Devuelve { ok:true, value, warnings } o { ok:false, error }.
+ * `opts.taken` = CBU/CVU (solo dígitos) y `opts.takenAliases` = alias de las cuentas CON carga automática y del CBU de todos:
+ * el CBU especial no puede ser ninguno de esos (tiene que ser OTRA cuenta).
+ */
+function parseConfig(body, opts) {
+  const b = (body && typeof body === 'object' && !Array.isArray(body)) ? body : {};
+  const o = opts || {};
+  if (typeof b.enabled !== 'boolean') return { ok: false, error: 'Falta indicar si está activado (sí / no).' };
+  const desde = _intOrNull(b.desde), hasta = _intOrNull(b.hasta);
+  const cbuRaw = typeof b.cbu === 'string' ? b.cbu.trim() : '';
+  const aliasRaw = typeof b.alias === 'string' ? b.alias.trim() : '';
+  const titular = _cleanText(b.titular, 80), banco = _cleanText(b.banco, 60);
+  const warnings = [];
+  const value = { enabled: b.enabled, desde: null, hasta: null, cbu: '', alias: '', titular, banco, ownDocs: [] };
+
+  // Documentos NUESTROS (titulares de nuestras cuentas): nunca son el DNI de un cliente.
+  if (b.ownDocs !== undefined) {
+    if (!Array.isArray(b.ownDocs)) return { ok: false, error: 'La lista de documentos propios no es válida.' };
+    if (b.ownDocs.length > OWN_DOCS_MAX) return { ok: false, error: 'Máximo ' + OWN_DOCS_MAX + ' documentos propios.' };
+    const seen = new Set();
+    for (const x of b.ownDocs) {
+      if (typeof x !== 'string' && typeof x !== 'number') return { ok: false, error: 'Un documento propio no es válido.' };
+      const d = String(x).replace(/\D/g, '');
+      if (!d) continue;
+      if (d.length !== 11 && d.length !== 7 && d.length !== 8) return { ok: false, error: 'Documento propio "' + String(x).slice(0, 20) + '": tiene que ser un CUIT/CUIL (11 dígitos) o un DNI (7–8 dígitos).' };
+      if (d.length === 11 && !cuitCheckOk(d)) return { ok: false, error: 'Documento propio "' + String(x).slice(0, 20) + '": el CUIT/CUIL no es válido (revisá los números).' };
+      if (!seen.has(d)) { seen.add(d); value.ownDocs.push(d); }
+    }
+  }
+
+  const anyRange = b.desde !== undefined && b.desde !== null && b.desde !== '';
+  const anyRangeH = b.hasta !== undefined && b.hasta !== null && b.hasta !== '';
+  if (anyRange || anyRangeH || b.enabled) {
+    if (desde == null || hasta == null) return { ok: false, error: 'El rango de DNI va con dos números de 7 u 8 dígitos (desde y hasta), por ejemplo 40000000 y 60000000.' };
+    if (desde < DNI_MIN || hasta > DNI_MAX) return { ok: false, error: 'El rango de DNI tiene que estar entre 1.000.000 y 99.999.999.' };
+    if (desde > hasta) return { ok: false, error: '"Desde" no puede ser mayor que "hasta".' };
+    value.desde = desde; value.hasta = hasta;
+  }
+  if (cbuRaw || b.enabled) {
+    const c = validateCbu(cbuRaw);
+    if (!c.ok) return { ok: false, error: 'El CBU/CVU especial tiene que tener 22 dígitos.' };
+    if (!c.checksum && b.confirmChecksum !== true) return { ok: false, needsConfirm: 'checksum', error: 'Los dígitos verificadores de ese CBU/CVU no cierran: puede estar mal tipeado. Revisalo; si estás seguro de que es así, confirmá.' };
+    if (!c.checksum) warnings.push('Se guardó un CBU/CVU cuyos dígitos verificadores no cierran (confirmado a mano).');
+    if ((o.taken || []).some((t) => String(t || '').replace(/\D/g, '') === c.digits)) return { ok: false, error: 'Ese CBU/CVU ya es el de todos o el de una cuenta con carga automática (hgcash / Finpro). El CBU especial tiene que ser OTRA cuenta.' };
+    value.cbu = c.digits;
+  }
+  if (aliasRaw) {
+    const a = normAlias(aliasRaw);
+    if (!a) return { ok: false, error: 'El alias no es válido: de 6 a 20 caracteres, solo letras, números, puntos y guiones.' };
+    if ((o.takenAliases || []).some((t) => String(t || '').trim().toLowerCase() === a)) return { ok: false, error: 'Ese alias ya es el de todos o el de una cuenta con carga automática. El CBU especial tiene que ser OTRA cuenta.' };
+    value.alias = a;
+  }
+  if (b.enabled) {
+    if (!titular) return { ok: false, error: 'Falta el titular de la cuenta especial.' };
+    if (!banco) return { ok: false, error: 'Falta el banco de la cuenta especial.' };
+  }
+  return { ok: true, value, warnings };
+}
+
+/**
+ * Lee lo guardado en Config['dniCbu'] y devuelve la config LIMPIA + `complete` (todo lo necesario para mostrar el CBU especial).
+ * Lo que no pasa la validación se trata como "no configurado": nunca se muestra un CBU a medias.
+ */
+function normalizeConfig(raw) {
+  const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const c = validateCbu(typeof r.cbu === 'string' ? r.cbu : '');
+  const desde = Number.isInteger(r.desde) ? r.desde : null, hasta = Number.isInteger(r.hasta) ? r.hasta : null;
+  const rangeOk = desde != null && hasta != null && desde >= DNI_MIN && hasta <= DNI_MAX && desde <= hasta;
+  const out = {
+    enabled: r.enabled === true,
+    desde: rangeOk ? desde : null, hasta: rangeOk ? hasta : null,
+    cbu: c.ok ? c.digits : '', alias: normAlias(r.alias), titular: _cleanText(r.titular, 80), banco: _cleanText(r.banco, 60),
+    ownDocs: Array.isArray(r.ownDocs) ? r.ownDocs.filter((x) => typeof x === 'string' && /^\d{7,11}$/.test(x)).slice(0, OWN_DOCS_MAX) : [],
+    updatedBy: typeof r.updatedBy === 'string' ? r.updatedBy : null, updatedAt: r.updatedAt || null
+  };
+  out.complete = !!(rangeOk && out.cbu && out.titular && out.banco);
+  out.active = out.enabled && out.complete;
+  return out;
+}
+
+// ───────────────────────────── decisión: ¿qué CBU ve? ─────────────────────────────
+/**
+ * ¿Este usuario ve el CBU especial? Devuelve null (ve el de todos) | 'manual' (el staff lo forzó) | 'dni' (DNI en el rango).
+ * `cfg` = salida de `normalizeConfig` con `active:true` (si no, null siempre).
+ */
+function decide(user, cfg) {
+  if (!cfg || cfg.active !== true || !user) return null;
+  const mode = CBU_MODES.includes(user.cbuMode) ? user.cbuMode : 'auto';
+  if (mode === 'normal') return null;
+  if (mode === 'special') return 'manual';
+  if (!Object.prototype.hasOwnProperty.call(SOURCE_RANK, user.dniSource)) return null; // DNI sin fuente conocida: no cuenta
+  const dni = dniFromIdDoc(typeof user.dni === 'string' ? user.dni : '');
+  if (!dni) return null;
+  return inRange(dni, cfg.desde, cfg.hasta) ? 'dni' : null;
+}
+
+/**
+ * Qué hacer cuando llega un DNI `incoming` de la fuente `source` para un usuario que hoy tiene `cur` = { dni, dniSource }.
+ * Jerarquía manual > bank > comprobante. Devuelve { op }:
+ *   'set'      no tenía DNI → se guarda
+ *   'upgrade'  mismo DNI, fuente MÁS confiable → solo sube la fuente
+ *   'replace'  DNI distinto de una fuente MÁS confiable → reemplaza y deja el anterior como rastro
+ *   'other'    DNI distinto de una fuente igual o menos confiable → NO se cambia; se anota como "otro documento"
+ *   'none'     nada que hacer
+ */
+function planApply(cur, incoming, source) {
+  const inc = dniFromIdDoc(typeof incoming === 'string' ? incoming : '');
+  const rank = SOURCE_RANK[source];
+  if (!inc || !rank) return { op: 'none' };
+  const curDni = cur && typeof cur.dni === 'string' && cur.dni ? cur.dni : null;
+  if (!curDni) return { op: 'set', dni: inc };
+  const curRank = SOURCE_RANK[cur.dniSource] || 0;
+  if (curDni === inc) return rank > curRank ? { op: 'upgrade', dni: inc } : { op: 'none' };
+  return rank > curRank ? { op: 'replace', dni: inc, prev: curDni } : { op: 'other', dni: inc };
+}
+
+// ───────────────────────────── documentos NUESTROS ─────────────────────────────
+/** Conjunto para comparar: dígitos crudos + DNI normalizado de cada documento nuestro. */
+function ownDocSet(list) {
+  const set = new Set();
+  for (const x of (Array.isArray(list) ? list : [])) {
+    if (x == null) continue;
+    const d = String(x).replace(/\D/g, '');
+    if (d.length >= 7) set.add(d);
+    const n = dniFromIdDoc(typeof x === 'number' ? x : String(x));
+    if (n) set.add(n);
+  }
+  return set;
+}
+function isOwnDoc(rawDoc, dni, own) {
+  if (!own || !own.size) return false;
+  const d = String(rawDoc == null ? '' : rawDoc).replace(/\D/g, '');
+  return (d.length >= 7 && own.has(d)) || (!!dni && own.has(dni));
+}
+
+// ───────────────────────────── fuente BANCO ─────────────────────────────
+// Finpro: claves que nombran SIN ambigüedad el documento del que ENVÍA. Las genéricas ("cuit", "cuil", "document") pueden ser
+// del destinatario o de nuestra cuenta ⇒ si el aviso las trae, ese aviso no se usa.
+const FP_ORIGIN_KEYS = Object.freeze(['cbu_from_cuit', 'from_cuit', 'origin_cuit', 'cuit_origen', 'origin_document', 'from_document', 'payer_cuit', 'origin_cuil']);
+const FP_GENERIC_KEYS = Object.freeze(['cuit', 'cuil', 'document', 'documento', 'dni', 'tax_id']);
+// Vínculos movimiento↔usuario que valen para identificar (los establece el flujo de cargas existente).
+const LINK_SOURCES = Object.freeze(['auto', 'assigned', 'manual_link', 'legacy_amount']);
+const LINK_STATES = Object.freeze(['auto_charged', 'manual_charged']);
+
+function _nonEmpty(v) { return (typeof v === 'string' && v.trim()) || (typeof v === 'number' && Number.isFinite(v)) ? v : null; }
+function _fpTd(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.transaction_data && typeof raw.transaction_data === 'object') return raw.transaction_data;
+  if (raw.transactionData && typeof raw.transactionData === 'object') return raw.transactionData;
+  return raw;
+}
+
+/**
+ * Documento CRUDO del originante de un BankMovement, solo de campos firmes. Devuelve
+ * { raw, field } | { needLookup:true } (Finpro: hay que preguntarle a Coelsa por el CVU de origen) | { skip:'motivo' }.
+ *  · hgcash: `fromCUIT` del webhook `account-movement` (campo del originante por definición; el movimiento lo guarda tal cual).
+ *  · Finpro: (1) una clave inequívoca del originante en el aviso; (2) el `fromCUIT` guardado SOLO si es seguro que salió de la
+ *    consulta a Coelsa por `cbu_from` (aviso del webhook sin ninguna clave de documento y sin otros eventos mezclados);
+ *    (3) si no, `needLookup`.
+ */
+function rawDocFromMovement(m) {
+  if (!m || typeof m !== 'object') return { skip: 'sin movimiento' };
+  if (m.direction !== 'Inbound') return { skip: 'no es una transferencia entrante' };
+  const provider = m.provider || 'hgcash';
+  if (provider === 'hgcash') {
+    const v = _nonEmpty(m.fromCUIT);
+    return v ? { raw: v, field: 'hgcash webhook account-movement → fromCUIT' } : { skip: 'hgcash no informó el CUIT/CUIL de origen (fromCUIT vacío)' };
+  }
+  if (provider === 'finpro') {
+    const td = _fpTd(m.raw);
+    if (td) {
+      for (const k of FP_ORIGIN_KEYS) { const v = _nonEmpty(td[k]); if (v) return { raw: v, field: 'finpro aviso → ' + k }; }
+      const generic = FP_GENERIC_KEYS.find((k) => _nonEmpty(td[k]));
+      if (generic) {
+        // El aviso trae un documento sin decir de quién es (podría ser el destinatario): NO se usa. Se le pregunta a Coelsa.
+        if (String(m.fromCBU || '').replace(/\D/g, '').length === 22) return { needLookup: true };
+        return { skip: 'finpro: el aviso trae "' + generic + '" sin decir de quién es (podría ser el destinatario)' };
+      }
+    }
+    const ev = Array.isArray(m.processedEvents) ? m.processedEvents : [];
+    const onlyWebhook = ev.length === 1 && ev[0] === 'finpro.webhook' && !!(m.raw && (m.raw.transaction_data || m.raw.transactionData));
+    const v = _nonEmpty(m.fromCUIT);
+    if (v && onlyWebhook) return { raw: v, field: 'finpro accounts/information (Coelsa) por cbu_from → cuit' };
+    if (String(m.fromCBU || '').replace(/\D/g, '').length === 22) return { needLookup: true };
+    return { skip: 'finpro: sin documento del originante ni CVU de origen para consultarlo' };
+  }
+  return { skip: 'banco desconocido' };
+}
+
+/**
+ * DNI del originante de un movimiento ya vinculado a `userId`. { dni, field } | { needLookup } | { skip }.
+ * `own` = ownDocSet de nuestros documentos. Descarta además el documento del DESTINATARIO del mismo movimiento (`toCUIT`).
+ */
+function docFromMovement(m, userId, own, lookedUp) {
+  if (!m || typeof m !== 'object') return { skip: 'sin movimiento' };
+  if (!userId || String(m.matchedUserId || '') !== String(userId)) return { skip: 'el movimiento no está vinculado a este usuario' };
+  if (!LINK_STATES.includes(m.matchStatus)) return { skip: 'el movimiento no está acreditado' };
+  if (!LINK_SOURCES.includes(m.chargeSource)) return { skip: 'vínculo no válido para identificar (' + (m.chargeSource || 'sin origen') + ')' };
+  let r = rawDocFromMovement(m);
+  if (r.needLookup) {
+    if (lookedUp === undefined) return r;
+    const v = _nonEmpty(lookedUp);
+    if (!v) return { skip: 'finpro: Coelsa no devolvió el CUIT/CUIL del CVU de origen' };
+    r = { raw: v, field: 'finpro accounts/information (Coelsa) por cbu_from → cuit' };
+  }
+  if (r.skip) return r;
+  const dni = dniFromIdDoc(typeof r.raw === 'number' ? r.raw : String(r.raw));
+  if (!dni) return { skip: 'el documento de origen no es un CUIT/CUIL de persona ni un DNI válido' };
+  const toDigits = String(m.toCUIT || '').replace(/\D/g, '');
+  const toDni = dniFromIdDoc(String(m.toCUIT || ''));
+  if ((toDigits.length >= 7 && toDigits === String(r.raw).replace(/\D/g, '')) || (toDni && toDni === dni)) return { skip: 'el documento de origen es igual al del DESTINATARIO del mismo movimiento' };
+  if (isOwnDoc(r.raw, dni, own)) return { skip: 'el documento de origen es el de una cuenta NUESTRA' };
+  return { dni, field: r.field };
+}
+
+// ───────────────────────────── fuente COMPROBANTE (IA) ─────────────────────────────
+function _normName(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function _sameName(a, b) {
+  const na = _normName(a), nb = _normName(b);
+  if (na.length < 5 || nb.length < 5) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  const ca = na.replace(/ /g, ''), cb = nb.replace(/ /g, ''); // "S.A." vs "SA"
+  return ca === cb || ca.includes(cb) || cb.includes(ca);
+}
+
+/**
+ * DNI del ORDENANTE leído de un comprobante. `r` = { originDoc, destDoc, originHolder, destHolder } (la IA devuelve el documento
+ * del que ENVÍA y el del que RECIBE en campos SEPARADOS). { dni } | { skip }.
+ * Null (skip) si: no hay documento del ordenante; es de empresa / inválido; es igual al del destinatario; es el de una cuenta
+ * nuestra; o el "ordenante" que leyó la IA es en realidad uno de NUESTROS titulares (campos cruzados).
+ */
+function docFromComprobante(r, own, ownNames) {
+  if (!r || typeof r !== 'object') return { skip: 'sin lectura' };
+  const o = _nonEmpty(r.originDoc);
+  if (!o) return { skip: 'el comprobante no muestra (o no deja claro) el documento del que envía' };
+  const dni = dniFromIdDoc(typeof o === 'number' ? o : String(o));
+  if (!dni) return { skip: 'el documento del ordenante no es un CUIT/CUIL de persona ni un DNI válido' };
+  const d = _nonEmpty(r.destDoc);
+  if (d) {
+    const dd = String(d).replace(/\D/g, '');
+    const dDni = dniFromIdDoc(typeof d === 'number' ? d : String(d));
+    if ((dd.length >= 7 && dd === String(o).replace(/\D/g, '')) || (dDni && dDni === dni)) return { skip: 'ordenante y destinatario salieron con el mismo documento' };
+  }
+  if (isOwnDoc(o, dni, own)) return { skip: 'el documento del "ordenante" es el de una cuenta NUESTRA' };
+  const names = (Array.isArray(ownNames) ? ownNames : []).filter(Boolean);
+  if (r.originHolder && names.some((n) => _sameName(r.originHolder, n))) return { skip: 'el "ordenante" que se leyó es un titular NUESTRO (campos cruzados)' };
+  if (r.originHolder && r.destHolder && _sameName(r.originHolder, r.destHolder)) return { skip: 'ordenante y destinatario salieron con el mismo nombre' };
+  return { dni };
+}
+
+// ───────────────────────────── comprobante: ¿a qué cuenta va? ─────────────────────────────
+/** ¿El destino que muestra el comprobante (CBU/CVU recortado o alias) es el CBU ESPECIAL? Devuelve '…1234' / 'alias x' o null. */
+function destIsSpecial(destCbu, cfg) {
+  if (!cfg || !cfg.cbu) return null;
+  const d = String(destCbu == null ? '' : destCbu).replace(/\D/g, '');
+  if (d.length >= 6) {
+    const n = Math.min(d.length, cfg.cbu.length);
+    return d.slice(-n) === cfg.cbu.slice(-n) ? '…' + cfg.cbu.slice(-4) : null;
+  }
+  const a = normAlias(destCbu);
+  return (a && cfg.alias && a === cfg.alias) ? 'alias ' + cfg.alias : null;
+}
+
+// ───────────────────────────── roles (lista de PERMITIDOS, #236) ─────────────────────────────
+const ROLES_VIEW = Object.freeze(['admin', 'depositor', 'withdrawer']); // ven el cartel y el DNI. `comunidad` y publicistas NO.
+const ROLES_MODE = Object.freeze(['admin', 'depositor']);               // fuerzan especial / normal / automático
+const ROLES_ADMIN = Object.freeze(['admin']);                           // rango, CBU especial, corregir / borrar el DNI, recorrida
+function canView(role) { return ROLES_VIEW.includes(role); }
+function canSetMode(role) { return ROLES_MODE.includes(role); }
+function canAdmin(role) { return ROLES_ADMIN.includes(role); }
+
+module.exports = {
+  PERSON_PREFIXES, DNI_MIN, DNI_MAX, SOURCE_RANK, CBU_MODES, SHARED_MAX, OWN_DOCS_MAX,
+  FP_ORIGIN_KEYS, FP_GENERIC_KEYS, LINK_SOURCES, LINK_STATES, ROLES_VIEW, ROLES_MODE, ROLES_ADMIN,
+  cuitCheckOk, dniFromIdDoc, maskDni, inRange, validateCbu, normAlias, parseConfig, normalizeConfig,
+  decide, planApply, ownDocSet, isOwnDoc, rawDocFromMovement, docFromMovement, docFromComprobante, destIsSpecial,
+  canView, canSetMode, canAdmin
+};

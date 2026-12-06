@@ -70,7 +70,7 @@ const comprobanteSchema = new mongoose.Schema({
     type: String,
     // other_cbu: el comprobante muestra un CBU destino que NO es el nuestro (otro
     // proyecto con el mismo titular) → NUNCA se auto-carga contra un movimiento (#125).
-    enum: ['none', 'pending', 'claiming', 'shadow_matched', 'auto_charged', 'manual_charged', 'matched', 'duplicate', 'needs_review', 'other_cbu'],
+    enum: ['none', 'pending', 'claiming', 'shadow_matched', 'auto_charged', 'manual_charged', 'matched', 'duplicate', 'needs_review', 'other_cbu', 'special_cbu'], // #242 special_cbu: va al CBU ESPECIAL (cuenta sin carga automática) → fuera de todo match
     default: 'none',
     index: true
   },

@@ -52,6 +52,7 @@ function ev(e, doc) {
     if (op === '$and') return a.every((x) => !!ev(x, doc));
     if (op === '$gte') { const [x, y] = ev(a, doc); return val(x) >= val(y); }
     if (op === '$lte') { const [x, y] = ev(a, doc); return val(x) <= val(y); }
+    if (op === '$lt') { const [x, y] = ev(a, doc); return val(x) < val(y); }
     if (op === '$ifNull') { const [x, y] = a; const v = ev(x, doc); return v == null ? ev(y, doc) : v; }
     if (op === '$subtract') { const [x, y] = ev(a, doc); return val(x) - val(y); }
     if (op === '$divide') { const [x, y] = ev(a, doc); return x / y; }

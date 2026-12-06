@@ -4780,6 +4780,11 @@ function switchSection(section) {
         if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
         if (!_featureOnOrToast('stories', 'Historias')) return;
     }
+    // #238: Centro de avisos y Revisión semanal — solo admin general y con la función prendida.
+    if (section === 'notifCenter' || section === 'weeklyReview') {
+        if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
+        if (!_featureOnOrToast('notifCenter', 'Centro de avisos')) return;
+    }
     
     // Update nav
     elements.navItems.forEach(item => {
@@ -4815,6 +4820,8 @@ function switchSection(section) {
     if (section === 'fraud') loadFraud(); // #232
     if (section === 'stories') loadAppStories(); // #237
     if (section === 'cronohist') loadStoriesAuto(); // #237
+    if (section === 'notifCenter') loadNotifCenter(false); // #238
+    if (section === 'weeklyReview') loadWeeklyReview(); // #238
     if (section === 'datosIa') { datosIaGate('Datos IA').then(function (ok) { if (ok) diaInit(); else switchSection('commands'); }); } // #233 (clave propia)
     if (section === 'notifications') loadNotificationsPanel();
     if (section === 'referrals') loadAdminReferralSummary();
@@ -13110,7 +13117,8 @@ async function toggleNotifBatchDetail(id) {
                 const entrega = u.delivery === 'socket' ? '🟢 en la app' :
                     u.delivery === 'push' ? '🔔 push' :
                     u.delivery === 'error' ? '<span style="color:#ff6b6b;">⚠ push falló</span>' :
-                    u.delivery === 'none' ? '<span style="color:#ff9d76;">solo chat</span>' : '⏳ enviando';
+                    u.delivery === 'none' ? '<span style="color:#ff9d76;">solo chat</span>' :
+                    u.delivery === 'cut' ? '<span style="color:#ff6b6b;">✋ cortado (no se envió)</span>' : '⏳ enviando';
                 return '<div style="display:flex;justify-content:space-between;gap:.5rem;padding:2px 4px;font-size:.78rem;border-bottom:1px solid rgba(255,255,255,0.05);">' +
                     '<span>' + escapeHtml(u.username) + ' ' + _giftBatchChannelChip(u.channel) + '</span>' +
                     '<span>' + entrega + ' · ' + estado + '</span>' +
@@ -15977,6 +15985,7 @@ async function loadCronograma() {
         const l = document.getElementById('cronList'); if (l) l.innerHTML = '<span style="color:#f87171">No se pudo cargar el cronograma</span>';
     }
     loadCronReport();
+    loadAutopilotCard(); // #239: la tarjeta del piloto (no pide nada si la llave está apagada o no es el admin general)
 }
 function _cronRenderCalendar() {
     const el = document.getElementById('cronCalendar'); if (!el) return;
@@ -16693,7 +16702,7 @@ async function loadFeaturesCard() {
             </label>`).join('');
         const st = document.getElementById('featuresState');
         const on = Object.keys(f).filter((k) => f[k]);
-        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias' }[k] || k)).join(', ')) : 'Todas apagadas.';
+        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias', notifCenter: 'centro de avisos', autopilot: 'piloto automático' }[k] || k)).join(', ')) : 'Todas apagadas.';
     } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
 }
 async function saveFeatures() {
@@ -17627,3 +17636,224 @@ document.addEventListener('change', function (ev) { if (ev.target && ev.target.i
 window.loadAppStories = loadAppStories; window.publishAppStory = publishAppStory; window.publishQuickBonusStory = publishQuickBonusStory; window.saveAppStoriesConfig = saveAppStoriesConfig;
 window.loadStoriesAuto = loadStoriesAuto; window.storiesAutoToggle = storiesAutoToggle; window.storiesAutoRepublish = storiesAutoRepublish;
 // ====== fin #237 HISTORIAS ======
+
+// ====== #238 CENTRO DE AVISOS + REVISIÓN SEMANAL · #239 PILOTO AUTOMÁTICO (solo admin general; llaves `notifCenter` y `autopilot`) ======
+// Nada de acá arma un regalo: los pasos con regalo solo muestran la lista de clientes para que el lote lo arme una persona.
+// Todo dato que viene del server se escribe escapado; los botones llevan data-* (ningún texto de usuario dentro de un onclick).
+function _anFmt(v) { if (!v) return '—'; try { return new Date(v).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); } catch (_) { return '—'; } }
+function _anNum(v) { return (Number(v) || 0).toLocaleString('es-AR'); }
+const _AN_STATUS = { claimed: ['⏳ en curso / quedó a medias', '#f59e0b'], sent: ['✅ enviado', '#22c55e'], skipped: ['⏭ no salió', '#9ca3af'], cut: ['✋ cortado', '#ef4444'], error: ['⚠ error', '#ef4444'], done: ['✅ hecho', '#22c55e'] };
+function _anLogHtml(rows) {
+    if (!rows || !rows.length) return '<span style="color:#888">Todavía no hay nada registrado.</span>';
+    return rows.map(function (l) {
+        const st = _AN_STATUS[l.status] || [String(l.status || ''), '#bbb'];
+        const c = (l.detail && l.detail.counts) || null;
+        const cuentas = c ? ' · grupo ' + _anNum(c.group) + ' · sin app ' + _anNum(c.noApp) + ' · tope del mes ' + _anNum(c.monthCapped) + ' · ya tenían aviso hoy ' + _anNum(c.dayCapped) + (c.overMax ? ' · fuera del tope del día ' + _anNum(c.overMax) : '') + (c.scanTruncated ? ' · ⚠️ hay más clientes de los que se miran de una vez (' + _anNum(c.scanned) + ')' : '') : '';
+        const pasos = (l.detail && Array.isArray(l.detail.steps) && l.detail.steps.length) ? ' · ' + l.detail.steps.map(function (s) { return escapeHtml(String(s.name || s.id)) + ': ' + _anNum(s.sent) + ' de ' + _anNum(s.candidates); }).join(' · ') : '';
+        return '<div style="padding:5px 4px;border-bottom:1px solid rgba(255,255,255,.06);line-height:1.45">' +
+            '<b>' + escapeHtml(String(l.dayKey || '')) + '</b> · <span style="color:' + st[1] + ';font-weight:700">' + escapeHtml(st[0]) + '</span>' +
+            ' · ' + _anNum(l.recipients) + ' destinatarios' + (l.batches ? ' en ' + _anNum(l.batches) + ' lote/s' : '') +
+            ' · por ' + escapeHtml(String(l.by || 'motor')) + ' · ' + escapeHtml(_anFmt(l.at)) +
+            (l.reason ? '<div style="color:#bbb">' + escapeHtml(String(l.reason)) + '</div>' : '') +
+            (l.detail && l.detail.title ? '<div style="color:#a5b4fc">' + escapeHtml(String(l.detail.title)) + '</div>' : '') +
+            ((cuentas || pasos) ? '<div style="color:#888">' + cuentas.replace(/^ · /, '') + pasos + '</div>' : '') +
+            '</div>';
+    }).join('');
+}
+function _anLegacyWarn(on) {
+    return on ? '<div class="card" style="margin-bottom:1rem;border:1px solid rgba(245,158,11,.5);font-size:.8rem;color:#fcd34d;line-height:1.5">⚠️ Las <b>notificaciones automáticas de siempre</b> están prendidas (COMANDOS → 🧩 Funciones nuevas). Esos envíos no cuentan para el tope por cliente de acá: un cliente puede recibir el mismo día un aviso de cada sistema.</div>' : '';
+}
+
+// ---- 🧭 Centro de avisos ----
+let _ncData = null;
+async function loadNotifCenter(refresh) {
+    const seg = document.getElementById('ncSegments'); if (!seg) return;
+    try {
+        const r = await authFetch('/api/admin/notif-center' + (refresh ? '?refresh=1' : ''));
+        const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { seg.innerHTML = '<span style="color:#f87171">' + escapeHtml(j.error || 'No se pudo cargar') + '</span>'; return; }
+        _ncData = j;
+        const cap = document.getElementById('ncCap'); if (cap) { cap.value = j.config.monthlyCap; cap.min = j.capRange.min; cap.max = j.capRange.max; }
+        const au = document.getElementById('ncAuto'); if (au) au.checked = j.config.journeyAuto === true;
+        const w = document.getElementById('ncWarn'); if (w) w.innerHTML = _anLegacyWarn(j.legacyNotifs);
+        const st = document.getElementById('ncState');
+        if (st) st.innerHTML = (j.config.journeyAuto ? '🟢 Los avisos sin regalo salen solos una vez por día, entre las ' + escapeHtml(j.hours.journey) + ' (hora argentina).' : '⚪ Nada sale solo: el tilde está apagado.') +
+            ' Cada cliente recibe como mucho <b>1 lote por día</b> y <b>' + _anNum(j.config.monthlyCap) + ' por mes</b> (cuentan todos los lotes, también los que mandás a mano). "Mandar ahora" solo funciona de ' + escapeHtml(j.hours.manual) + ' y una vez por día.';
+        const p = j.preview || {}; const labels = j.segmentLabels || {};
+        seg.innerHTML = Object.keys(labels).map(function (k) { return '<span style="display:inline-block;margin:0 14px 6px 0">' + escapeHtml(labels[k]) + ': <b>' + _anNum((p.segments || {})[k]) + '</b></span>'; }).join('') +
+            '<div style="color:#888;font-size:.75rem;margin-top:4px">' + _anNum(p.total) + ' clientes mirados' + (p.truncated ? ' (hay más: se miran hasta ese tope)' : '') + ' · calculado ' + escapeHtml(_anFmt(p.at)) + '</div>';
+        const td = document.getElementById('ncToday');
+        if (td) td.innerHTML = (p.today && p.today.length) ? p.today.map(function (g) {
+            const ex = g.excluded || {};
+            return '<div style="padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.06)">' +
+                '<b>' + escapeHtml(g.name) + '</b> · ' + escapeHtml(labels[g.segment] || g.segment) + ' · <b>' + _anNum(g.n) + '</b> clientes ' +
+                (g.auto ? '<span style="color:#22c55e">· aviso sin regalo (puede salir solo)</span>' : '<span style="color:#f59e0b">· con regalo: lo armás vos</span>') +
+                '<div style="color:#bbb;font-size:.78rem">Sugerencia: ' + escapeHtml(g.suggest) + '</div>' +
+                '<div style="color:#888;font-size:.75rem">Fuera de la lista: ' + _anNum(ex.recent) + ' ya recibieron un lote en los últimos 3 días' + (g.auto ? ' · ' + _anNum(ex.noChannel) + ' sin avisos activados · ' + _anNum(ex.monthCap) + ' llegaron al tope del mes' : '') +
+                (g.sample && g.sample.length ? ' · ej.: ' + g.sample.map(function (u) { return escapeHtml(u); }).join(', ') : '') + '</div>' +
+                (g.n ? '<button class="btn btn-secondary" style="margin-top:6px" data-nc-step="' + escapeHtml(g.id) + '">📋 Ver / copiar la lista</button>' : '') +
+                '</div>';
+        }).join('') : '<span style="color:#888">Hoy no le toca ningún paso a nadie.</span>';
+        const ss = document.getElementById('ncSteps');
+        if (ss) ss.innerHTML = (j.steps || []).map(function (x) {
+            return '<div style="padding:6px 4px;border-bottom:1px solid rgba(255,255,255,.06);line-height:1.45"><b>' + escapeHtml(x.name) + '</b> · ' + escapeHtml(labels[x.segment] || x.segment) + ' · día ' + _anNum(x.day) +
+                (x.auto ? ' · <span style="color:#22c55e">sin regalo</span>' : ' · <span style="color:#f59e0b">' + escapeHtml(x.suggest) + '</span>') +
+                '<div style="color:#a5b4fc">' + escapeHtml(x.title) + '</div><div style="color:#bbb">' + escapeHtml(x.text) + '</div></div>';
+        }).join('');
+        const lg = document.getElementById('ncLog'); if (lg) lg.innerHTML = _anLogHtml(j.log);
+    } catch (_) { seg.innerHTML = '<span style="color:#f87171">Error de conexión</span>'; }
+}
+async function ncSave() {
+    const cap = document.getElementById('ncCap'), au = document.getElementById('ncAuto'), btn = document.getElementById('ncSaveBtn');
+    const on = !!(au && au.checked);
+    if (on && !(_ncData && _ncData.config && _ncData.config.journeyAuto) && !confirm('Vas a prender el envío AUTOMÁTICO de los avisos sin regalo: una vez por día, a quien se registró y todavía no cargó (día 1 y día 10). ¿Seguro?')) return;
+    if (btn) btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/notif-center', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ monthlyCap: Number(cap && cap.value), journeyAuto: on }) });
+        const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        showToast('Guardado' + (j.cut ? ' · se cortó lo que estaba saliendo' : ''), 'success');
+        loadNotifCenter(false);
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+async function ncRunNow() {
+    if (!confirm('Se mandan AHORA los avisos sin regalo que tocan hoy (una sola vez por día). ¿Seguir?')) return;
+    const btn = document.getElementById('ncRunBtn'); if (btn) btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/notif-center/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { showToast(j.error || 'No se pudo mandar', 'error'); return; }
+        showToast(j.result && j.result.started ? 'Está saliendo de a poco: mirá el registro en unos minutos' : 'Listo: ' + String((j.result && j.result.status) || 'hecho'), 'success');
+        loadNotifCenter(false);
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+function _anCopy(txt, okMsg) {
+    const done = function () { showToast(okMsg, 'success'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(txt).then(done).catch(function () { showToast('No se pudo copiar', 'error'); }); return; }
+    try { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); } catch (_) { showToast('No se pudo copiar', 'error'); }
+}
+let _ncLists = [];
+async function ncStepUsers(stepId) {
+    const out = document.getElementById('ncStepOut'); if (!out) return;
+    out.style.display = ''; out.textContent = 'Cargando…';
+    try {
+        const r = await authFetch('/api/admin/notif-center/step-users?step=' + encodeURIComponent(stepId));
+        const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { out.textContent = j.error || 'No se pudo cargar'; return; }
+        _ncLists = [];
+        const groups = j.byAmount ? Object.keys(j.byAmount).map(function (k) { return { label: '$' + _anNum(k) + ' en fichas', users: j.byAmount[k] }; }) : [{ label: 'Todos', users: j.usernames || [] }];
+        out.innerHTML = '<b>' + escapeHtml(j.step.name) + '</b> · ' + _anNum(j.count) + ' clientes' +
+            '<div style="color:#bbb;font-size:.8rem;margin:.3rem 0">Sugerencia de regalo: ' + escapeHtml(j.step.suggest) + '. El regalo, el tope y el rollover los elegís vos al armar el lote (Notificaciones → lote → pegar la lista). Nombre sugerido del lote: <b>' + escapeHtml(j.suggestName) + '</b> (con ese nombre la Revisión semanal lo mide como parte del recorrido).</div>' +
+            '<div style="color:#a5b4fc;font-size:.8rem">' + escapeHtml(j.step.title) + '</div><div style="color:#bbb;font-size:.8rem;margin-bottom:.4rem">' + escapeHtml(j.step.text) + '</div>' +
+            groups.map(function (g, i) { _ncLists.push(g.users.join('\n')); return '<div style="margin-top:.4rem"><span>' + escapeHtml(g.label) + ': <b>' + _anNum(g.users.length) + '</b></span> <button class="btn btn-secondary" data-nc-copy="' + i + '">📋 Copiar usuarios</button></div>'; }).join('') +
+            '<div style="margin-top:.5rem"><button class="btn btn-secondary" data-nc-copymsg="1">📋 Copiar mensaje sugerido</button> <button class="btn btn-secondary" data-nc-close="1">Cerrar</button></div>';
+        out.dataset.msg = j.step.text || '';
+    } catch (_) { out.textContent = 'Error de conexión'; }
+}
+
+// ---- 📏 Revisión semanal ----
+let _wrText = '';
+function _wrRender(j) {
+    const el = document.getElementById('wrBody'); if (!el) return;
+    _wrText = j.text || '';
+    const rep = j.report;
+    if (!rep || !rep.metrics) { el.innerHTML = '<div class="card">Todavía no hay revisión. Se arma sola el lunes entre las 10 y las 14 (hora argentina), o tocá "Armar ahora".</div>'; return; }
+    const v = (rep.review && rep.review.verdict) || 'mantener';
+    const col = v === 'frenar' ? '#ef4444' : v === 'impulsar' ? '#22c55e' : '#a5b4fc';
+    const hist = (rep.history || []).map(function (h) { return '<div style="padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)">' + escapeHtml(String(h.weekKey || '')) + ' · ' + escapeHtml(String(h.verdict || '—')) + ' · cargadores ' + _anNum(h.depositors) + ' · regalado ' + (h.giftRatio == null ? '—' : (Math.round(h.giftRatio * 1000) / 10) + ' %') + '</div>'; }).join('');
+    el.innerHTML = '<div class="card" style="margin-bottom:1rem;border:1px solid ' + col + '"><div style="font-size:1rem;font-weight:800;color:' + col + '">Recomendación: ' + escapeHtml(v.toUpperCase()) + '</div>' +
+        ((rep.review && rep.review.reasons) || []).map(function (x) { return '<div style="margin-top:4px">· ' + escapeHtml(x) + '</div>'; }).join('') +
+        (((rep.review && rep.review.recommendations) || []).length ? '<div style="margin-top:8px;color:#fcd34d">Para mirar:</div>' + rep.review.recommendations.map(function (x) { return '<div>· ' + escapeHtml(x) + '</div>'; }).join('') : '') +
+        '<div style="margin-top:8px;color:#888;font-size:.75rem">Semana que empieza el ' + escapeHtml(String(rep.weekKey || '')) + ' · armada ' + escapeHtml(_anFmt(rep.at)) + (rep.forced ? ' (a mano, por ' + escapeHtml(String(rep.by || '')) + ')' : '') + ' · no cambia ninguna configuración</div></div>' +
+        '<div class="card" style="margin-bottom:1rem"><pre id="wrPre" style="white-space:pre-wrap;margin:0;font-size:.8rem;color:#ddd;font-family:inherit"></pre></div>' +
+        (hist ? '<div class="card"><h3 style="margin:0 0 .5rem 0;font-size:1rem">Semanas anteriores</h3><div style="font-size:.8rem">' + hist + '</div></div>' : '');
+    const pre = document.getElementById('wrPre'); if (pre) pre.textContent = _wrText;
+}
+async function loadWeeklyReview() {
+    const el = document.getElementById('wrBody'); if (!el) return;
+    try {
+        const r = await authFetch('/api/admin/weekly-review'); const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { el.innerHTML = '<span style="color:#f87171">' + escapeHtml(j.error || 'No se pudo cargar') + '</span>'; return; }
+        _wrRender(j);
+    } catch (_) { el.innerHTML = '<span style="color:#f87171">Error de conexión</span>'; }
+}
+async function wrRunNow() {
+    const btn = document.getElementById('wrRunBtn'); if (btn) btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/weekly-review/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { showToast(j.error || 'No se pudo armar', 'error'); return; }
+        _wrRender(j); showToast('Revisión armada', 'success');
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+function wrCopy() { if (!_wrText) { showToast('Todavía no hay informe', 'error'); return; } _anCopy(_wrText, 'Informe copiado'); }
+
+// ---- 🤖 Piloto automático (tarjeta dentro de Cronograma) ----
+async function loadAutopilotCard() {
+    const card = document.getElementById('apCard'); if (!card) return;
+    const on = !!(_featuresCache && _featuresCache.autopilot === true) && currentAdmin?.role === 'admin';
+    card.style.display = on ? '' : 'none';
+    if (!on) return; // apagado (o no es el admin general): ni un pedido
+    const body = document.getElementById('apBody');
+    try {
+        const r = await authFetch('/api/admin/cronograma-autopilot'); const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { if (r.status === 404) { card.style.display = 'none'; return; } body.innerHTML = '<span style="color:#f87171">' + escapeHtml(j.error || 'No se pudo cargar') + '</span>'; return; }
+        const byDay = {}; (j.log || []).forEach(function (l) { byDay[l.dayKey] = l; });
+        const c = j.config || {};
+        let html = '<div style="color:#a5b4fc;line-height:1.55;margin-bottom:.6rem">Manda <b>un aviso de servicio por día, sin regalo</b>, a las ' + escapeHtml(String(c.time)) + ' (hora argentina; si a las ' + escapeHtml(String(c.until)) + ' no salió, ese día no sale) a un grupo de clientes con la app que va rotando. Cada cliente recibe como mucho <b>' + _anNum(c.dailyCap) + ' lote por día</b> y <b>' + _anNum(c.cap) + ' por mes</b> (el tope se cambia en 🧭 Centro de avisos; cuentan también los lotes hechos a mano). Si ese día ya mandaste o programaste algo masivo en este Cronograma, el piloto no manda. <b>No crea bonos</b>: las "ideas de regalo" son solo un recordatorio para que, si querés, programes vos la campaña con ➕ Nueva campaña programada. Para frenarlo ya: apagá la llave en COMANDOS → 🧩 Funciones nuevas (corta también lo que esté saliendo).</div>';
+        html += _anLegacyWarn(j.legacyNotifs);
+        (j.months || []).forEach(function (m) {
+            html += '<details' + (m.month === String(j.today).slice(0, 7) ? ' open' : '') + ' style="margin-bottom:.5rem"><summary style="cursor:pointer;font-weight:700">' + escapeHtml(m.month) + ' · ' + _anNum(m.groups) + ' grupo/s</summary>';
+            html += m.items.filter(function (i) { return i.dayKey >= j.today; }).map(function (i) {
+                const l = byDay[i.dayKey]; const st = l ? (_AN_STATUS[l.status] || [l.status, '#bbb']) : null;
+                const canSkip = !l, canUndo = l && l.status === 'skipped' && l.manual;
+                return '<div style="padding:6px 4px;border-bottom:1px solid rgba(255,255,255,.06);line-height:1.45">' +
+                    '<b>' + escapeHtml(i.dow) + ' ' + escapeHtml(i.dayKey.slice(8, 10)) + '</b> · grupo ' + _anNum(i.group) + '/' + _anNum(i.groups) + ' · ' + escapeHtml(i.reason) +
+                    (st ? ' · <span style="color:' + st[1] + ';font-weight:700">' + escapeHtml(st[0]) + '</span>' : (i.dayKey === j.today ? ' · <span style="color:#60a5fa">sale hoy a las ' + escapeHtml(i.time) + '</span>' : '')) +
+                    '<div style="color:#a5b4fc">' + escapeHtml(i.title) + '</div><div style="color:#bbb">' + escapeHtml(i.message) + '</div>' +
+                    (i.idea ? '<div style="color:#fcd34d;font-size:.75rem">💡 Idea de regalo (no se crea sola): +' + _anNum(i.idea.pct) + '% por ' + escapeHtml(i.idea.why) + '</div>' : '') +
+                    (l && l.reason ? '<div style="color:#888;font-size:.75rem">' + escapeHtml(String(l.reason)) + '</div>' : '') +
+                    (canSkip ? '<button class="btn btn-secondary" style="margin-top:4px" data-ap-skip="' + escapeHtml(i.dayKey) + '">🚫 No mandar este día</button>' : '') +
+                    (canUndo ? '<button class="btn btn-secondary" style="margin-top:4px" data-ap-unskip="' + escapeHtml(i.dayKey) + '">↩ Volver a permitir</button>' : '') +
+                    '</div>';
+            }).join('') + '</details>';
+        });
+        html += '<h4 style="margin:.8rem 0 .4rem 0;font-size:.9rem">🧾 Registro: qué decidió y por qué</h4>' + _anLogHtml((j.log || []).filter(function (l) { return l.dayKey <= j.today; }));
+        body.innerHTML = html;
+    } catch (_) { if (body) body.innerHTML = '<span style="color:#f87171">Error de conexión</span>'; }
+}
+async function _apPost(path, payload) {
+    try {
+        const r = await authFetch('/api/admin/cronograma-autopilot/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) });
+        const j = await r.json().catch(function () { return {}; });
+        if (!r.ok) { showToast(j.error || 'No se pudo', 'error'); return null; }
+        return j;
+    } catch (_) { showToast('Error de conexión', 'error'); return null; }
+}
+async function apRunToday() {
+    if (!confirm('Se manda AHORA el aviso de hoy del piloto (sin regalo), con los mismos topes. Sale una sola vez por día. ¿Seguir?')) return;
+    const btn = document.getElementById('apRunBtn'); if (btn) btn.disabled = true;
+    const j = await _apPost('run-today', {});
+    if (btn) btn.disabled = false;
+    if (j) { showToast(j.result && j.result.started ? 'Piloto: está saliendo de a poco, mirá el registro en unos minutos' : 'Piloto: ' + String((j.result && j.result.status) || 'hecho') + (j.result && j.result.reason ? ' — ' + j.result.reason : ''), 'success'); loadCronograma(); }
+}
+async function apSkipDay(dayKey, skip) {
+    const j = await _apPost('skip', { dayKey: dayKey, skip: skip });
+    if (j) { showToast(skip ? 'Ese día el piloto no manda' : 'Ese día vuelve a estar permitido', 'success'); loadAutopilotCard(); }
+}
+document.addEventListener('click', function (ev) {
+    const t = ev.target && ev.target.closest ? ev.target.closest('[data-nc-step],[data-nc-copy],[data-nc-copymsg],[data-nc-close],[data-ap-skip],[data-ap-unskip]') : null; if (!t) return;
+    if (t.dataset.ncStep) { ncStepUsers(t.dataset.ncStep); return; }
+    if (t.dataset.ncCopy != null && t.dataset.ncCopy !== '') { const txt = _ncLists[Number(t.dataset.ncCopy)]; if (txt) _anCopy(txt, 'Usuarios copiados: pegalos en la lista del lote'); return; }
+    const out = document.getElementById('ncStepOut');
+    if (t.dataset.ncCopymsg) { if (out && out.dataset.msg) _anCopy(out.dataset.msg, 'Mensaje copiado'); return; }
+    if (t.dataset.ncClose) { if (out) { out.style.display = 'none'; out.textContent = ''; } return; }
+    if (t.dataset.apSkip) { apSkipDay(t.dataset.apSkip, true); return; }
+    if (t.dataset.apUnskip) { apSkipDay(t.dataset.apUnskip, false); return; }
+});
+window.loadNotifCenter = loadNotifCenter; window.ncSave = ncSave; window.ncRunNow = ncRunNow; window.loadWeeklyReview = loadWeeklyReview; window.wrRunNow = wrRunNow; window.wrCopy = wrCopy;
+window.loadAutopilotCard = loadAutopilotCard; window.apRunToday = apRunToday;
+// ====== fin #238/#239 ======

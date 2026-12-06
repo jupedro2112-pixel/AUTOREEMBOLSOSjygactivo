@@ -8,6 +8,64 @@
 
 ## Sesión 2026-12-05
 
+### 239. 🤖 Piloto automático del Cronograma (réplica RECORTADA del #118b de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica · admin-sw v105
+**Estado: rama `fase2-t6`, SIN commitear. Llave `autopilot`. No toca `platform.js`, `jugaygana.js`, la PWA ni el camino de envío de lotes / push / cronograma.**
+- **Qué hace prendido:** UN aviso por día **sin regalo** (título + mensaje del plan: tema del día de la semana o feriado argentino)
+  a UN grupo de clientes que va rotando. Sale por el camino de lotes de siempre (`_createNotifBatchFromBody`, `giftType:'none'`),
+  firmado `sistema:piloto`; se ve en Lotes y en el calendario como cualquier lote.
+- **Qué NO se trajo y por qué (decisión de fondo):** en VIP el piloto arma solo campañas CON bono (20–100%) y fichas. Acá los
+  bonos automáticos están apagados por decisión del owner y todo lo automático lleva tope de 30%: el piloto **no crea nada con
+  regalo ni deja "propuestas" guardadas**. Los días especiales muestran una IDEA de regalo como texto (≤ 30%) y la campaña la arma
+  una persona con el formulario de siempre. Tampoco se trajeron las campañas pre-programadas (`ScheduledCampaign.autoKey`): el
+  piloto decide a la hora de mandar y no escribe en `ScheduledCampaign`. No usa IA (en VIP tampoco: son reglas).
+- **Topes y frenos (todos en el server):** horario 19:00–20:59 hora argentina ("mandar ahora" a mano: 10:00–20:59); 1 lote por
+  cliente por día y `monthlyCap` por mes (2–31, de fábrica 8) contando TODOS los lotes (a mano, cronograma, sorteos, recorrido);
+  solo clientes con la app instalada y avisos permitidos; hasta `NOTIF_BATCH_MAX_RECIPIENTS` (20.000) por día, en lotes de 1.000 que salen DE A UNO (el
+  siguiente se crea recién cuando el anterior terminó de salir, con la llave releída SIN memoria antes de cada uno); si una persona ya mandó o programó algo MASIVO ese día en el Cronograma,
+  no manda; cualquier lectura que falle ⇒ no manda. **Una vez por día entre todas las instancias** por la fila única
+  `AutoNoticeLog.key = 'ap-<día>'` (si la instancia muere a mitad, ese día NO se reintenta solo).
+- **Freno de mano:** apagar la llave corta en la base los destinatarios que todavía no salieron (`recipients.delivery:'cut'`, que
+  el motor de lotes no toma) — vale para todas las instancias; se repite a los ~35 s y ~70 s y cada instancia tiene un vigía de
+  20 s. **Hallazgo del e2e (corregido antes de entregar):** ese corte en la base compite con el motor de lotes, que escribe todo
+  el tiempo sobre el mismo documento; con los lotes de 5.000 creados todos juntos, 2 de 7 apagados tardaron ~41–46 s en cortar y
+  en el medio salieron ~3.000 avisos. Por eso el envío ahora es por GOTEO: lo que todavía no salió no está en ningún lote, así que
+  apagar la llave frena aunque el corte tarde — en el peor caso termina de salir el lote en curso (≤ 1.000). El corte se hace
+  lote por lote con tope de 4 s y 4 intentos. Consecuencias: un día de piloto deja hasta 20 lotes de 1.000 en el historial, el
+  envío completo tarda minutos, "mandar ahora" contesta a los 8 s "está saliendo" y, si la instancia que envía se reinicia a
+  mitad, el resto de ese día NO sale (la fila queda "en curso").
+- **Registro:** cada decisión (enviado / salteado y por qué / cortado / error) con las cuentas de cada filtro, en la tarjeta
+  🤖 del Cronograma. Se puede saltear un día a mano y deshacerlo.
+- **Límite conocido:** los avisos del sistema viejo de reglas (`legacyNotifs`) y los push de "Redactar" no dejan registro por
+  cliente: NO cuentan para el tope (el panel lo avisa si `legacyNotifs` está prendida). Se miran hasta 60.000 clientes por pasada
+  (si hay más, el registro lo marca).
+- **Costo:** 3 consultas por día (clientes, lotes del mes, cronograma del día) + una lectura chica cada 3 s mientras está saliendo
+  un lote; con la llave apagada, cero. Sin IA.
+- Rutas (admin general): `GET /api/admin/cronograma-autopilot`, `POST …/skip`, `POST …/run-today`. Test: `node scripts/test-auto-notices.js`.
+
+### 238. 🧭 Centro de avisos + 📏 Revisión semanal (réplica RECORTADA del #118a de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica
+**Estado: rama `fase2-t6`, SIN commitear. Llave `notifCenter` (las dos secciones). Solo admin general.**
+- **Centro de avisos:** foto de todos los clientes por segmento (nuevo / activo / enfriando / inactivo / perdido / lejano /
+  olvidado) y "qué le toca hoy a quién" según los 14 pasos del recorrido. Lecturas acotadas (3 consultas, `maxTimeMS` 20 s, foto
+  guardada 10 min).
+- **Lo único que puede mandar solo** son los 2 pasos SIN regalo (bienvenida día 1 y recordatorio día 10 de los que nunca
+  cargaron), y solo con el tilde propio "mandar solos" prendido (de fábrica APAGADO, aun con la llave prendida). Horario 17–19
+  hora argentina, una vez por día (`nc-<día>`), mismos topes y freno que el piloto; apagar el tilde también corta.
+- **Los 12 pasos con regalo (bono % o fichas) NO salen solos:** el panel muestra la lista de clientes y la SUGERENCIA (≤ 30%)
+  para copiar y armar el lote a mano. En VIP esos pasos regalan solos; acá no (bonos automáticos apagados). `retentionJourney.batchBody`
+  se niega a armar un paso con regalo.
+- **No se trajo:** preferencias de avisos del cliente / "fatiga" (tocaba el camino central de TODOS los push y la PWA);
+  recordatorios de "reclamá tu reembolso" (acá ya existen en las reglas viejas: se duplicaban, y eran hasta 300 llamadas a la
+  plataforma por pasada); marcas `User.journey` (se reemplazó por "recibió un lote en los últimos 3 días ⇒ no entra").
+- **Revisión semanal:** informe de los lunes (10–14 h, una vez por semana, `wr-<lunes>`) o a pedido (una cada 5 min): cargas,
+  recompra, regalos vs cargas, conversión de lotes, reembolsos, app. Da un veredicto (impulsar / mantener / frenar) y
+  recomendaciones. **No aplica nada sola** (en VIP ajusta sola el recorrido; acá solo guarda el informe en `Config['weeklyreview']`).
+- Rutas: `GET/PUT /api/admin/notif-center`, `GET …/step-users`, `POST …/run`, `GET /api/admin/weekly-review`, `POST …/run`.
+- Archivos nuevos: `src/models/AutoNoticeLog.js`, `src/services/{autopilotPlan,retentionJourney,weeklyReview}.js`,
+  `src/utils/arCalendar.js`, `scripts/test-auto-notices.js`. Tocados: `server.js` (un bloque), `featureFlags.js`, panel
+  (`index.html`, `admin.js`, `admin-sw.js` v105), `scripts/_mini-mongo.js` (`$lt`) y los 4 tests que verifican la lista de llaves / versión.
+- **Con las llaves apagadas existe:** la colección vacía `autonoticelogs` con sus índices y 4 `setInterval` que solo leen la llave
+  (memoria de 30 s). Rutas 404 `FEATURE_OFF`. Nada más.
+
 ### 237b. 🛠️ Correcciones de la auditoría de Historias (H1–H7) — PWA v86 · admin-sw v104
 **Estado: rama `fase2-t5`, sobre el resguardo `7516be3`, SIN commitear. No toca `platform.js` ni `jugaygana.js`.**
 - **H1 (plata) — dos reclamos a la vez dejaban DOS bonos activos** (dos historias con bono; el auditor midió 6 de 8 con dos

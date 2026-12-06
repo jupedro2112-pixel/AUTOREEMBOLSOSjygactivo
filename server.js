@@ -28581,6 +28581,532 @@ app.post('/api/admin/stories-autopilot/republish-today', _storiesAdminMw, async 
 });
 // ===== fin #237 HISTORIAS =====
 
+// ===== #238 CENTRO DE AVISOS + #239 PILOTO AUTOMÁTICO (réplica RECORTADA del #118 de VIPCARGASANTINOagostonuevo — src/models/AutoNoticeLog.js, src/services/autopilotPlan.js, retentionJourney.js, weeklyReview.js, src/utils/arCalendar.js) =====
+// ============================================================
+// DOS llaves, las dos APAGADAS de fábrica (COMANDOS → 🧩 Funciones nuevas, solo admin general):
+//   · `notifCenter` — 🧭 Centro de avisos (en qué momento está cada cliente y a quiénes les tocaría un aviso hoy) + 📏 Revisión
+//     semanal (informe de la semana con una recomendación). Además, con su TILDE PROPIO (`Config['notifcenter'].journeyAuto`,
+//     apagado de fábrica), manda solo los avisos SIN regalo a quien se registró y todavía no cargó (días 1 y 10).
+//   · `autopilot`   — 🤖 Piloto automático (tarjeta en Cronograma): UN aviso de servicio por día, SIN regalo, a un grupo de
+//     clientes con la app que va rotando.
+// LO QUE ESTE BLOQUE NO HACE NUNCA (y por qué): no crea bonos, lotes con regalo, PromoBonus ni campañas con regalo, ni los deja
+// "propuestos" en la base. En la app de origen el recorrido y el piloto regalaban SOLOS (bonos de 20% a 100% y fichas); acá los
+// bonos automáticos están APAGADOS por decisión del owner y topeados al 30%. Lo que allá era un regalo acá es un TEXTO que el
+// panel le muestra al admin general ("idea" / "sugerencia" + la lista de clientes): si quiere regalar, arma ÉL el lote o la
+// campaña con los formularios de siempre. El único punto del bloque que crea un lote es `_anSend`, y lo crea con
+// `giftType:'none'` fijo. Tampoco se trajeron: las preferencias de avisos del cliente / la "fatiga" (tocaban el camino de
+// envío de TODAS las notificaciones y la PWA) ni los avisos "reclamá tu reembolso" (esta app ya los tiene en sus
+// notificaciones automáticas de siempre, `legacyNotifs`; un segundo emisor los duplicaba y gastaba hasta 300 consultas a la
+// plataforma por pasada).
+// REGLAS de todo lo que sale solo:
+//   · un único camino de envío: `_createNotifBatchFromBody` (lote SIN regalo, audiencia 'list'); nada de un segundo sistema;
+//   · horario (hora argentina): piloto 19:00–20:59, recorrido 17:00–18:59, "mandar ahora" a mano 10:00–20:59. Fuera de eso no
+//     sale nada, y lo que no salió en su día NO sale atrasado;
+//   · topes por cliente: 1 lote por día y `monthlyCap` por mes (2 a 31, de fábrica 8), contando TODOS los lotes (también los
+//     hechos a mano y el aviso de Sorteos). No cuentan las push de "Redactar notificación" ni las notificaciones automáticas de
+//     siempre: de esas no queda registro por cliente;
+//   · tope del motor: una decisión por día por función (fila única en `AutoNoticeLog`) y hasta NOTIF_BATCH_MAX_RECIPIENTS
+//     destinatarios por día por función;
+//   · varias instancias: la fila `key` única es el candado (la que la inserta sigue; la otra recibe E11000 y sale). Si la
+//     instancia muere a mitad, la fila queda 'claimed' y ese día NO se reintenta (nunca manda dos veces);
+//   · freno de mano: la llave se lee SIN memoria (`isOnFresh`) antes de cada tanda; al apagarla se CORTAN en la base los
+//     destinatarios que faltaban (`_anCut`: quedan con entrega 'cut' y el motor de lotes ya no los toma, en ninguna instancia),
+//     se repite a los ~35 s y ~70 s, y cada instancia corta por su cuenta si ve pasar la llave de prendida a apagada;
+//   · si una lectura falla (llave, configuración, cuentas de lotes), NO se manda (falla hacia "no manda");
+//   · todo queda en `AutoNoticeLog` (qué decidió y por qué), a la vista en el panel.
+// Con las llaves apagadas existe: la colección vacía `autonoticelogs` con sus índices (la crea el arranque) y 4 `setInterval`
+// que solo leen la llave (con la memoria de 30 s de siempre). Ninguna ruta ni envío existente cambia.
+// Permisos (lista de PERMITIDOS): todas las rutas son SOLO del admin general (`role:'admin'`).
+const AutoNoticeLog = require('./src/models/AutoNoticeLog');
+const apPlan = require('./src/services/autopilotPlan');
+const retentionJourney = require('./src/services/retentionJourney');
+const weeklyReview = require('./src/services/weeklyReview');
+const AN_FEATURES = ['autopilot', 'notifCenter'];
+const AN_SENDER = { autopilot: 'sistema:piloto', notifCenter: 'sistema:centro-avisos' }; // `sentBy` de sus lotes (un usuario real no puede llamarse así: lleva ':')
+const AN_LABEL = { autopilot: 'El Piloto automático', notifCenter: 'El Centro de avisos' };
+const AN_CFG_KEY = 'notifcenter', WR_CFG_KEY = 'weeklyreview';
+const AN_CUT_TRY_MS = 4000, AN_CUT_TRIES = 4; // cada intento de corte de un lote
+const AN_QUERY_MS = 20000;   // tope de tiempo de cada consulta del bloque
+const AN_SCAN_MAX = 60000;   // clientes que se leen como mucho en una pasada
+const AN_CHUNK = 1000;       // destinatarios por lote. Salen DE A UNO: el siguiente se crea recién cuando el anterior terminó de salir
+const AN_DRIP_POLL_MS = 3000, AN_DRIP_MAX_MS = 15 * 60 * 1000; // espera a que el lote anterior termine (si no termina, no sigue)
+const AN_ROUTE_WAIT_MS = 8000; // "mandar ahora": la ruta contesta a lo sumo en este tiempo; el envío sigue y queda en el registro
+const AN_MAX_PER_DAY = NOTIF_BATCH_MAX_RECIPIENTS; // destinatarios por día por función
+const NC_JOURNEY_HOUR = 17, NC_JOURNEY_HOUR_END = 19;
+const WR_GIFT_TX_TYPES = ['bonus', 'refund', 'fire_reward'];
+const WR_MAX_BATCHES = 60;
+const WR_FORCE_GAP_MS = 5 * 60 * 1000;
+
+// Rutas del panel: sesión → rol (solo admin general) → llave. `fresh` = leer la llave sin memoria (rutas que mandan o guardan).
+const _anGate = (flag, fresh) => async (req, res, next) => {
+  if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+  let on;
+  try { on = fresh ? await featureFlags.isOnFresh(flag) : await featureFlags.isOn(flag); }
+  catch (_) { return res.status(503).json({ error: 'No se pudo leer la llave. Reintentá en un momento.' }); }
+  if (!on) return res.status(404).json({ error: AN_LABEL[flag] + ' está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
+  next();
+};
+function _anNormCfg(c) {
+  c = c && typeof c === 'object' ? c : {};
+  return { monthlyCap: apPlan.clampCap(c.monthlyCap), dailyCap: apPlan.DAILY_CAP, journeyAuto: c.journeyAuto === true };
+}
+// Lectura ESTRICTA de la configuración (tope mensual + tilde del recorrido): si la base no contesta, TIRA y no se manda nada.
+async function _anCfgStrict() { return _anNormCfg(await Config.get(AN_CFG_KEY, null)); }
+const _anLogPublic = (l) => ({ key: l.key, feature: l.feature, dayKey: l.dayKey, status: l.status, reason: l.reason || '', by: l.by || 'motor', manual: !!l.manual, recipients: l.recipients || 0, batches: (l.batchIds || []).length, detail: l.detail || null, at: l.at, endedAt: l.endedAt || null });
+
+// Cuántos lotes recibió cada cliente: en el mes (m), hoy (d) y en los últimos 3 días contando hoy (r). Cuenta TODOS los lotes
+// con destinatarios (a mano, cronograma, Sorteos, piloto, recorrido). Una sola agregación acotada por fecha (índice `sentAt`).
+async function _anLoteCounts(now) {
+  const today = apPlan.artParts(now).dayKey;
+  const d0 = apPlan.dayStart(today), m0 = apPlan.monthStart(today), r0 = new Date(d0.getTime() - retentionJourney.TOLERANCE * 86400000);
+  const from = new Date(Math.min(m0.getTime(), r0.getTime()));
+  const cnt = (since) => ({ $sum: { $cond: [{ $gte: ['$sentAt', since] }, 1, 0] } });
+  const rows = await NotifBatch.aggregate([
+    { $match: { sentAt: { $gte: from }, isPublic: { $ne: true } } },
+    { $project: { sentAt: 1, uid: '$recipients.userId' } },
+    { $unwind: '$uid' },
+    { $group: { _id: '$uid', m: cnt(m0), d: cnt(d0), r: cnt(r0) } }
+  ]).option({ maxTimeMS: AN_QUERY_MS, allowDiskUse: true });
+  return new Map(rows.map((x) => [x._id, x]));
+}
+
+// FRENO DE MANO: saca de la cola a los destinatarios que todavía no salieron de los lotes de esa función. Es un cambio en la
+// base ⇒ vale para todas las instancias: el motor de lotes solo toma destinatarios con `delivery:null`.
+async function _anCut(feature, why) {
+  const sentBy = AN_SENDER[feature]; if (!sentBy) return 0;
+  const q = { sentBy, sendDone: { $ne: true }, recipients: { $elemMatch: { delivery: null } } };
+  const ids = (await NotifBatch.find(q).select('id').limit(500).maxTimeMS(AN_QUERY_MS).lean()).map((b) => b.id);
+  if (!ids.length) return 0;
+  const now = new Date();
+  // Lote por lote, con tope de tiempo y reintentos: el motor de lotes escribe todo el tiempo sobre esos mismos documentos y un
+  // corte que queda esperando no puede frenar al resto (medido en el e2e: una escritura única colgada 45 s).
+  let failed = 0;
+  await Promise.all(ids.map(async (id) => {
+    for (let i = 0; i < AN_CUT_TRIES; i++) {
+      try { await NotifBatch.updateOne({ id, sentBy }, { $set: { 'recipients.$[p].delivery': 'cut', 'recipients.$[p].deliveryAt': now } }, { arrayFilters: [{ 'p.delivery': null }], maxTimeMS: AN_CUT_TRY_MS }); return; }
+      catch (e) { if (i === AN_CUT_TRIES - 1) { failed++; logger.error(`[avisos-auto] ${feature}: NO se pudo cortar el lote ${id}: ${e.message}`); } }
+    }
+  }));
+  await AutoNoticeLog.updateMany({ feature, batchIds: { $in: ids } }, { $set: { status: 'cut', reason: String(why || 'cortado').slice(0, 300), endedAt: now } }).catch(() => {});
+  logger.warn(`[avisos-auto] ${feature}: CORTADO (${why}) — ${ids.length - failed} de ${ids.length} lote/s con destinatarios pendientes`);
+  return ids.length - failed;
+}
+// Barrido diferido / de otra instancia: solo si la llave, leída sin memoria, está apagada EN ESE MOMENTO.
+async function _anCutIfOff(feature, why) {
+  let on; try { on = await featureFlags.isOnFresh(feature); } catch (_) { return 0; }
+  return on === false ? _anCut(feature, why) : 0;
+}
+const _anLastOn = { autopilot: null, notifCenter: null }; // lo último que ESTA instancia vio de cada llave
+onFeaturesChanged(async (info, by) => {
+  for (const f of AN_FEATURES) {
+    if (!info || !info.changed.includes(f)) continue;
+    _anLastOn[f] = info.after[f] === true;
+    if (f === 'notifCenter') _ncPreview = { at: 0, v: null };
+    if (info.after[f]) continue;
+    const n = await _anCut(f, 'llave apagada por ' + by);
+    logger.info(`[avisos-auto] ${f} apagado por ${by}${n ? `: ${n} lote/s cortados` : ''}`);
+    for (const ms of [35000, 70000]) setTimeout(() => { _anCutIfOff(f, 'llave apagada por ' + by).catch(() => {}); }, ms);
+  }
+});
+// Cada 20 s mira las dos llaves con la memoria de 30 s de siempre. Solo si ve pasar una de PRENDIDA a APAGADA corta lo suyo.
+async function _anFlagWatch() {
+  for (const f of AN_FEATURES) {
+    let on; try { on = await featureFlags.isOn(f); } catch (_) { continue; }
+    const was = _anLastOn[f]; _anLastOn[f] = on;
+    if (was === true && on === false) await _anCut(f, 'llave apagada (vista por esta instancia)').catch(() => {});
+  }
+}
+setInterval(() => { _anFlagWatch().catch(() => {}); }, 20 * 1000);
+
+// ÚNICO punto del bloque que crea lotes. SIEMPRE sin regalo (`giftType:'none'`, `amount:0`): los campos van después del
+// `Object.assign`, así que ni un `body` con regalo los puede pisar. `okNow()` = ¿sigue permitido mandar? (horario / tilde).
+async function _anSend(feature, logKey, body, usernames, okNow) {
+  const out = { sent: 0, batchIds: [], cut: false, error: null };
+  const by = { username: AN_SENDER[feature], role: 'admin', userId: null };
+  for (let i = 0; i < usernames.length && i < AN_MAX_PER_DAY; i += AN_CHUNK) {
+    // GOTEO: lo que todavía no salió NO está en ningún lote. Así, apagar la llave frena de verdad aunque el corte en la base
+    // (`_anCut`) tarde: a lo sumo termina de salir el lote en curso (≤ AN_CHUNK).
+    if (out.batchIds.length && !(await _anWaitBatchDone(out.batchIds[out.batchIds.length - 1]))) { out.error = 'el lote anterior no terminó de salir: no se siguió'; break; }
+    let on = false; try { on = await featureFlags.isOnFresh(feature); } catch (_) { on = false; }
+    if (!on) { out.cut = true; break; }
+    let ok = false; try { ok = (await okNow()) === true; } catch (_) { ok = false; }
+    if (!ok) { out.error = 'dejó de estar permitido mandar (horario o tilde)'; break; }
+    const b = Object.assign({}, { name: body.name, title: body.title, message: body.message }, { audienceType: 'list', usernames: usernames.slice(i, Math.min(i + AN_CHUNK, AN_MAX_PER_DAY)), mode: 'window', giftType: 'none', amount: 0, validHours: 24 });
+    const r = await _createNotifBatchFromBody(b, by);
+    if (!r || r.http !== 200 || !r.body || !r.body.success) { out.error = String((r && r.body && r.body.error) || 'el lote no se pudo crear').slice(0, 200); break; }
+    const n = (r.body.totals && Number(r.body.totals.recipients)) || 0;
+    out.batchIds.push(r.body.id); out.sent += n;
+    await AutoNoticeLog.updateOne({ key: logKey }, { $push: { batchIds: r.body.id }, $inc: { recipients: n } }).catch(() => {});
+  }
+  // La llave se pudo apagar mientras se creaba el último lote: se corta ya, sin esperar al barrido.
+  if (out.batchIds.length && !out.cut) {
+    let on = true; try { on = await featureFlags.isOnFresh(feature); } catch (_) { on = true; }
+    if (on === false) { out.cut = true; await _anCut(feature, 'llave apagada durante el envío').catch(() => {}); }
+  }
+  return out;
+}
+// Espera a que un lote termine de salir (lo marca el motor de lotes). false = no terminó en AN_DRIP_MAX_MS o no se pudo leer.
+async function _anWaitBatchDone(id) {
+  const t0 = Date.now();
+  for (;;) {
+    let b = null; try { b = await NotifBatch.findOne({ id }).select('sendDone').maxTimeMS(AN_QUERY_MS).lean(); } catch (_) { return false; }
+    if (!b) return false;
+    if (b.sendDone === true) return true;
+    if (Date.now() - t0 > AN_DRIP_MAX_MS) return false;
+    await new Promise((r) => setTimeout(r, AN_DRIP_POLL_MS));
+  }
+}
+// "Mandar ahora": espera el resultado hasta AN_ROUTE_WAIT_MS; si el envío sigue (goteo), contesta "en curso" y no lo corta.
+function _anRouteWait(p) {
+  const bg = p.catch((e) => ({ error: e.message }));
+  return Promise.race([bg, new Promise((r) => setTimeout(() => r({ started: true }), AN_ROUTE_WAIT_MS))]);
+}
+// Toma el candado del día (fila única). true = esta instancia sigue; false = ya lo tiene / lo decidió otra (o una persona lo salteó).
+async function _anClaim(key, feature, dayKey, by) {
+  try { await AutoNoticeLog.create({ key, feature, dayKey, status: 'claimed', reason: '', by: by || 'motor', at: new Date() }); return true; }
+  catch (e) { if (e && e.code === 11000) return false; throw e; }
+}
+// Cierra una fila SOLO si sigue 'claimed' (un corte ya anotado no se pisa).
+async function _anEnd(key, status, reason, extra) {
+  await AutoNoticeLog.updateOne({ key, status: 'claimed' }, { $set: Object.assign({ status, reason: String(reason || '').slice(0, 300), endedAt: new Date() }, extra || {}) }).catch(() => {});
+  return { status, reason };
+}
+
+// ---- 🤖 PILOTO AUTOMÁTICO ----
+// ¿Una persona ya mandó o programó hoy algo MASIVO en el Cronograma (campaña, lote programado o push de "Redactar")? Entonces
+// el piloto no manda ese día. No cuentan los envíos a usuarios puntuales.
+async function _apHumanToday(dayKey) {
+  const from = apPlan.dayStart(dayKey), to = apPlan.dayEnd(dayKey);
+  const rows = await ScheduledCampaign.find({ cancelled: { $ne: true }, 'parts.runAt': { $gte: from, $lt: to } })
+    .select('kind name payload.segment payload.audienceType parts.runAt parts.status').limit(50).maxTimeMS(AN_QUERY_MS).lean();
+  for (const c of rows) {
+    const live = (c.parts || []).some((p) => p && p.status !== 'cancelled' && new Date(p.runAt) >= from && new Date(p.runAt) < to);
+    if (!live) continue;
+    const pl = c.payload || {};
+    const massive = c.kind === 'push' ? (pl.segment || 'all') !== 'specific' : (pl.audienceType && pl.audienceType !== 'list');
+    if (massive) return String(c.name || (c.kind === 'push' ? 'aviso push' : 'campaña')).slice(0, 60);
+  }
+  return null;
+}
+// A quién le sale el aviso de hoy: su grupo → con la app y avisos permitidos → bajo el tope del mes → sin lote hoy.
+async function _apAudience(item, now) {
+  const rows = await User.find({ role: 'user', isBlocked: { $ne: true }, isActive: { $ne: false } }).select(NOTIF_BATCH_USER_SELECT).limit(AN_SCAN_MAX + 1).maxTimeMS(AN_QUERY_MS).lean();
+  const c = { scanned: Math.min(rows.length, AN_SCAN_MAX), scanTruncated: rows.length > AN_SCAN_MAX, group: 0, noApp: 0, monthCapped: 0, dayCapped: 0, overMax: 0, recipients: 0 };
+  let users = rows.slice(0, AN_SCAN_MAX).filter((u) => apPlan.rotGroupOf(u.id, item.groups) === item.group); c.group = users.length;
+  let n = users.length; users = users.filter((u) => _notifChannelOf(u) === 'app' && u.notifPermission !== 'denied'); c.noApp = n - users.length;
+  if (users.length) {
+    const counts = await _anLoteCounts(now);
+    n = users.length; users = users.filter((u) => ((counts.get(u.id) || {}).m || 0) < item.cap); c.monthCapped = n - users.length;
+    n = users.length; users = users.filter((u) => ((counts.get(u.id) || {}).d || 0) < apPlan.DAILY_CAP); c.dayCapped = n - users.length;
+  }
+  if (users.length > AN_MAX_PER_DAY) { c.overMax = users.length - AN_MAX_PER_DAY; users = users.slice(0, AN_MAX_PER_DAY); }
+  c.recipients = users.length;
+  return { users, counts: c };
+}
+let _apRunning = false, _apDoneDay = null;
+async function _apTick(opts) {
+  const force = !!(opts && opts.force); const by = (opts && opts.by) || 'motor';
+  if (_apRunning) return { skipped: 'running' };
+  if (!(await featureFlags.isOn('autopilot'))) return { skipped: 'off' };
+  const now = new Date(); const today = apPlan.artParts(now).dayKey;
+  if (!apPlan.inSendWindow(now, force)) return { skipped: 'hours' };
+  if (!force && _apDoneDay === today) return { skipped: 'done' };
+  _apRunning = true;
+  const key = 'ap-' + today;
+  try {
+    if (!(await _anClaim(key, 'autopilot', today, by))) { _apDoneDay = today; return { skipped: 'claimed' }; }
+    _apDoneDay = today;
+    try {
+      if (!(await featureFlags.isOnFresh('autopilot'))) return await _anEnd(key, 'cut', 'la llave se apagó antes de enviar');
+      const cfg = await _anCfgStrict();
+      const item = apPlan.dayItem(today, { cap: cfg.monthlyCap });
+      const detail = { title: item.title, message: item.message, reason: item.reason, theme: item.theme, group: item.group + 1, groups: item.groups, cap: item.cap, forced: force };
+      const human = await _apHumanToday(today);
+      if (human) return await _anEnd(key, 'skipped', `hoy una persona ya mandó o programó algo masivo en el Cronograma ("${human}"): el piloto no manda`, { detail });
+      const aud = await _apAudience(item, now); detail.counts = aud.counts;
+      if (!aud.users.length) return await _anEnd(key, 'skipped', 'no quedó ningún cliente para avisar (sin app, o ya recibieron su aviso de hoy o su tope del mes)', { detail });
+      await AutoNoticeLog.updateOne({ key }, { $set: { detail } }).catch(() => {});
+      const s = await _anSend('autopilot', key, { name: item.name, title: item.title, message: item.message }, aud.users.map((u) => u.username), async () => apPlan.inSendWindow(new Date(), force));
+      logger.info(`[piloto] ${today}: grupo ${item.group + 1}/${item.groups} · ${s.sent} destinatarios · ${s.batchIds.length} lote/s${s.cut ? ' · CORTADO' : ''}${s.error ? ' · ' + s.error : ''}`);
+      if (s.cut) return await _anEnd(key, 'cut', 'la llave se apagó durante el envío');
+      if (!s.sent) return await _anEnd(key, 'error', s.error || 'no se pudo crear el lote');
+      return await _anEnd(key, 'sent', s.error ? 'salió una parte: ' + s.error : item.reason);
+    } catch (e) {
+      logger.warn('[piloto] ' + e.message);
+      return await _anEnd(key, 'error', 'no se mandó: ' + e.message);
+    }
+  } catch (e) { logger.warn('[piloto] candado: ' + e.message); return { error: e.message }; }
+  finally { _apRunning = false; }
+}
+setInterval(() => { _apTick().catch(() => {}); }, 60 * 1000);
+
+app.get('/api/admin/cronograma-autopilot', authMiddleware, adminMiddleware, _anGate('autopilot'), async (req, res) => {
+  try {
+    const cfg = _anNormCfg(await getConfig(AN_CFG_KEY, null));
+    const now = new Date(); const a = apPlan.artParts(now); const cur = a.dayKey.slice(0, 7);
+    const months = [cur, apPlan.monthAdd(cur, 1)].map((m) => ({ month: m, groups: apPlan.groupsFor(m, cfg.monthlyCap),
+      items: apPlan.monthItems(m, { cap: cfg.monthlyCap }).map((i) => ({ dayKey: i.dayKey, day: i.day, dow: i.dow, time: i.time, reason: i.reason, special: i.special, group: i.group + 1, groups: i.groups, title: i.title, message: i.message, idea: i.idea })) }));
+    const logs = await AutoNoticeLog.find({ feature: 'autopilot' }).sort({ dayKey: -1 }).limit(60).maxTimeMS(AN_QUERY_MS).lean();
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, today: a.dayKey, hourNow: a.hour, config: { cap: cfg.monthlyCap, dailyCap: apPlan.DAILY_CAP, time: `${apPlan.SEND_HOUR}:00`, until: `${apPlan.SEND_HOUR_END}:00`, manualFrom: `${apPlan.ALLOWED_HOUR_MIN}:00`, maxPerDay: AN_MAX_PER_DAY },
+      legacyNotifs: await featureFlags.isOn('legacyNotifs'), months, log: logs.map(_anLogPublic) });
+  } catch (e) { logger.error('GET /api/admin/cronograma-autopilot: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Saltear (o volver a permitir) el aviso de UN día. Saltear = dejar tomada la fila de ese día: el motor ya no puede mandarlo.
+app.post('/api/admin/cronograma-autopilot/skip', authMiddleware, adminMiddleware, _anGate('autopilot', true), async (req, res) => {
+  try {
+    const b = req.body || {}; const dayKey = String(b.dayKey || ''); const today = apPlan.artParts(new Date()).dayKey;
+    if (!apPlan.validDay(dayKey) || dayKey < today || dayKey > apPlan.monthAdd(today.slice(0, 7), 1) + '-31') return res.status(400).json({ error: 'Día inválido (de hoy hasta fin del mes que viene).' });
+    const key = 'ap-' + dayKey;
+    if (b.skip === false) {
+      const r = await AutoNoticeLog.deleteOne({ key, status: 'skipped', manual: true });
+      if (!r.deletedCount) return res.status(409).json({ error: 'Ese día no está salteado a mano (o ya se decidió).' });
+      if (dayKey === today) _apDoneDay = null;
+      logger.info(`[piloto] ${req.user.username} volvió a permitir el aviso del ${dayKey}`);
+      return res.json({ success: true, skipped: false });
+    }
+    try { await AutoNoticeLog.create({ key, feature: 'autopilot', dayKey, status: 'skipped', manual: true, reason: 'salteado a mano por ' + req.user.username, by: req.user.username, at: new Date(), endedAt: new Date() }); }
+    catch (e) { if (e && e.code === 11000) return res.status(409).json({ error: 'Ese día ya está decidido (enviado, salteado o en curso).' }); throw e; }
+    logger.info(`[piloto] ${req.user.username} salteó el aviso del ${dayKey}`);
+    res.json({ success: true, skipped: true });
+  } catch (e) { logger.error('POST /api/admin/cronograma-autopilot/skip: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// "Mandar ahora el aviso de hoy" (para no esperar a las 19): mismo candado del día (sale UNA vez), mismos topes, solo de 10 a 21.
+app.post('/api/admin/cronograma-autopilot/run-today', authMiddleware, adminMiddleware, _anGate('autopilot', true), async (req, res) => {
+  try {
+    if (!apPlan.inSendWindow(new Date(), true)) return res.status(409).json({ error: `Fuera de horario: los avisos solo salen de ${apPlan.ALLOWED_HOUR_MIN}:00 a ${apPlan.SEND_HOUR_END}:00 (hora argentina).` });
+    const r = await _anRouteWait(_apTick({ force: true, by: req.user.username }));
+    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'claimed' ? 'El aviso de hoy ya está decidido (enviado, salteado o en curso): sale una sola vez por día.' : 'No se pudo mandar ahora (' + r.skipped + ').' });
+    res.json({ success: true, result: r });
+  } catch (e) { logger.error('POST /api/admin/cronograma-autopilot/run-today: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+
+// ---- 🧭 CENTRO DE AVISOS: recorrido ----
+// Foto de TODOS los clientes: segmento y paso de hoy. SOLO LECTURA (3 consultas acotadas). Un cliente que recibió un lote en
+// los últimos 3 días no entra a ningún paso (así un paso que se ofrece 3 días seguidos no lo contacta dos veces).
+async function _ncScan(now, cap) {
+  const since = new Date(now.getTime() - (retentionJourney.MAX_DAYS + 1) * 86400000), since90 = new Date(now.getTime() - 90 * 86400000);
+  const [rows, agg, counts] = await Promise.all([
+    User.find({ role: 'user', isBlocked: { $ne: true }, isActive: { $ne: false }, createdAt: { $lte: new Date(now.getTime() - 86400000) } }).select(NOTIF_BATCH_USER_SELECT + ' createdAt').limit(AN_SCAN_MAX + 1).maxTimeMS(AN_QUERY_MS).lean(),
+    Transaction.aggregate([{ $match: Object.assign({ timestamp: { $gte: since } }, SCHED_ADAPTER.realDepositMatch()) }, { $group: { _id: '$userId', n: { $sum: 1 }, last: { $max: '$timestamp' }, total: { $sum: '$amount' },
+      n90: { $sum: { $cond: [{ $gte: ['$timestamp', since90] }, 1, 0] } }, total90: { $sum: { $cond: [{ $gte: ['$timestamp', since90] }, '$amount', 0] } } } }]).option({ maxTimeMS: AN_QUERY_MS, allowDiskUse: true }),
+    _anLoteCounts(now)
+  ]);
+  const dep = new Map(agg.map((x) => [x._id, x]));
+  const segments = {}; const steps = new Map();
+  for (const u of rows.slice(0, AN_SCAN_MAX)) {
+    const d = dep.get(u.id);
+    const st = { createdAt: u.createdAt, deposits: d ? d.n : 0, lastDepositAt: d ? d.last : null, avgDeposit: d ? (d.n90 ? d.total90 / d.n90 : d.total / d.n) : 0 };
+    const c = retentionJourney.classify(st, now); segments[c.segment] = (segments[c.segment] || 0) + 1;
+    const p = retentionJourney.pickStep(st, now); if (!p) continue;
+    const g = steps.get(p.step.id) || { step: p.step, users: [], excluded: { recent: 0, noChannel: 0, monthCap: 0 } };
+    const lc = counts.get(u.id) || {};
+    if ((lc.r || 0) > 0) g.excluded.recent++;
+    else if (p.auto && (_notifChannelOf(u) === 'none' || u.notifPermission === 'denied')) g.excluded.noChannel++;
+    else if (p.auto && (lc.m || 0) >= cap) g.excluded.monthCap++;
+    else g.users.push({ username: u.username, tier: p.tier, amount: p.amount });
+    steps.set(p.step.id, g);
+  }
+  return { at: now.toISOString(), total: Math.min(rows.length, AN_SCAN_MAX), truncated: rows.length > AN_SCAN_MAX, segments, steps: [...steps.values()] };
+}
+let _ncPreview = { at: 0, v: null };
+let _ncRunning = false, _ncDoneDay = null;
+// Motor del recorrido: SOLO los pasos sin regalo (`step.auto`), y solo con el tilde propio prendido.
+async function _ncJourneyTick(opts) {
+  const force = !!(opts && opts.force); const by = (opts && opts.by) || 'motor';
+  if (_ncRunning) return { skipped: 'running' };
+  if (!(await featureFlags.isOn('notifCenter'))) return { skipped: 'off' };
+  const now = new Date(); const a = apPlan.artParts(now); const today = a.dayKey;
+  const hoursOk = (d) => { const h = apPlan.artParts(d).hour; return force ? apPlan.inSendWindow(d, true) : (h >= NC_JOURNEY_HOUR && h < NC_JOURNEY_HOUR_END); };
+  if (!hoursOk(now)) return { skipped: 'hours' };
+  if (!force && _ncDoneDay === today) return { skipped: 'done' };
+  _ncRunning = true;
+  const key = 'nc-' + today;
+  try {
+    const cfg = await _anCfgStrict();
+    if (!cfg.journeyAuto) return { skipped: 'auto_off' };
+    if (!(await _anClaim(key, 'notifCenter', today, by))) { _ncDoneDay = today; return { skipped: 'claimed' }; }
+    _ncDoneDay = today;
+    try {
+      if (!(await featureFlags.isOnFresh('notifCenter'))) return await _anEnd(key, 'cut', 'la llave se apagó antes de enviar');
+      const scan = await _ncScan(now, cfg.monthlyCap);
+      const detail = { total: scan.total, truncated: scan.truncated, segments: scan.segments, steps: [], forced: force };
+      const okNow = async () => hoursOk(new Date()) && (await _anCfgStrict()).journeyAuto === true;
+      let budget = AN_MAX_PER_DAY, sent = 0, cut = false, err = null;
+      for (const g of scan.steps) {
+        if (!g.step.auto) continue; // un paso con regalo NUNCA sale solo
+        const row = { id: g.step.id, name: g.step.name, candidates: g.users.length, excluded: g.excluded, sent: 0 };
+        detail.steps.push(row);
+        if (!g.users.length || budget <= 0 || cut || err) continue;
+        const body = retentionJourney.batchBody(g.step, []); // tira si el paso tiene regalo
+        const s = await _anSend('notifCenter', key, body, g.users.slice(0, budget).map((x) => x.username), okNow);
+        row.sent = s.sent; sent += s.sent; budget -= s.sent; cut = s.cut; err = s.error;
+      }
+      await AutoNoticeLog.updateOne({ key }, { $set: { detail } }).catch(() => {});
+      _ncPreview = { at: 0, v: null };
+      logger.info(`[recorrido] ${today}: ${scan.total} clientes · ${sent} avisos sin regalo${cut ? ' · CORTADO' : ''}${err ? ' · ' + err : ''}`);
+      if (cut) return await _anEnd(key, 'cut', 'la llave se apagó durante el envío');
+      if (!sent) return await _anEnd(key, err ? 'error' : 'skipped', err || 'hoy no le tocaba un aviso sin regalo a nadie');
+      return await _anEnd(key, 'sent', err ? 'salió una parte: ' + err : 'avisos sin regalo del recorrido');
+    } catch (e) {
+      logger.warn('[recorrido] ' + e.message);
+      return await _anEnd(key, 'error', 'no se mandó: ' + e.message);
+    }
+  } catch (e) { logger.warn('[recorrido] ' + e.message); return { error: e.message }; }
+  finally { _ncRunning = false; }
+}
+setInterval(() => { _ncJourneyTick().catch(() => {}); }, 5 * 60 * 1000);
+
+const _ncStepPublic = (x) => ({ id: x.id, segment: x.segment, day: x.day, name: x.name, auto: x.auto === true, title: x.title, text: x.text, suggest: retentionJourney.suggestText(x) });
+async function _ncPreviewGet(refresh, cap) {
+  const age = Date.now() - _ncPreview.at;
+  if (!_ncPreview.v || age > 10 * 60000 || (refresh && age > 60000)) _ncPreview = { at: Date.now(), v: await _ncScan(new Date(), cap) };
+  return _ncPreview.v;
+}
+app.get('/api/admin/notif-center', authMiddleware, adminMiddleware, _anGate('notifCenter'), async (req, res) => {
+  try {
+    const cfg = _anNormCfg(await getConfig(AN_CFG_KEY, null));
+    const sc = await _ncPreviewGet(req.query.refresh === '1', cfg.monthlyCap);
+    const logs = await AutoNoticeLog.find({ feature: 'notifCenter' }).sort({ dayKey: -1 }).limit(30).maxTimeMS(AN_QUERY_MS).lean();
+    const a = apPlan.artParts(new Date());
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, today: a.dayKey, hourNow: a.hour, config: cfg, capRange: { min: apPlan.CAP_MIN, max: apPlan.CAP_MAX, def: apPlan.CAP_DEFAULT },
+      hours: { journey: `${NC_JOURNEY_HOUR}:00–${NC_JOURNEY_HOUR_END}:00`, manual: `${apPlan.ALLOWED_HOUR_MIN}:00–${apPlan.SEND_HOUR_END}:00` },
+      legacyNotifs: await featureFlags.isOn('legacyNotifs'), autopilot: await featureFlags.isOn('autopilot'),
+      steps: retentionJourney.STEPS.map(_ncStepPublic), segmentLabels: retentionJourney.SEGMENT_LABELS, tiers: retentionJourney.VALUE_TIERS.map((t) => ({ key: t.key, chips: t.chips })),
+      preview: { at: sc.at, total: sc.total, truncated: sc.truncated, segments: sc.segments,
+        today: sc.steps.map((g) => ({ id: g.step.id, name: g.step.name, segment: g.step.segment, auto: g.step.auto === true, n: g.users.length, excluded: g.excluded, sample: g.users.slice(0, 5).map((x) => x.username), suggest: retentionJourney.suggestText(g.step) })) },
+      log: logs.map(_anLogPublic) });
+  } catch (e) { logger.error('GET /api/admin/notif-center: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// La lista de clientes de UN paso de hoy (para que el admin general arme el lote a mano con el formulario de siempre).
+app.get('/api/admin/notif-center/step-users', authMiddleware, adminMiddleware, _anGate('notifCenter'), async (req, res) => {
+  try {
+    const id = String(req.query.step || '').slice(0, 40);
+    const step = retentionJourney.STEPS.find((x) => x.id === id); if (!step) return res.status(400).json({ error: 'Paso inválido.' });
+    const cfg = _anNormCfg(await getConfig(AN_CFG_KEY, null));
+    const sc = await _ncPreviewGet(false, cfg.monthlyCap);
+    const g = sc.steps.find((x) => x.step.id === id);
+    const users = g ? g.users.slice(0, NOTIF_BATCH_MAX_RECIPIENTS) : [];
+    logger.info(`[centro-avisos] ${req.user.username} pidió la lista del paso ${id} (${users.length} clientes)`);
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, step: _ncStepPublic(step), at: sc.at, count: users.length, usernames: users.map((x) => x.username),
+      byAmount: step.gift.type === 'fixed' ? users.reduce((m, x) => { (m[x.amount] = m[x.amount] || []).push(x.username); return m; }, {}) : null,
+      suggestName: ('Recorrido · ' + step.name).slice(0, 60) });
+  } catch (e) { logger.error('GET /api/admin/notif-center/step-users: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.put('/api/admin/notif-center', authMiddleware, adminMiddleware, _anGate('notifCenter', true), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const cur = await Config.get(AN_CFG_KEY, null); const next = Object.assign({}, cur && typeof cur === 'object' ? cur : {});
+    if (b.monthlyCap !== undefined) {
+      const c = Math.round(Number(b.monthlyCap));
+      if (!Number.isFinite(c) || c < apPlan.CAP_MIN || c > apPlan.CAP_MAX) return res.status(400).json({ error: `El tope por cliente por mes va de ${apPlan.CAP_MIN} a ${apPlan.CAP_MAX}.` });
+      next.monthlyCap = c;
+    }
+    if (b.journeyAuto !== undefined) { if (typeof b.journeyAuto !== 'boolean') return res.status(400).json({ error: 'Valor inválido.' }); next.journeyAuto = b.journeyAuto; }
+    next.updatedBy = req.user.username; next.updatedAt = new Date().toISOString();
+    await Config.set(AN_CFG_KEY, next, req.user.username);
+    _ncPreview = { at: 0, v: null };
+    let cutN = 0;
+    if (b.journeyAuto === false) cutN = await _anCut('notifCenter', 'tilde del recorrido apagado por ' + req.user.username).catch(() => 0);
+    logger.info(`[centro-avisos] ${req.user.username} guardó: tope ${_anNormCfg(next).monthlyCap}/mes · recorrido solo ${_anNormCfg(next).journeyAuto ? 'PRENDIDO' : 'apagado'}${cutN ? ` · ${cutN} lote/s cortados` : ''}`);
+    res.json({ success: true, config: _anNormCfg(next), cut: cutN });
+  } catch (e) { logger.error('PUT /api/admin/notif-center: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// "Mandar ahora" los avisos SIN regalo de hoy (mismo candado del día, mismos topes, exige el tilde prendido, solo de 10 a 21).
+app.post('/api/admin/notif-center/run', authMiddleware, adminMiddleware, _anGate('notifCenter', true), async (req, res) => {
+  try {
+    if (!apPlan.inSendWindow(new Date(), true)) return res.status(409).json({ error: `Fuera de horario: los avisos solo salen de ${apPlan.ALLOWED_HOUR_MIN}:00 a ${apPlan.SEND_HOUR_END}:00 (hora argentina).` });
+    const r = await _anRouteWait(_ncJourneyTick({ force: true, by: req.user.username }));
+    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'auto_off' ? 'Primero prendé el tilde "Mandar solos los avisos sin regalo".' : r.skipped === 'claimed' ? 'Los avisos de hoy ya están decididos (enviados o en curso): salen una sola vez por día.' : 'No se pudo mandar ahora (' + r.skipped + ').' });
+    res.json({ success: true, result: r });
+  } catch (e) { logger.error('POST /api/admin/notif-center/run: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+
+// ---- 📏 REVISIÓN SEMANAL (solo lectura + guardar el informe) ----
+async function _wrMetrics(now) {
+  const D = 86400000, t0 = now.getTime(); const w1 = new Date(t0 - 7 * D), w2 = new Date(t0 - 14 * D), w3 = new Date(t0 - 21 * D);
+  const REAL = SCHED_ADAPTER.realDepositMatch(); const opt = { maxTimeMS: AN_QUERY_MS, allowDiskUse: true };
+  const agg = await Transaction.aggregate([{ $match: Object.assign({ timestamp: { $gte: w3 } }, REAL) }, { $group: { _id: '$userId',
+    n1: { $sum: { $cond: [{ $gte: ['$timestamp', w1] }, 1, 0] } }, a1: { $sum: { $cond: [{ $gte: ['$timestamp', w1] }, '$amount', 0] } },
+    in2: { $max: { $cond: [{ $and: [{ $gte: ['$timestamp', w2] }, { $lt: ['$timestamp', w1] }] }, 1, 0] } }, in3: { $max: { $cond: [{ $lt: ['$timestamp', w2] }, 1, 0] } } } }]).option(opt);
+  let dep1 = 0, amt1 = 0, cnt1 = 0, dep2 = 0, both12 = 0, dep3 = 0, both23 = 0; const weekIds = [];
+  for (const x of agg) { const i1 = x.n1 > 0; if (i1) { dep1++; amt1 += x.a1; cnt1 += x.n1; weekIds.push(x._id); } if (x.in2) { dep2++; if (i1) both12++; } if (x.in3) { dep3++; if (x.in2) both23++; } }
+  const regAgg = await Transaction.aggregate([{ $match: { type: { $in: WR_GIFT_TX_TYPES }, status: { $nin: ['failed', 'cancelled'] }, timestamp: { $gte: w1 } } }, { $group: { _id: null, t: { $sum: '$amount' } } }]).option(opt);
+  const cReg = (regAgg[0] && regAgg[0].t) || 0, cDep = amt1;
+  // Conversión de los lotes de hace 7–14 días: ¿cuántos de los contactados cargaron después? (recorrido: 7 días; el resto: 48 h)
+  const batches = await NotifBatch.find({ sentAt: { $gte: w2, $lt: w1 }, isPublic: { $ne: true } }).select('name sentAt recipients.userId').sort({ sentAt: 1 }).limit(WR_MAX_BATCHES + 1).maxTimeMS(AN_QUERY_MS).lean();
+  const steps = {}; const camp = { targets: 0, converted: 0 }; const jny = { targets: 0, converted: 0 };
+  for (const b of batches.slice(0, WR_MAX_BATCHES)) {
+    const ids = [...new Set((b.recipients || []).map((r) => r.userId).filter(Boolean))]; if (!ids.length) continue;
+    const isJ = /^Recorrido/.test(b.name || ''); const sentAt = new Date(b.sentAt); const until = new Date(sentAt.getTime() + (isJ ? 7 : 2) * D);
+    const conv = await Transaction.distinct('userId', Object.assign({ userId: { $in: ids }, timestamp: { $gt: sentAt, $lte: until } }, REAL)).maxTimeMS(AN_QUERY_MS);
+    const tgt = isJ ? jny : camp; tgt.targets += ids.length; tgt.converted += conv.length;
+    if (isJ) { const k = String(b.name).replace(/^Recorrido · /, '').slice(0, 60); steps[k] = steps[k] || { targets: 0, converted: 0 }; steps[k].targets += ids.length; steps[k].converted += conv.length; }
+  }
+  const rc = await RefundClaim.aggregate([{ $match: { claimedAt: { $gte: w1 } } }, { $group: { _id: '$type', n: { $sum: 1 }, amount: { $sum: { $ifNull: ['$amount', 0] } } } }]).option(opt);
+  const [regs, totalUsers] = await Promise.all([User.countDocuments({ role: 'user', createdAt: { $gte: w1 } }).maxTimeMS(AN_QUERY_MS), User.countDocuments({ role: 'user' }).maxTimeMS(AN_QUERY_MS)]);
+  const dep30 = await Transaction.distinct('userId', Object.assign({ timestamp: { $gte: new Date(t0 - 30 * D) } }, REAL)).maxTimeMS(AN_QUERY_MS);
+  const withApp = dep30.length ? await User.countDocuments({ id: { $in: dep30 }, $or: [{ fcmTokenContext: 'standalone' }, { 'fcmTokens.context': 'standalone' }] }).maxTimeMS(AN_QUERY_MS) : 0;
+  // Primeras cargas de la semana = cargaron esta semana y no tienen ninguna carga real anterior.
+  const before = weekIds.length ? await Transaction.distinct('userId', Object.assign({ userId: { $in: weekIds }, timestamp: { $lt: w1 } }, REAL)).maxTimeMS(AN_QUERY_MS) : [];
+  return { week: { from: _schedArtKey(w1), to: _schedArtKey(new Date(t0 - D)) }, deposits: { users: dep1, count: cnt1, amount: Math.round(amt1), prevUsers: dep2 }, repeatRate: dep2 ? both12 / dep2 : null, prevRepeatRate: dep3 ? both23 / dep3 : null,
+    giftRatio: cDep > 0 ? cReg / cDep : null, gifts: { regalos: Math.round(cReg), depositos: Math.round(cDep) }, journey: Object.assign({ steps }, jny), campaigns: camp,
+    batchesAnalyzed: Math.min(batches.length, WR_MAX_BATCHES), batchesTruncated: batches.length > WR_MAX_BATCHES,
+    refunds: Object.fromEntries(rc.map((r) => [r._id, { n: r.n, amount: Math.round(r.amount || 0) }])),
+    app: { depositors30: dep30.length, withApp, appPct: dep30.length ? withApp / dep30.length : null }, newRegs: regs, firstDeposits: Math.max(0, weekIds.length - before.length), totalUsers };
+}
+let _wrRunning = false, _wrDoneWeek = null;
+// Lunes 10–14 h (hora argentina), una vez por semana (fila única `wr-<lunes>`). `force` = pedido a mano (no usa el candado semanal).
+async function _wrTick(opts) {
+  const force = !!(opts && opts.force); const by = (opts && opts.by) || 'motor';
+  if (_wrRunning) return { skipped: 'running' };
+  if (!(await featureFlags.isOn('notifCenter'))) return { skipped: 'off' };
+  const now = new Date(); const a = apPlan.artParts(now);
+  const weekKey = _schedArtKey(new Date(now.getTime() - ((a.dow + 6) % 7) * 86400000));
+  if (!force && (a.dow !== 1 || a.hour < 10 || a.hour >= 14)) return { skipped: 'hours' };
+  if (!force && _wrDoneWeek === weekKey) return { skipped: 'done' };
+  _wrRunning = true;
+  try {
+    const cur = await Config.get(WR_CFG_KEY, null);
+    if (force && cur && cur.at && Date.now() - new Date(cur.at).getTime() < WR_FORCE_GAP_MS) return { skipped: 'recent' };
+    if (!force) {
+      if (!(await _anClaim('wr-' + weekKey, 'notifCenter', a.dayKey, by))) { _wrDoneWeek = weekKey; return { skipped: 'claimed' }; }
+      _wrDoneWeek = weekKey;
+    }
+    try {
+      const metrics = await _wrMetrics(now); const rv = weeklyReview.review(metrics);
+      const hist = (cur && Array.isArray(cur.history)) ? cur.history.slice() : [];
+      if (cur && cur.weekKey && cur.weekKey !== weekKey && cur.metrics) hist.unshift({ weekKey: cur.weekKey, at: cur.at, verdict: cur.review && cur.review.verdict, giftRatio: cur.metrics.giftRatio, repeatRate: cur.metrics.repeatRate, depositors: cur.metrics.deposits && cur.metrics.deposits.users });
+      const rep = { weekKey, at: now.toISOString(), forced: force, by, metrics, review: rv, history: hist.slice(0, 12) };
+      await Config.set(WR_CFG_KEY, rep, by);
+      if (!force) await _anEnd('wr-' + weekKey, 'done', 'informe de la semana: ' + rv.verdict);
+      logger.info(`[revisión-semanal] ${weekKey}: ${rv.verdict}${force ? ' (pedida por ' + by + ')' : ''}`);
+      return { report: rep };
+    } catch (e) {
+      logger.warn('[revisión-semanal] ' + e.message);
+      if (!force) await _anEnd('wr-' + weekKey, 'error', 'no se pudo armar: ' + e.message);
+      return { error: e.message };
+    }
+  } catch (e) { logger.warn('[revisión-semanal] ' + e.message); return { error: e.message }; }
+  finally { _wrRunning = false; }
+}
+setInterval(() => { _wrTick().catch(() => {}); }, 30 * 60 * 1000);
+app.get('/api/admin/weekly-review', authMiddleware, adminMiddleware, _anGate('notifCenter'), async (req, res) => {
+  try { const rep = await getConfig(WR_CFG_KEY, null); res.set('Cache-Control', 'no-store'); res.json({ success: true, report: rep, text: weeklyReview.reportText(rep), thresholds: { giftOk: weeklyReview.GIFT_OK, giftRed: weeklyReview.GIFT_RED } }); }
+  catch (e) { logger.error('GET /api/admin/weekly-review: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/weekly-review/run', authMiddleware, adminMiddleware, _anGate('notifCenter', true), async (req, res) => {
+  try {
+    const r = await _wrTick({ force: true, by: req.user.username });
+    if (r && r.skipped) return res.status(409).json({ error: r.skipped === 'recent' ? 'La revisión se armó hace menos de 5 minutos. Esperá un poco.' : 'Ya se está armando. Esperá un momento.' });
+    if (!r || r.error) return res.status(500).json({ error: 'No se pudo armar la revisión. Reintentá.' });
+    res.json({ success: true, report: r.report, text: weeklyReview.reportText(r.report) });
+  } catch (e) { logger.error('POST /api/admin/weekly-review/run: ' + e.message); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ===== fin #238 CENTRO DE AVISOS + #239 PILOTO AUTOMÁTICO =====
+
 // ===== #271 SORTEOS (#225 en esta app: réplica del #271 → #271d de BUFFALOGIROX, adaptada a las DOS plataformas vía `plat.*`) =====
 // ============================================================
 // Dos sorteos con ranking en vivo ('mensual' y 'gran'): 1° premio por TICKETS (rifa verificable: huella + semilla sobre una lista

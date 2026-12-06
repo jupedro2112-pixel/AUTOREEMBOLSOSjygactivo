@@ -1561,3 +1561,66 @@ para MOSTRAR historias; la plata (reclamo y aplicación del bono) la lee sin mem
   después del `create`: son los dos arreglos de plata de #237b.
 - `StoryView.createdAt` no lleva `index:true` (anularía el TTL). No guardar bytes de imagen dentro de `Story`.
 - Test: `node scripts/test-stories.js`.
+
+## 16. Centro de avisos y Piloto automático (#238 / #239, réplica RECORTADA del #118 de VIPCARGASANTINOagostonuevo) — APAGADO de fábrica
+
+Dos llaves: `notifCenter` (🧭 Centro de avisos + 📏 Revisión semanal) y `autopilot` (🤖 tarjeta del Cronograma). Todo vive en UN
+bloque de `server.js` entre `// ===== #238 CENTRO DE AVISOS + #239 PILOTO AUTOMÁTICO …` y `// ===== fin #238 CENTRO DE AVISOS +
+#239 PILOTO AUTOMÁTICO =====` (el test recorta por esos comentarios: no renombrarlos).
+
+### 16.1 Regla de fondo: NADA con regalo sale ni se crea solo
+`_anSend` es el ÚNICO punto del bloque que crea lotes y arma el body con `giftType:'none', amount:0, mode:'window',
+audienceType:'list'` fijos (lo que le pasen no pisa esos campos). El bloque no llama a `plat.*`, no crea `PromoBonus`, no escribe
+`Transaction`, `User` ni `ScheduledCampaign`. Los regalos del recorrido y de los días especiales son TEXTO (sugerencia ≤ 30%).
+
+### 16.2 Piezas
+- `src/models/AutoNoticeLog.js` — registro y candado. `key` única: `ap-<día>` (piloto), `nc-<día>` (recorrido), `wr-<lunes>`
+  (revisión). Estados `claimed → sent | skipped | cut | error | done`. TTL 180 días sobre `at`.
+- `src/services/autopilotPlan.js` (puro) — plan del día (`dayItem`), grupos (`groupsFor` = días del mes / tope; `rotGroupOf`),
+  horarios (`inSendWindow`), fechas en hora argentina. `src/utils/arCalendar.js` — feriados y fechas comerciales.
+- `src/services/retentionJourney.js` (puro) — segmentos, 14 pasos (`auto:true` solo los 2 sin regalo), `batchBody` (tira si el
+  paso tiene regalo). `src/services/weeklyReview.js` (puro) — veredicto y texto del informe.
+- Config: `Config['notifcenter'] = { monthlyCap (2–31, 8), journeyAuto (false) }`, `Config['weeklyreview']` (último informe).
+
+### 16.3 Envío (común a los dos motores)
+1. Llave con memoria (`isOn`) → horario → candado del día (`_anClaim`: insertar la fila; E11000 = lo tiene otra instancia).
+2. Llave SIN memoria (`isOnFresh`) → configuración estricta (`_anCfgStrict`, tira si la base no contesta) → audiencia.
+3. `_anSend` — GOTEO: lotes de `AN_CHUNK` (1.000) DE A UNO. Antes de cada lote: espera a que el anterior tenga `sendDone`
+   (`_anWaitBatchDone`, sondeo cada 3 s, máximo 15 min; si no termina, no sigue), relee la llave sin memoria y el horario / tilde;
+   crea el lote con `_createNotifBatchFromBody` firmado `sistema:piloto` / `sistema:centro-avisos`; anota `batchIds` y destinatarios.
+   Lo que todavía no salió no está en ningún lote: ese es el freno que no depende de ganarle una escritura al motor de lotes.
+   Las rutas "mandar ahora" esperan el resultado 8 s (`_anRouteWait`) y si sigue contestan `{ started:true }`.
+4. `_anEnd` cierra la fila solo si sigue `claimed` (no pisa un corte).
+La entrega (push, chat) la hace el motor de lotes existente, sin cambios.
+
+**Topes por cliente** (`_anLoteCounts`, una agregación sobre `NotifBatch` desde el 1° del mes): 1 lote por día y `monthlyCap` por
+mes, contando todos los lotes con destinatarios. No cuentan los push de "Redactar" ni las reglas viejas (`legacyNotifs`).
+**Piloto:** su grupo del día → app instalada + avisos permitidos → topes → máximo `NOTIF_BATCH_MAX_RECIPIENTS`. No manda si
+`_apHumanToday` encuentra una campaña / push masivo de una persona ese día. 19:00–20:59 (a mano 10:00–20:59).
+**Recorrido:** `_ncScan` (usuarios + cargas reales de 181 días + lotes); solo `step.auto`; excluye al que recibió un lote en los
+últimos 3 días; 17:00–18:59; exige `journeyAuto`.
+
+### 16.4 Freno de mano
+`_anCut(feature)` pone `recipients.delivery:'cut'` a los pendientes (`delivery:null`) de los lotes de esa función que no
+terminaron: el motor de lotes solo reclama `delivery:null`, así que corta en TODAS las instancias. Lo disparan: el hook
+`onFeaturesChanged` al apagar la llave (ya, +35 s, +70 s, solo si sigue apagada leída sin memoria), el vigía `_anFlagWatch` de
+cada instancia (20 s, cuando ve pasar la llave de prendida a apagada), apagar el tilde `journeyAuto` y el final de `_anSend`.
+Se hace lote por lote con `maxTimeMS` 4 s y 4 intentos: esa escritura compite con el motor de lotes sobre el mismo documento y
+puede perder muchas veces seguidas (medido: 41–46 s con lotes de 5.000). Por eso NO es la única defensa: el goteo de §16.3
+limita lo que puede salir después de apagar al lote en curso (≤ 1.000). El panel muestra esos destinatarios como "✋ cortado".
+
+### 16.5 Endpoints (después de `authMiddleware`; todos `authMiddleware, adminMiddleware, _anGate(llave[, sin memoria])`)
+`_anGate`: no admin general → 403; llave ilegible → 503; apagada → 404 `FEATURE_OFF`. Las que mandan o guardan leen sin memoria.
+- `GET /api/admin/cronograma-autopilot` · `POST …/skip` `{dayKey, skip}` · `POST …/run-today`
+- `GET /api/admin/notif-center[?refresh=1]` · `GET …/step-users?step=` · `PUT /api/admin/notif-center` `{monthlyCap, journeyAuto}` · `POST …/run`
+- `GET /api/admin/weekly-review` · `POST …/run`
+
+### 16.6 Trampas
+- No reemplazar `isOnFresh` por `isOn` en `_anSend` / `_anGate(…, true)` ni sacar el candado: son el freno y la no-duplicación.
+- Un motor nuevo que mande solo: fila única en `AutoNoticeLog` + `_anSend` (nunca un lote armado aparte) + horario + sumarlo a `AN_FEATURES` / `AN_SENDER` para que el freno lo alcance.
+- No hacer que un paso con regalo salga solo ni guardar "propuestas" que alguien apruebe con un clic sin que el owner lo pida.
+- Una fila `claimed` vieja (instancia caída a mitad) NO se reintenta: es a propósito.
+- No volver a crear todos los lotes juntos ni agrandar `AN_CHUNK` sin medir el freno con dos instancias: el corte en la base solo no alcanza.
+- `'cut'` es un valor nuevo de `recipients.delivery`: quien cuente entregas tiene que tratarlo como "no enviado".
+- Se leen hasta `AN_SCAN_MAX` (60.000) clientes por pasada; con más, el registro lo marca (`scanTruncated`).
+- Test: `node scripts/test-auto-notices.js` (con control de mutación).

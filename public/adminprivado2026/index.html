@@ -126,6 +126,15 @@
                     <span>📖</span>
                     <span>Cronograma historias</span>
                 </a>
+                <!-- #238/#239: Centro de avisos + Revisión semanal, APAGADOS de fábrica (COMANDOS → 🧩 Funciones nuevas) y solo para el admin general -->
+                <a href="#" class="nav-item" data-section="notifCenter" data-feature="notifCenter" data-admin-only="1" style="display:none" title="En qué momento está cada cliente y a quiénes les tocaría un aviso hoy (se prende en COMANDOS → Funciones nuevas)">
+                    <span>🧭</span>
+                    <span>Centro de avisos</span>
+                </a>
+                <a href="#" class="nav-item" data-section="weeklyReview" data-feature="notifCenter" data-admin-only="1" style="display:none" title="Informe de la semana con una recomendación (parte del Centro de avisos)">
+                    <span>📏</span>
+                    <span>Revisión semanal</span>
+                </a>
                 <a href="#" class="nav-item" data-section="datos">
                     <span class="icon icon-chart"></span>
                     <span>Datos</span>
@@ -1515,6 +1524,54 @@
                 <div id="saDays"><div class="st-help">Cargando…</div></div>
             </section>
             <!-- ===== fin #237 HISTORIAS ===== -->
+            <!-- ===== #238 CENTRO DE AVISOS + REVISIÓN SEMANAL ===== -->
+            <section id="notifCenterSection" class="section">
+                <div class="panel-header">
+                    <h2>🧭 Centro de avisos</h2>
+                    <button class="refresh-btn" onclick="loadNotifCenter(true)" title="Volver a calcular (como mucho una vez por minuto)">🔄</button>
+                </div>
+                <div class="card" style="margin-bottom:1rem;font-size:.82rem;color:#a5b4fc;line-height:1.55">Acá ves en qué momento está cada cliente según su última carga, y a quiénes les tocaría un aviso <b>hoy</b>. <b>Esta sección no regala nada sola.</b> Para los pasos con regalo te muestra la lista de clientes y una sugerencia: si querés mandarlo, copiás la lista y armás el lote vos, en <b>Notificaciones</b>, como siempre. Lo único que puede salir solo son los avisos <b>sin regalo</b> a quien se registró y todavía no cargó, y recién cuando prendés el tilde de abajo.</div>
+                <div id="ncWarn"></div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem 0;font-size:1rem">⚙️ Topes y avisos sin regalo</h3>
+                    <div style="display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-end">
+                        <div><label class="form-label" style="display:block;margin-bottom:.3rem">Tope de avisos por cliente por mes</label><input type="number" id="ncCap" class="form-input" min="2" max="31" step="1" style="width:110px" /></div>
+                        <label style="display:flex;gap:8px;align-items:center;cursor:pointer;margin:0 0 .4rem 0;font-size:.85rem"><input type="checkbox" id="ncAuto" style="width:auto" /> Mandar solos los avisos <b>sin regalo</b> (bienvenida día 1 y recordatorio día 10)</label>
+                        <button class="btn btn-primary" id="ncSaveBtn" onclick="ncSave()">💾 Guardar</button>
+                        <button class="btn btn-secondary" id="ncRunBtn" onclick="ncRunNow()">▶ Mandar ahora los de hoy</button>
+                    </div>
+                    <div id="ncState" style="margin-top:.6rem;font-size:.8rem;color:#bbb;line-height:1.5"></div>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem 0;font-size:1rem">👥 Clientes por momento</h3>
+                    <div id="ncSegments" style="font-size:.85rem">Cargando…</div>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem 0;font-size:1rem">📌 A quiénes les toca hoy</h3>
+                    <div id="ncToday" style="font-size:.85rem">Cargando…</div>
+                    <div id="ncStepOut" style="display:none;margin-top:.8rem;padding:.7rem;border:1px solid rgba(165,180,252,.4);border-radius:10px"></div>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem 0;font-size:1rem">🗺️ Todos los pasos del recorrido</h3>
+                    <div id="ncSteps" style="font-size:.8rem">Cargando…</div>
+                </div>
+                <div class="card">
+                    <h3 style="margin:0 0 .6rem 0;font-size:1rem">🧾 Registro: qué salió solo y por qué</h3>
+                    <div id="ncLog" style="font-size:.8rem">Cargando…</div>
+                </div>
+            </section>
+            <section id="weeklyReviewSection" class="section">
+                <div class="panel-header">
+                    <h2>📏 Revisión semanal</h2>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                        <button class="btn btn-secondary" id="wrRunBtn" onclick="wrRunNow()">🔄 Armar ahora</button>
+                        <button class="btn btn-secondary" onclick="wrCopy()">📋 Copiar informe</button>
+                    </div>
+                </div>
+                <div class="card" style="margin-bottom:1rem;font-size:.82rem;color:#a5b4fc;line-height:1.55">Cada lunes a la mañana se arma solo un informe de la semana: cuántos cargaron, cuántos volvieron, cuánto se regaló sobre lo depositado y cómo respondieron los lotes. Termina con una <b>recomendación</b> (impulsar, mantener o frenar los regalos). <b>No cambia nada sola</b>: es para que decidas vos.</div>
+                <div id="wrBody" style="font-size:.85rem">Cargando…</div>
+            </section>
+            <!-- ===== fin #238 ===== -->
             <section id="fraudSection" class="section">
                 <div class="panel-header">
                     <h2>🚨 Alertas de estafa</h2>
@@ -2597,6 +2654,17 @@
                         <button class="btn btn-secondary" onclick="cronMonthShift(0)">Hoy</button>
                         <button class="btn btn-primary" onclick="cronNewCampaign()">➕ Nueva campaña programada</button>
                     </div>
+                </div>
+                <!-- #239: 🤖 Piloto automático (solo se muestra con la llave prendida y al admin general) -->
+                <div id="apCard" class="card" style="display:none;margin-bottom:1rem;border:1px solid rgba(96,165,250,.45)">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">
+                        <h3 style="margin:0;font-size:1rem">🤖 Piloto automático</h3>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap">
+                            <button class="btn btn-secondary" id="apRunBtn" onclick="apRunToday()">▶ Mandar ahora el de hoy</button>
+                            <button class="btn btn-secondary" onclick="loadAutopilotCard()">🔄</button>
+                        </div>
+                    </div>
+                    <div id="apBody" style="font-size:.82rem;margin-top:.6rem">Cargando…</div>
                 </div>
                 <div class="card" style="margin-bottom:1rem">
                     <div style="display:flex;gap:1rem;flex-wrap:wrap;font-size:.78rem;color:#a5b4fc;margin-bottom:.6rem">

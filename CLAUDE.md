@@ -313,11 +313,15 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   cualquier mensaje automático nuevo.
 - **Transaction** (cargas/retiros) es permanente (sin TTL). **Message** tiene TTL de 3
   días. La analítica de clientes se basa en Transaction.
-- **Hay 4 clientes JUGAYGANA** con sesión propia cada uno: `jugaygana.js` (cargas/
+- **Hay 4 clientes JUGAYGANA**: `jugaygana.js` (cargas/
   retiros/reembolsos, montos ×100 centavos), `jugaygana-movements.js` (balance +
   makeBonus; ⚠️ sus makeDeposit/makeWithdrawal NO multiplican ×100 — no usarlos para
   plata), `src/services/jugayganaService.js` (referidos/bonus/passwords) y
   `jugayganaPublisherSessions.js` (pool por publicista). Reusar el que use el flujo.
+  Sesión: `jugaygana-movements.js` NO tiene sesión propia — usa la de `jugaygana.js`
+  (`jugaygana.ensureSession`); los otros dos tienen la suya. Por eso el enfriamiento del login
+  (#240b: 30 s tras 3 logins fallidos, `ensureSession()` devuelve false al instante) alcanza
+  también a las lecturas de saldo y al motor de mudanza, no solo a los regalos.
   ⚠️ Sus `.error` pueden venir como **objeto**: pasarlos SIEMPRE por `errToString()`
   (exportado por `jugaygana.js`) antes de concatenar/loguear, o sale `[object Object]`.
   Para decidir "existe / no existe" usar `lookupUserOrError` (tri-estado), nunca

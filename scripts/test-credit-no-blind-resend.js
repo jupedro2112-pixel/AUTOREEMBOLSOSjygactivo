@@ -46,8 +46,10 @@ function reset(o) {
   S.breakLookup = !!o.breakLookup; S.extraDelta = Number(o.extraDelta) || 0;
   S.cloudflare = !!o.cloudflare;     // después del primer envío TODO contesta HTML (login incluido)
   S.htmlBadToken = !!o.htmlBadToken; // una sesión vencida contesta HTML (pantalla de login) también en ShowUsers
+  S.emptyLookup = !!o.emptyLookup;   // después del envío ShowUsers contesta al instante una lista vacía (saldo ilegible sin demoras)
 }
 function send(res, code, body, ct) {
+  if (res._delay) { const d = res._delay; res._delay = 0; setTimeout(() => send(res, code, body, ct), d); return; }
   const b = typeof body === 'string' ? body : JSON.stringify(body);
   res.writeHead(code, { 'Content-Type': ct || (typeof body === 'string' ? 'text/html' : 'application/json') });
   res.end(b);
@@ -62,12 +64,14 @@ const server = http.createServer((req, res) => {
     if (f.action === 'LOGIN') { if (blocked) { S.logins++; return send(res, 200, HTML); } const t = 'tok' + (++S.n); S.valid.add(t); S.logins++; return send(res, 200, { token: t, user: { user_id: 1 } }); }
     if (f.action === 'ShowUsers') {
       if ((S.breakLookup && S.calls.length) || blocked) return send(res, 200, HTML); // el saldo deja de poder leerse después del envío
+      if (S.emptyLookup && S.calls.length) return send(res, 200, { users: [] });
       if (!S.valid.has(f.token)) return send(res, 200, S.htmlBadToken ? HTML : SESSION_REJECT);
       return send(res, 200, { users: [{ user_id: 77, user_name: 'cli', user_balance: Math.round(S.bal * 100) }] });
     }
     if (f.action === 'DepositMoney') {
       const amt = Number(f.amount) / 100;
-      const mode = S.plan.length ? S.plan.shift() : 'ok';
+      let mode = S.plan.length ? S.plan.shift() : 'ok';
+      const dm = mode.match(/^d(\d+):(.*)$/); if (dm) { res._delay = Number(dm[1]) * 1000; mode = dm[2]; } // "d15:reject" = contesta a los 15 s
       const call = { mode, amt, token: f.token, type: f.deposit_type, applied: false };
       S.calls.push(call);
       const base = mode.replace(/\+$/, '');
@@ -179,6 +183,10 @@ const CASES = [
   { name: 'regalo de $1, HTML sin procesar: un saldo sin cambios NO es "confirmado"', plan: ['html200'], amount: 1, want: { sends: 2, applied: 1, res: 'ok' } },
   { name: 'PRESUPUESTO: HTML procesado + saldo ilegible ⇒ AMBIGUO antes de ~45 s', plan: ['html200+'], breakLookup: true, want: { sends: 1, applied: 1, res: 'amb', maxSec: 60 }, budget: true },
   { name: 'PRESUPUESTO: tres envíos sin respuesta no entran en el tiempo ⇒ AMBIGUO (nunca fallo limpio), sin 3er envío a destiempo', plan: ['timeout', 'timeout', 'timeout'], want: { maxSends: 2, applied: 0, res: 'amb', maxSec: 60 }, budget: true },
+  // 3ª ronda: los tres huecos que marcó el auditor.
+  { name: 'PRESUPUESTO: dos rechazos JSON lentos y un tercer envío colgado ⇒ AMBIGUO (el envío en vuelo cuenta como dudoso)', plan: ['d10:reject', 'd10:reject', 'timeout'], want: { sends: 3, applied: 0, res: 'amb', maxSec: 60 }, inflight: true },
+  { name: 'PRESUPUESTO: pasados 30 s NO se empieza otro envío (dos rechazos lentos ⇒ fallo limpio con 2 envíos)', plan: ['d15:reject', 'd15:reject'], want: { sends: 2, applied: 0, res: 'fail', errHas: 'Insufficient funds' }, nosend: true },
+  { name: 'PRESUPUESTO: la ESPERA de la verificación también se corta a los 45 s', plan: ['d14:html200+'], emptyLookup: true, want: { sends: 1, applied: 1, res: 'amb', maxSec: 50 }, vwait: true },
   // (los dos que siguen van al final y en este orden: dejan el login en enfriamiento)
   { name: 'Cloudflare sostenido tras el envío (login incluido) ⇒ AMBIGUO rápido y con 3 logins, no 54', plan: ['html200'], cloudflare: true, want: { sends: 1, applied: 0, res: 'amb', logins: 3, maxSec: 30 }, storm: true },
   { name: 'ENFRIAMIENTO: el regalo siguiente falla ANTES de enviar y sin tocar el login', plan: [], want: { sends: 0, applied: 0, res: 'fail', logins: 0, errHas: 'No hay sesión válida' }, cooling: true },
@@ -271,6 +279,12 @@ async function main() {
       src: () => JG_SRC.replace(/(lastError = 'JUGAYGANA respondió HTML\/Cloudflare';\n\s*outcome = 'ambiguous';\n(?:\s*\/\/[^\n]*\n)*)\s*invalidateSession\(\);\n/, (m, a) => { MUTANTS2.hit = true; return a; }) },
     { name: 'sin presupuesto de tiempo', pick: (c) => c.budget,
       src: () => mutate(mutate(JG_SRC, 'const CREDIT_BUDGET_MS = 45000;', 'const CREDIT_BUDGET_MS = 45000000;', 'presupuesto'), 'const CREDIT_NO_RESEND_MS = 30000;', 'const CREDIT_NO_RESEND_MS = 30000000;', 'presupuesto 2') },
+    { name: 'sin el corte "pasados 30 s no se envía de nuevo"', pick: (c) => c.nosend,
+      src: () => mutate(JG_SRC, 'if (budget.over || (attempt > 1 && budget.noSend)) return _budgetOut();', 'if (budget.over) return _budgetOut();', 'corte de reenvío') },
+    { name: 'un envío en vuelo al agotarse el presupuesto NO se marca dudoso (saldría como fallo limpio)', pick: (c) => c.inflight,
+      src: () => JG_SRC.replace(/(dubious|hadAmbiguous) = true; lastError = 'sin respuesta de JUGAYGANA dentro del tiempo de la operación';/, "lastError = 'x';") },
+    { name: 'la espera de la verificación ignora el presupuesto', pick: (c) => c.vwait,
+      src: () => mutate(JG_SRC, "if (await _within(budget, new Promise(r => setTimeout(r, waits[i]))) === _BUDGET_OVER) return 'unknown';", 'await new Promise(r => setTimeout(r, waits[i]));', 'espera de la verificación') },
     { name: 'sin enfriamiento del login (tormenta de logins)', pick: (c) => c.storm || c.cooling,
       src: () => mutate(JG_SRC, 'LOGIN_COOLING = true;', 'LOGIN_COOLING = false;', 'enfriamiento') },
     { name: 'tolerancia vieja max($1, 1%) (un regalo de $1 se da por confirmado con el saldo igual)', pick: (c) => c.amount === 1,

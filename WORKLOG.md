@@ -9,7 +9,7 @@
 ## Sesión 2026-12-06
 
 ### 240. 🛑 Pago DOBLE de regalos en la JUGAYGANA vieja: `creditUserBalance` reenviaba a ciegas ante HTML / cuerpo vacío / texto plano
-**Estado: rama `fix-p0` (resguardo `783a522` + 2ª ronda #240b encima, todavía no en `main` ni desplegado). Toca `jugaygana.js` (`creditUserBalance`, `ensureSession`, `_verifyMoneyByBalance`) + test nuevo. No toca `platform.js`, `server.js`, `strictUnclear` ni la PWA.**
+**Estado: rama `fix-p0`, con DOS pasadas de auditoría independiente (visto bueno en la segunda) + una 3ª ronda chica (#240c: test y docs); va a `main` tras esta ronda. Todavía no desplegado. Toca `jugaygana.js` (`creditUserBalance`, `ensureSession`, `_verifyMoneyByBalance`) + test nuevo. No toca `platform.js`, `server.js`, `strictUnclear` ni la PWA.**
 
 **El defecto (PARTE 0 de la auditoría fase2-t4, reproducido contra una JUGAYGANA falsa).** `creditUserBalance` miraba
 `isSessionError(data)` ANTES que `isHtmlBlocked(data)`, y `isSessionError` también da true para HTML. Entonces una respuesta HTML con
@@ -68,11 +68,21 @@ ni `error`) también se verifica por saldo en vez de reintentarse al instante; c
   $1 o menos con el saldo SIN cambios quedaba "confirmado". Vale también para cargas / retiros (misma función).
 - **Rutas que esperan el regalo en línea** (revisado, sin tocar): reembolsos ×3, ruleta (giro y reintento), fueguito, bono manual,
   sorteos y la carga manual (bono general / del agente / app / lote: uno solo por carga) esperan UNA llamada ⇒ ≤ ~45 s + lo previo.
-  Pueden pasar de 50–60 s solo si lo previo también está lento: carga manual (`depositToUser` verifica por su cuenta, hasta ~40 s más)
-  y devolución de un retiro rechazado (fichas por `depositToUser` + parte bono, en serie). En `main` esas esperas eran mayores
-  (>100 s). Acá no existe el patrón "esperar 20 s y cerrar en segundo plano" de VIPCARGAS (`LOTE_MANUAL_WAIT_MS`): traerlo = decisión del dueño.
+  Pueden pasar de 50–60 s solo si lo previo también está lento: carga manual y devolución de un retiro rechazado (fichas por
+  `depositToUser` + parte bono, en serie). OJO: `depositToUser` verifica por su cuenta y esa verificación NO tiene presupuesto
+  (no se tocó: decisión del dueño) — **medido ~81 s** con el login bloqueado (corrección de la auditoría: acá decía "hasta ~40 s más").
+- **LÍMITE CONOCIDO — peor caso de la carga manual de A (pendiente de decisión del dueño):** carga lenta ~23 s + bonus hasta 45 s
+  ≈ **68 s** en una sola request; con el saldo ilegible, ~**81 s la carga sola**. Las dos pasan el corte habitual del balanceador
+  (~60 s): el agente puede ver error con la carga ya hecha. Es MEJOR que `main` (ahí el bonus solo podía tardar 123–150 s), pero no
+  está resuelto: la solución es traer la espera acotada de VIPCARGAS ("esperar 20 s y cerrar en segundo plano", `LOTE_MANUAL_WAIT_MS`,
+  + el barrido y la guarda de su #129m), que acá no existe. No se hizo en esta ronda: lo decide el dueño.
 - **Test:** `scripts/test-credit-no-blind-resend.js` suma presupuesto, enfriamiento (y que se recupera solo), sesión vencida con HTML en
   todo, regalo de $1, y 4 mutaciones más (sin presupuesto, sin enfriamiento, sin invalidar ante HTML, tolerancia vieja): 35 comprobaciones.
+- **#240c — 3ª ronda (huecos del test que marcó la 2ª auditoría; sin cambios en `jugaygana.js`).** `scripts/test-credit-no-blind-resend.js`:
+  la JUGAYGANA falsa acepta respuestas demoradas (`d15:reject`) y un "saldo ilegible al instante" (`emptyLookup`); 3 casos nuevos —
+  dos rechazos JSON lentos + tercer envío colgado ⇒ AMBIGUO (3 envíos, 45 s); dos rechazos lentos que pasan los 30 s ⇒ fallo limpio
+  con 2 envíos (no se empieza un tercero); la espera de la verificación se corta a los 45 s — y 3 mutaciones nuevas detectadas (sin
+  el corte de los 30 s; envío en vuelo no marcado dudoso; espera de la verificación sin presupuesto). 41 comprobaciones.
 
 **LÍMITES CONOCIDOS, sin corregir (decisión del dueño):**
 - **"Aplicado tarde".** Si la plataforma procesa el primer envío DESPUÉS de que se vio el saldo sin cambios (medido: HTML o corte y

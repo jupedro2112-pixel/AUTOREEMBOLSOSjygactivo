@@ -291,6 +291,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   nunca como "reintentar" ni "liberar la reserva". **#240:** en un cliente de plata el HTML y toda respuesta sin formato (vacía,
   texto plano, JSON sin `success` ni `error`) se evalúan ANTES que `isSessionError` (que da true para HTML): solo un JSON de rechazo
   por sesión permite renovar y reenviar sin mirar el saldo. No volver a poner "sesión inválida → renovar y reenviar" primero.
+  **#240b:** `creditUserBalance` tiene un presupuesto de ~45 s (`CREDIT_BUDGET_MS`; agotado con un intento dudoso ⇒ `ambiguous`) y
+  `ensureSession()` un enfriamiento de 30 s tras 3 logins fallidos (devuelve false al instante): no quitarlos ni alargar el
+  presupuesto sin medir (sin ellos: 150 s y 54 logins por regalo con Cloudflare sostenido).
   Test: `node scripts/test-credit-no-blind-resend.js`.
 - **Bonos automáticos en la carga (#149):** una carga (manual sin bonus o hgcash)
   puede sumar el % de un "Lote con regalo" vía `claimAutoPromoPercent` (reserva

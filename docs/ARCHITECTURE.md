@@ -247,7 +247,11 @@ orden fijo — HTML ⇒ ambiguo (se verifica por saldo) · `success` · cuerpo v
 ambiguo · JSON de rechazo por sesión ⇒ renovar y reintentar (único reintento sin verificar) · otro rechazo JSON ⇒ fallo común. Antes
 miraba la sesión primero (`isSessionError` da true para HTML) y reenviaba a ciegas = regalo doble. Pendiente (decisión del owner):
 `depositToUser` / `withdrawFromUser` informan como fallo limpio un cuerpo vacío / texto plano (salvo `strictUnclear`), y
-`jugayganaService.bonus` (comisión de referidos en la vieja) no verifica por saldo. Test: `node scripts/test-credit-no-blind-resend.js`.
+`jugayganaService.bonus` (comisión de referidos en la vieja) no verifica por saldo. **#240b:** un regalo tiene PRESUPUESTO de ~45 s de punta a
+punta (`CREDIT_BUDGET_MS`; agotado con un intento dudoso ⇒ `ambiguous`, nunca fallo limpio; pasados 30 s no se reenvía) y el login
+tiene ENFRIAMIENTO (`LOGIN_COOLING`: tras 3 fallos, 30 s en los que `ensureSession()` devuelve false al instante — vale para todo el
+cliente). Límites sin corregir: "aplicado tarde" (solo lo cubre `noRetryAfterAmbiguous`) y los falsos positivos / negativos de
+verificar por saldo (WORKLOG #240b). Test: `node scripts/test-credit-no-blind-resend.js`.
 Todos los clientes tienen auto-retry + detección de HTML + renovación de
 sesión. Montos en **centavos** (×100) al API. Fechas en hora Argentina (ART, UTC-3).
 NUNCA asumir respuesta inmediata; reusar estos clientes.

@@ -9,7 +9,7 @@
 ## Sesión 2026-12-06
 
 ### 240. 🛑 Pago DOBLE de regalos en la JUGAYGANA vieja: `creditUserBalance` reenviaba a ciegas ante HTML / cuerpo vacío / texto plano
-**Estado: rama `fix-p0`, SIN commitear ni desplegar. Toca `jugaygana.js` (solo `creditUserBalance`) + test nuevo. No toca `platform.js`, `server.js`, `strictUnclear` ni la PWA.**
+**Estado: rama `fix-p0` (resguardo `783a522` + 2ª ronda #240b encima, todavía no en `main` ni desplegado). Toca `jugaygana.js` (`creditUserBalance`, `ensureSession`, `_verifyMoneyByBalance`) + test nuevo. No toca `platform.js`, `server.js`, `strictUnclear` ni la PWA.**
 
 **El defecto (PARTE 0 de la auditoría fase2-t4, reproducido contra una JUGAYGANA falsa).** `creditUserBalance` miraba
 `isSessionError(data)` ANTES que `isHtmlBlocked(data)`, y `isSessionError` también da true para HTML. Entonces una respuesta HTML con
@@ -29,17 +29,59 @@ resultado "AMBIGUO" con 2 ya aplicados.
 4. **JSON de rechazo con error de sesión** (`success:false` o `error` + token/sesión inválida) ⇒ la API NO procesó: se invalida la
    sesión y el intento siguiente la renueva ANTES de enviar. Es el único caso que reintenta sin verificar saldo.
 5. Otro JSON de rechazo ⇒ fallo común (reintenta hasta 3, como antes).
-Además: un 401 / 403 (axios tira ⇒ ya era ambiguo) ahora también invalida la sesión, para que la lectura de saldo y el reintento no
-salgan con el token vencido; y cuando la sesión quedó invalidada el reintento no espera el backoff (ya esperó la verificación).
-La verificación por saldo (`_verifyMoneyByBalance`) NO cambió. El resultado conserva la forma (`success` / `ambiguous` / `error` /
+Además: cuando la sesión quedó invalidada el reintento no espera el backoff (ya esperó la verificación). Un 401 / 403 sigue siendo
+ambiguo (axios tira) y NO invalida la sesión (la lectura de saldo la renueva sola).
+La lógica de la verificación por saldo (`_verifyMoneyByBalance`) no cambió en esta parte (ver #240b: presupuesto y tolerancia). El resultado conserva la forma (`success` / `ambiguous` / `error` /
 `verifiedByBalance`); los textos nuevos de `error` son `Sesión inválida en JUGAYGANA` y `respuesta sin formato reconocible de JUGAYGANA (…)`.
 
 **Costo (decirlo claro).** (1) Más resultados **ambiguos**: lo que antes "se arreglaba solo" reenviando ahora, si el saldo no se puede
 leer o se movió distinto (cliente jugando), queda FRENADO con alerta `_alertMoneyAmbiguous` y lo resuelve una persona (reembolso en
 verificación, giro de ruleta `VERIFICAR`, fueguito en `cashRewardHolds`, premio de sorteo en `payHold`). (2) **Unos segundos más**:
-un HTML que antes se reenviaba al instante ahora espera la verificación (mínimo ~5,5 s con dos lecturas iguales; hasta ~40 s si el
-saldo no se deja leer; tres HTML seguidos sin procesar ≈ 20–25 s antes del fallo limpio). (3) Un rechazo "raro" (JSON sin `success`
+un HTML que antes se reenviaba al instante ahora espera la verificación (medido: procesado ⇒ confirmado en ~3 s; sin procesar ⇒
+reenvío a los ~8 s; tres HTML seguidos sin procesar ⇒ fallo limpio a los ~23 s; saldo ilegible ⇒ ambiguo a los ~45 s, que es el tope
+de punta a punta desde el #240b). (3) Un rechazo "raro" (JSON sin `success`
 ni `error`) también se verifica por saldo en vez de reintentarse al instante; con `noRetryAfterAmbiguous` (sorteos) queda ambiguo.
+
+
+**#240b — 2ª ronda (correcciones del auditor, misma rama).** Medido con el arnés del auditor (JUGAYGANA falsa, axios real, esperas ×25):
+| Escenario (un regalo) | 1ª versión del arreglo | ahora | `main` |
+|---|---|---|---|
+| HTML en el envío + saldo ilegible después | ~123 s, 2 logins, ambiguo | **~45 s**, 2 logins, ambiguo | 0 s, PAGO DOBLE |
+| Cloudflare sostenido tras el envío (login incluido) | ~150 s, **54 logins**, ambiguo | **~7 s, 3 logins**, ambiguo | ~5 s, 3 logins, fallo limpio |
+| 8 regalos a la vez, Cloudflare sostenido | ~150 s, 54 logins | **~7 s, 3 logins** (los 8 ambiguos) | ~5 s, 3 logins |
+| HTML procesado (saldo legible) | ~3 s, confirmado | ~3 s | PAGO DOBLE |
+| HTML sin procesar ×1 / ×3 | ~8 s OK / ~23 s fallo limpio | igual | 0 s / 8 s |
+- **Presupuesto de tiempo** (`CREDIT_BUDGET_MS` 45 s, `_mkBudget` / `_within`): sesión, búsqueda, envío y lecturas de saldo corren contra
+  el presupuesto; el saldo previo tiene tope propio (10 s; si no llega se envía igual, como siempre sin `before`). Pasados 30 s
+  (`CREDIT_NO_RESEND_MS`) no se empieza un envío nuevo. Al agotarse: con cualquier intento sin respuesta clara o un envío en vuelo ⇒
+  `ambiguous:true` (nunca fallo limpio). Consecuencia: un timeout completo (20 s) deja lugar a UN reenvío; si ese tampoco contesta
+  antes de los 45 s ⇒ ambiguo (antes: tercer intento y, con suerte, fallo limpio a los ~60–100 s).
+- **Enfriamiento del login** (`LOGIN_COOLING`, 30 s, en `ensureSession`): tras 3 logins fallidos no se insiste por 30 s; lo que necesita
+  sesión falla ANTES de enviar (fallo limpio, "No hay sesión válida") y la verificación de un regalo se corta como saldo ilegible.
+  Pasados los 30 s el próximo pedido vuelve a loguear solo. **Costo:** después de una caída del login (≥ ~5 s, 3 intentos), cargas /
+  retiros / regalos de TODOS fallan rápido durante 30 s aunque la plataforma haya vuelto en ese rato (antes cada operación volvía a
+  probar 3 logins). Vale para todo `jugaygana.js` (y `jugaygana-movements.js`, que usa la misma sesión).
+- **La invalidación de la sesión ante un HTML se queda** (medido): sin ella, una sesión vencida que contesta HTML también en la lectura
+  de saldo deja TODOS los regalos ambiguos a los 45 s; con ella se resuelve con 1 login. Con el enfriamiento ya no hay tormenta (3
+  logins). La invalidación ante 401 / 403 que había sumado la 1ª versión se quitó: era redundante (la lectura de saldo renueva sola).
+- **Tolerancia de la verificación** (`_verifyMoneyByBalance`): `min(max($1, 1%), mitad del monto)`, como VIPCARGAS. Antes un regalo de
+  $1 o menos con el saldo SIN cambios quedaba "confirmado". Vale también para cargas / retiros (misma función).
+- **Rutas que esperan el regalo en línea** (revisado, sin tocar): reembolsos ×3, ruleta (giro y reintento), fueguito, bono manual,
+  sorteos y la carga manual (bono general / del agente / app / lote: uno solo por carga) esperan UNA llamada ⇒ ≤ ~45 s + lo previo.
+  Pueden pasar de 50–60 s solo si lo previo también está lento: carga manual (`depositToUser` verifica por su cuenta, hasta ~40 s más)
+  y devolución de un retiro rechazado (fichas por `depositToUser` + parte bono, en serie). En `main` esas esperas eran mayores
+  (>100 s). Acá no existe el patrón "esperar 20 s y cerrar en segundo plano" de VIPCARGAS (`LOTE_MANUAL_WAIT_MS`): traerlo = decisión del dueño.
+- **Test:** `scripts/test-credit-no-blind-resend.js` suma presupuesto, enfriamiento (y que se recupera solo), sesión vencida con HTML en
+  todo, regalo de $1, y 4 mutaciones más (sin presupuesto, sin enfriamiento, sin invalidar ante HTML, tolerancia vieja): 35 comprobaciones.
+
+**LÍMITES CONOCIDOS, sin corregir (decisión del dueño):**
+- **"Aplicado tarde".** Si la plataforma procesa el primer envío DESPUÉS de que se vio el saldo sin cambios (medido: HTML o corte y
+  el crédito entra a los 9 s / 30 s), el reenvío también entra = pago doble. Solo lo cubre `opts.noRetryAfterAmbiguous` (corta como
+  ambiguo en vez de reenviar), que hoy usan únicamente los premios de sorteos; prenderlo para todos = más premios frenados.
+- **Verificar por saldo se puede equivocar.** Falso "confirmado": el regalo NO entró pero el cliente gana jugando (o recibe una carga)
+  por justo ese monto durante la verificación ⇒ se informa como pagado. Falso "no entró": el regalo entró y el cliente apuesta justo
+  ese monto ⇒ saldo "igual" ⇒ se reenvía (doble). Dos regalos del MISMO monto al mismo cliente a la vez: un solo crédito puede
+  confirmar a los dos. Son ventanas de segundos y montos exactos; no hay otra fuente (la JUGAYGANA vieja no tiene reference).
 
 **Revisado en los otros clientes de la vieja — INFORMADO, sin tocar:**
 - `jugaygana.depositToUser` / `withdrawFromUser`: el HTML ya se evalúa antes que la sesión (no reenvían a ciegas). Pero un **cuerpo

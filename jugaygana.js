@@ -16,6 +16,12 @@ let SESSION_COOKIE = null;
 let SESSION_PARENT_ID = null;
 let SESSION_LAST_LOGIN = 0;
 let loginInProgress = null;
+// #240b: ENFRIAMIENTO del login. Si los 3 intentos de login fallan (plataforma caída / Cloudflare), durante LOGIN_COOLDOWN_MS no se
+// vuelve a intentar: `ensureSession()` devuelve false al instante. Sin esto, con Cloudflare sostenido cada lectura de saldo de una
+// verificación disparaba 3 logins más (medido: 54 logins por regalo). Lo que necesita sesión falla ANTES de enviar (fallo limpio);
+// pasado el enfriamiento el próximo pedido vuelve a intentar solo. Va por setTimeout (no por reloj) y no retiene el proceso.
+let LOGIN_COOLING = false;
+const LOGIN_COOLDOWN_MS = 30000;
 
 const PLATFORM_USER = process.env.PLATFORM_USER;
 const PLATFORM_PASS = process.env.PLATFORM_PASS;
@@ -248,6 +254,8 @@ async function ensureSession() {
         return !!SESSION_TOKEN;
       }
 
+      if (LOGIN_COOLING) return false; // #240b: el login acaba de fallar 3 veces → no insistir todavía
+
       loginInProgress = (async () => {
         SESSION_TOKEN = null;
         SESSION_COOKIE = null;
@@ -262,7 +270,10 @@ async function ensureSession() {
             await new Promise(r => setTimeout(r, attempt * 1500));
           }
         }
-        console.error('❌ ensureSession: no se pudo renovar sesión después de 3 intentos');
+        console.error(`❌ ensureSession: no se pudo renovar sesión después de 3 intentos — no se reintenta el login por ${LOGIN_COOLDOWN_MS / 1000} s`);
+        LOGIN_COOLING = true;
+        const _cool = setTimeout(() => { LOGIN_COOLING = false; }, LOGIN_COOLDOWN_MS);
+        if (_cool && _cool.unref) _cool.unref();
         return false;
       })();
 
@@ -796,13 +807,36 @@ async function checkClaimedToday(username) {
 //                     está jugando) → NO reintentar: { success:false, ambiguous:true }
 //                     y el caller avisa "VERIFICAR" al agente.
 // ============================================================
-async function _readBalanceForVerify(username, attempts = 3) {
+// #240b: PRESUPUESTO DE TIEMPO de un regalo (`creditUserBalance`). De punta a punta nunca pasa de ~CREDIT_BUDGET_MS: cada espera
+// (sesión, búsqueda, envío, lecturas de saldo) corre contra el presupuesto. Pasados CREDIT_NO_RESEND_MS no se empieza un envío nuevo.
+// Al agotarse: si hubo CUALQUIER intento sin respuesta clara (o un envío en vuelo) ⇒ `ambiguous:true`; nunca "fallo limpio".
+// Va por setTimeout (no por reloj): las pruebas con esperas aceleradas lo miden igual.
+const CREDIT_BUDGET_MS = 45000;
+const CREDIT_NO_RESEND_MS = 30000;
+const CREDIT_BEFORE_READ_MS = 10000; // tope de la lectura del saldo PREVIO (si no llega, se envía igual: como siempre sin `before`)
+const _BUDGET_OVER = Symbol('budget-over');
+function _mkBudget(totalMs, noResendMs) {
+  const b = { over: false, noSend: false };
+  let t1 = null, t2 = null;
+  b.p = new Promise((res) => { t1 = setTimeout(() => { b.over = true; b.noSend = true; res(_BUDGET_OVER); }, totalMs); });
+  t2 = setTimeout(() => { b.noSend = true; }, noResendMs);
+  b.end = () => { clearTimeout(t1); clearTimeout(t2); };
+  return b;
+}
+const _within = (budget, promise) => Promise.race([promise, budget.p]);
+function _capped(promise, ms, fallback) {
+  let t = null;
+  return Promise.race([promise, new Promise((res) => { t = setTimeout(() => res(fallback), ms); })]).finally(() => clearTimeout(t));
+}
+async function _readBalanceForVerify(username, attempts = 3, budget = null) {
   // #161: ShowUsers es la llamada más frágil (502 del proxy con respuestas grandes). Hasta 3
   // intentos (0 / 1,5 / 3 s) antes de dar el saldo por ilegible.
   for (let i = 0; i < attempts; i++) {
+    if (budget && (budget.over || LOGIN_COOLING)) return null; // #240b: sin tiempo o sin login posible → saldo ilegible, ya
     if (i > 0) await new Promise(r => setTimeout(r, 1500 * i));
     try {
-      const r = await lookupUserOrError(username);
+      const r = budget ? await _within(budget, lookupUserOrError(username)) : await lookupUserOrError(username);
+      if (r === _BUDGET_OVER) return null;
       if (r.status === 'found' && r.user && Number.isFinite(Number(r.user.balance))) return Number(r.user.balance);
       if (r.status === 'not_found') return null; // la API respondió: no hay saldo que leer
     } catch (_) {}
@@ -811,18 +845,23 @@ async function _readBalanceForVerify(username, attempts = 3) {
 }
 // #226: `minStable` = lecturas "saldo sin cambios" necesarias para dar la operación por NO aplicada. Por defecto 2 (lo de siempre);
 // solo el retiro del motor de mudanza (`opts.strictUnclear`) pide 4 tras un timeout / corte.
-async function _verifyMoneyByBalance(username, before, expectedDelta, label, minStable = 2) {
+async function _verifyMoneyByBalance(username, before, expectedDelta, label, minStable = 2, budget = null) {
   if (before === null || before === undefined) return 'unknown';
   let stableReads = 0;
   // #159: 6 lecturas en ~40 s (2,5 · 3 · 5 · 8 · 10 · 12 s). Con el proxy intermitente, 3
   // lecturas en 8 s casi siempre caían todas y la operación quedaba "ambigua" sin motivo.
   const waits = [2500, 3000, 5000, 8000, 10000, 12000];
   for (let i = 0; i < waits.length; i++) {
-    await new Promise(r => setTimeout(r, waits[i]));
-    const after = await _readBalanceForVerify(username);
+    if (budget) { // #240b (solo regalos): contra el presupuesto; con el login en enfriamiento el saldo no se va a poder leer → se corta
+      if (budget.over || LOGIN_COOLING) return 'unknown';
+      if (await _within(budget, new Promise(r => setTimeout(r, waits[i]))) === _BUDGET_OVER) return 'unknown';
+    } else await new Promise(r => setTimeout(r, waits[i]));
+    const after = await _readBalanceForVerify(username, 3, budget);
     if (after === null) continue;
     const delta = after - before;
-    const tol = Math.max(1, Math.abs(expectedDelta) * 0.01);
+    // #240b: tolerancia 1% (mín. $1) pero nunca más de la mitad del monto: con un monto de $1 o menos, un saldo SIN cambios
+    // quedaba dentro de la tolerancia y se daba por "confirmado" (igual que en VIPCARGAS).
+    const tol = Math.min(Math.max(1, Math.abs(expectedDelta) * 0.01), Math.abs(expectedDelta) / 2);
     if (Math.abs(delta - expectedDelta) <= tol) {
       console.warn(`✅ [verify-saldo] ${label} ${username}: CONFIRMADO por saldo (${before} → ${after}, esperado ${expectedDelta >= 0 ? '+' : ''}${expectedDelta})`);
       return 'confirmed';
@@ -836,10 +875,15 @@ async function _verifyMoneyByBalance(username, before, expectedDelta, label, min
 const _AMBIGUOUS_MSG = (label, why) => `JUGAYGANA no confirmó ${label} (${why}) y no se pudo verificar por saldo. NO reintentar a ciegas: VERIFICAR el saldo del cliente en JUGAYGANA antes de repetir la operación.`;
 
 async function creditUserBalance(username, amount, jugayganaUserId = null, opts = {}) {
+  const budget = _mkBudget(CREDIT_BUDGET_MS, CREDIT_NO_RESEND_MS); // #240b
+  try { return await _creditUserBalanceRun(username, amount, jugayganaUserId, opts, budget); }
+  finally { budget.end(); }
+}
+async function _creditUserBalanceRun(username, amount, jugayganaUserId, opts, budget) {
   console.log(`💰 Cargando $${amount} a ${username} (individual_bonus)${jugayganaUserId ? ' [usando ID guardado]' : ''}`);
 
-  const ok = await ensureSession();
-  if (!ok) return { success: false, error: 'No hay sesión válida' };
+  const ok = await _within(budget, ensureSession());
+  if (ok !== true) return { success: false, error: 'No hay sesión válida' }; // (o no llegó a tiempo: no se envió nada)
 
   // Si nos pasaron el jugayganaUserId desde la DB local, lo usamos directo y
   // nos salteamos el lookup. Esto evita el modo de falla "user not found"
@@ -849,7 +893,8 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
   // tradicional para mantener compatibilidad con cualquier caller legacy.
   let childId = jugayganaUserId;
   if (!childId) {
-    const userInfo = await getUserInfoByName(username);
+    const userInfo = await _within(budget, getUserInfoByName(username));
+    if (userInfo === _BUDGET_OVER) return { success: false, error: 'No se pudo buscar el usuario en JUGAYGANA a tiempo' }; // no se envió nada
     if (!userInfo) return { success: false, error: 'Usuario no encontrado' };
     childId = userInfo.id;
   }
@@ -875,24 +920,42 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
   // #151: hasta 3 intentos, pero SOLO se reenvía cuando es SEGURO (la API
   // rechazó con JSON, o el saldo verificado no se movió). Ante HTML/timeout se
   // verifica por saldo; si no se puede confirmar, se corta con ambiguous:true.
-  const before = await _readBalanceForVerify(username);
+  const before = await _capped(_readBalanceForVerify(username, 3, budget), CREDIT_BEFORE_READ_MS, null);
   // #161: si el saldo previo no se pudo leer (ShowUsers caído) se ENVÍA igual: DepositMoney
   // va por id y suele andar aunque ShowUsers falle (14/09: 18 cargas OK con ShowUsers en
   // 502). Bloquear acá (#159) dejaba sin ruleta/bonos/reembolsos a todos. Sin `before`, un
   // envío que falle sin respuesta queda ambiguo (alerta) — es el caso raro, no el común.
   if (before === null) console.warn(`⚠️ creditUserBalance(${username}, $${amount}): sin saldo previo (ShowUsers no responde) — se envía igual`);
   let lastError = 'desconocido';
+  let dubious = false; // algún intento sin respuesta clara
+  // #240b: salida por PRESUPUESTO agotado. Con algún intento sin respuesta clara (aunque el saldo se haya visto sin cambios: pudo
+  // aplicarse tarde) o con un envío todavía en vuelo ⇒ AMBIGUO. Solo si todo fueron rechazos explícitos ⇒ fallo común.
+  const _budgetOut = () => {
+    if (dubious) {
+      const msg = _AMBIGUOUS_MSG(`el crédito de $${amount}`, `${errToString(lastError)}; se agotó el tiempo de la operación`);
+      console.error(`🛑 creditUserBalance(${username}, $${amount}) AMBIGUO — tiempo agotado: ${msg}`);
+      return { success: false, ambiguous: true, error: msg };
+    }
+    console.error(`❌ creditUserBalance(${username}, $${amount}) tiempo agotado sin envíos dudosos. Último error: ${errToString(lastError)}`);
+    return { success: false, error: lastError };
+  };
 
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (budget.over || (attempt > 1 && budget.noSend)) return _budgetOut(); // #240b: no se empieza un envío sin tiempo para verlo terminar
     // #240 (PARTE 0 de la auditoría fase2-t4): la sesión pudo invalidarse en el intento anterior → se renueva ANTES de enviar
     // (si no se puede, en este intento no se envió nada: fallo limpio).
     if (!SESSION_TOKEN) {
-      const renewed = await ensureSession();
+      const renewed = await _within(budget, ensureSession());
+      if (renewed === _BUDGET_OVER) return _budgetOut();
       if (!renewed) return { success: false, error: 'No se pudo renovar la sesión' };
     }
     let outcome = 'fail'; // 'fail' = la API dijo que no (reintento seguro) | 'ambiguous'
     try {
-      const resp = await client.post('', buildBody(), { headers: buildHeaders() });
+      const resp = await _within(budget, client.post('', buildBody(), { headers: buildHeaders() }));
+      if (resp === _BUDGET_OVER) { // #240b: el envío sigue en vuelo y no hay más tiempo → no se sabe
+        dubious = true; lastError = 'sin respuesta de JUGAYGANA dentro del tiempo de la operación';
+        return _budgetOut();
+      }
       const data = parsePossiblyWrappedJson(resp.data);
       // Solo un OBJETO JSON con success:false o con `error` prueba que la API RECHAZÓ.
       const isRejection = !!data && typeof data === 'object' && !data.success && (data.success === false || data.error != null);
@@ -929,15 +992,12 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
     } catch (err) {
       lastError = err.message;
       outcome = 'ambiguous';
-      // #240: un 401 / 403 llega acá (axios tira con todo status que no sea 2xx). Sigue siendo AMBIGUO (se verifica por saldo), pero
-      // la sesión se renueva para que la lectura de saldo y un eventual reintento no salgan con un token vencido.
-      const _st = err && err.response && err.response.status;
-      if (_st === 401 || _st === 403) invalidateSession();
       console.error(`❌ creditUserBalance(${username}) intento ${attempt}/3 excepción: ${err.message} (code=${err.code || 'n/a'})`);
     }
 
     if (outcome === 'ambiguous') {
-      const v = await _verifyMoneyByBalance(username, before, Number(amount), `crédito $${amount}`);
+      dubious = true;
+      const v = await _verifyMoneyByBalance(username, before, Number(amount), `crédito $${amount}`, 2, budget);
       if (v === 'confirmed') return { success: true, data: { verifiedByBalance: true }, verifiedByBalance: true };
       if (v === 'unknown') {
         const msg = _AMBIGUOUS_MSG(`el crédito de $${amount}`, lastError);
@@ -956,7 +1016,7 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
 
     if (attempt < 3 && SESSION_TOKEN) { // sesión recién invalidada (rechazo JSON de sesión / HTML ya verificado) → el reintento no espera
       const backoffMs = 2000 * attempt;
-      await new Promise(r => setTimeout(r, backoffMs));
+      await _within(budget, new Promise(r => setTimeout(r, backoffMs)));
     }
   }
 

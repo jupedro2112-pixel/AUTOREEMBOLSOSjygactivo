@@ -1502,7 +1502,7 @@ La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
 
 ### 15.1 Modelos
 - `Story` (`stories`): documento liviano. `id`, `title`, `text`, `mediaType` (`image`|`none`), `mediaUrl` (ruta propia o `https:`),
-  `linkUrl` (`https:` o `app:<sección>`), `hours`, `publishedAt`, `expiresAt`, `isActive`, `repeatWeekly`, `bonusPct` (≤ 30),
+  `linkUrl` (`https:` o `app:<sección>`), `hours`, `publishedAt`, `expiresAt`, `isActive`, `repeatWeekly`, `bonusPct` (≤ tope vigente, §15.3b; el modelo admite hasta 100),
   `bonusHours`, `bonusUntil`, `bonusClaims`, `views`, `clicks`, `reactions`, `notifyAll`, `pushStats`, y para las automáticas
   `autoKey` (único, `sa-<día>-<horario>`), `autoKind`, `autoImg` (datos de la foto, `select:false`).
 - `StoryMedia` (`storymedias`): los bytes de una imagen subida (`storyId` único, `mime` de lista cerrada, `data` Buffer).
@@ -1513,7 +1513,7 @@ La clave se guarda como hash bcrypt (`Config['datosiapin']`); `''` = sin clave.
 - App: `GET /api/stories/public` (sin sesión, lista corta), `GET /api/stories/active` (+ `claimed`), `POST /api/stories/:id/view|click|react`
   (solo `role:'user'`, límite 90/min por cliente), `POST /api/stories/:id/claim-bonus`, `GET /api/stories/:id/media`, `GET /api/stories/:id/auto.svg`.
 - Panel (`_storiesAdminMw` = sesión → rol de panel → llave → solo admin general): `GET|POST /api/admin/stories`, `POST …/config`,
-  `PATCH|DELETE /api/admin/stories/:id`, `GET /api/admin/stories-autopilot`, `POST …/enabled`, `…/remove`, `…/republish-today`.
+  `GET|POST /api/admin/stories/bonus-cap` (#241), `PATCH|DELETE /api/admin/stories/:id`, `GET /api/admin/stories-autopilot`, `POST …/enabled`, `…/remove`, `…/republish-today`.
 
 ### 15.3 Bono de una historia (PLATA)
 El bloque no acredita nada. `claim-bonus` crea un `PromoBonus` con `sourceRuleCode:'historia'`, `sourceRuleId:<story.id>`,
@@ -1535,6 +1535,38 @@ anti-multicuenta y tope global de lotes. Consecuencias que hay que conocer:
   borrada / con `bonusUntil` vencido ⇒ se da de baja y la carga entra sin él (cubre otra instancia, un bono revivido por un
   rechazo de la plataforma y un barrido que no llegó a correr).
 - Pausar una historia con bono pone `bonusUntil = ahora`: reanudar o extender NO reabre el bono.
+
+### 15.3b Tope del bono de historia — configurable (#241, decisión del dueño 2026-12-06)
+`Config['storyBonusCap'] = { pct, updatedBy, updatedAt }`: entero **1 a 100, de fábrica 30**. Lo cambia SOLO el admin general
+(📽️ Historias → 🎚️ Tope del bono de historia; `POST /api/admin/stories/bonus-cap { pct, confirmOver30 }`, detrás de `_storiesGate`).
+- **Validación estricta** (`_storyBonusCapParse`): número entero (o texto de 1 a 3 dígitos) dentro del rango; decimales, NaN, textos
+  raros, objetos, listas ⇒ 400 `BONUS_CAP`. Más de 30 exige `confirmOver30:true` exacto (400 `CONFIRM_OVER_30`); el panel lo manda
+  después de un `confirm`.
+- **Lectura** (`getStoryBonusCap` → `_storyBonusCapRead`): directo a la base, SIN memoria (vale al instante en todas las instancias).
+  Solo vale un `pct` guardado como NÚMERO entero en rango; falta / inválido / la base no contesta ⇒ **30** (nunca el máximo).
+- **Dónde manda** (siempre el valor de ESE momento):
+  1. Alta de la historia: `bonusPct` de 1 al tope (fuera ⇒ 400 `BONUS_PCT`, no se recorta en silencio).
+  2. Reclamo: el PromoBonus nace con `min(% de la historia, tope)`; "ya lo tenés" contesta lo que rinde hoy.
+  3. Aplicación en la carga: `_storyBonusEffPct(pb)` = `min(pb.percent, tope)` para un bono de historia (código `historia` + id
+     `st-…`) y `pb.percent` tal cual para cualquier otro. Lo usan `_peekLoteBonusAmount` (la previa que compite con el bono
+     general #224) y `claimAutoPromoPercent` (la reserva): **las dos ven el mismo %**. El `claim.pct` que devuelve ya viene recortado
+     (y el `label` lo dice), así que los dos caminos de carga no cambiaron.
+  4. Lectura para carteles: `_getActivePromoBonus` (cartel del chat y `/api/promo-bonus/mine`). Para lo que NO es historia sigue
+     exactamente igual: lote y ruleta sin recorte, cualquier otro código a 30.
+  5. Lo que ve la app (`_storyPublic(s, cap)`) y el panel (`bonusPct` publicado + `bonusPctNow`).
+- **Bajar el tope:** no reescribe nada. Los PromoBonus ya reclamados conservan su % guardado y se aplican recortados; las historias
+  publicadas con más % quedan (la ruta avisa cuántas: `overCap`) y se reclaman / aplican recortadas — su texto, su imagen "en 1 toque"
+  y el aviso que ya salió siguen diciendo el % viejo (pausarlas y publicar una nueva). Volver a subirlo devuelve el % guardado.
+- **`_storyBonusBlocker` / `_storyBonusReconcile` con % > 30:** misma regla (solo reemplaza un % automático menor, de una carga y sin
+  tope propio). El reclamo compara con el % ya recortado; la reconciliación compara contra los que NO son de historia lo que el
+  propio rinde hoy (`pctEff`) y entre bonos de historia el % guardado (los dos pedidos de una carrera deciden lo mismo).
+- **Tope en pesos (sin regla nueva):** un bono de historia no tiene `capARS` propio ⇒ le rige el tope global de los bonos de lote
+  (#172, `_loteBonusAmount` + `Config['hgcashAppBonus']`: el % completo hasta `firstCapARS` — de fábrica $5.000 — y el resto de la
+  carga al `firstExcessPct` — 20%). Ej.: historia 50%, carga $10.000 ⇒ $2.500 + $1.000 = $3.500. Igual que un lote de 50%.
+- **Lo que NO cambió:** el tope de 30% de los demás bonos automáticos; los lotes (nunca tuvieron el de 30: van hasta 200% porque los
+  arma una persona); rollover `bonoAuto` y `_giftMeta`; "va el mayor, nunca se suman"; las historias AUTOMÁTICAS siguen sin bono.
+- Carrera conocida: si el tope cambia entre la previa y la reserva de UNA carga (milisegundos), la previa pudo comparar con el %
+  viejo. Nunca se suman dos bonos; a lo sumo esa carga lleva el bono menor de los dos.
 - `_storyBonusSweep(storyId|null)` = `_storyBonusCancel` ahora + a los ~35 s y ~70 s (timers en memoria). `_storiesFlagWatch`
   (cada 20 s en cada instancia) barre cuando ve pasar la llave de prendida a apagada.
 - `_storyBonusCancel(storyId|null)` da de baja los `active` con `usesCount` 0, código `historia` e id `st-…`: al pausar, al borrar y al apagar la llave
@@ -1565,8 +1597,9 @@ para MOSTRAR historias; la plata (reclamo y aplicación del bono) la lee sin mem
 
 ### 15.7 Trampas
 - No agregar un hook del bono de historia en las cargas ni un `User.storyBonus`: se sumaría con el PromoBonus.
-- Subir el tope de 30% exige cambiar `STORY_BONUS_MAX_PCT`, el `max` del modelo, el `max` del campo del panel y sumar `'historia'`
-  a la excepción de `_getActivePromoBonus` — y es decisión del owner.
+- El tope del bono de historia es configurable (§15.3b): de fábrica 30, máximo absoluto 100 (`STORY_BONUS_CAP_DEFAULT` /
+  `STORY_BONUS_CAP_MAX` + `max` del modelo). Cambiar cualquiera de los dos es decisión del owner. Un lector nuevo de un PromoBonus
+  de historia usa `_storyBonusEffPct(pb)`, nunca `pb.percent` directo; y no cachear `getStoryBonusCap()` en caminos de plata (alta, reclamo, carga); para MOSTRAR en la app está `_storyBonusCapShown()` (memoria de 20 s por instancia, #241b).
 - No reemplazar `featureFlags.isOnFresh` por `isOn` en el reclamo ni en `_storyBonusUsable`, ni sacar la reconciliación de
   después del `create`: son los dos arreglos de plata de #237b.
 - `StoryView.createdAt` no lleva `index:true` (anularía el TTL). No guardar bytes de imagen dentro de `Story`.

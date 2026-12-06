@@ -17478,6 +17478,7 @@ async function loadAppStories() {
         const r = await authFetch('/api/admin/stories'); const j = await r.json().catch(() => ({}));
         if (!r.ok) { list.innerHTML = '<div class="st-help">' + escapeHtml(j.error || 'No se pudo cargar') + '</div>'; return; }
         _appStoriesLimits = j.limits || null;
+        _stApplyBonusCap(j.bonusCap);
         const c = j.config || {};
         const h = document.getElementById('stCfgHours'), d = document.getElementById('stCfgDur');
         if (h) h.value = c.defaultHours || 24; if (d) d.value = c.defaultDurationSec || 6;
@@ -17488,7 +17489,7 @@ async function loadAppStories() {
             const state = s.expired ? '⚪ Vencida' : (s.isActive ? '🟢 En la app · quedan ' + escapeHtml(String(s.hoursLeft)) + ' h' : '⏸️ Pausada');
             const rx = s.reactions || {};
             const bonus = Number(s.bonusPct) > 0
-                ? '<div class="sa-meta">🎁 Bono +' + escapeHtml(String(s.bonusPct)) + '% · ' + (s.bonusActive ? 'se puede reclamar' : 'ya no se reclama') + ' · reclamaron ' + escapeHtml(String(s.bonusClaims)) + ' · lo usaron ' + escapeHtml(String(s.bonusUses)) + ' (' + escapeHtml(_stMoney(s.bonusUsedTotal)) + ' de bono sobre ' + escapeHtml(_stMoney(s.bonusDepositTotal)) + ' cargados) · sin usar ' + escapeHtml(String(s.bonusPending)) + '</div>' : '';
+                ? '<div class="sa-meta">🎁 Bono +' + escapeHtml(String(s.bonusPct)) + '%' + (Number(s.bonusPctNow) < Number(s.bonusPct) ? ' (hoy rinde +' + escapeHtml(String(s.bonusPctNow)) + '% por el tope)' : '') + ' · ' + (s.bonusActive ? 'se puede reclamar' : 'ya no se reclama') + ' · reclamaron ' + escapeHtml(String(s.bonusClaims)) + ' · lo usaron ' + escapeHtml(String(s.bonusUses)) + ' (' + escapeHtml(_stMoney(s.bonusUsedTotal)) + ' de bono sobre ' + escapeHtml(_stMoney(s.bonusDepositTotal)) + ' cargados) · sin usar ' + escapeHtml(String(s.bonusPending)) + '</div>' : '';
             const push = s.notifyAll ? '<div class="sa-meta">🔔 Aviso: ' + (s.pushStats ? (escapeHtml(String(s.pushStats.successCount || 0)) + ' entregados de ' + escapeHtml(String(s.pushStats.totalUsers || 0))) : 'enviando…') + '</div>' : '';
             return '<div class="sa-item">'
                 + '<div class="sa-title">' + escapeHtml(s.title || '(sin título)') + (s.repeatWeekly ? ' · 🔁 semanal' : '') + '</div>'
@@ -17512,9 +17513,11 @@ async function _stPublish(quick) {
     if (_stVal('stHours')) body.hours = Number(_stVal('stHours'));
     if (_stVal('stDur')) body.durationSec = Number(_stVal('stDur'));
     const pct = _stVal('stBonusPct');
+    const cap = _stBonusCapNow();
+    if (pct && !(/^[0-9]{1,3}$/.test(pct) && Number(pct) >= 1 && Number(pct) <= cap)) { _stMsg('El % de bono tiene que ser un número entero de 1 a ' + cap + ' (tope del bono de historia: se cambia más abajo).', true); return; }
     if (pct) { body.bonusPct = Number(pct); if (_stVal('stBonusHours')) body.bonusHours = Number(_stVal('stBonusHours')); }
     if (quick) {
-        if (!pct) { _stMsg('Poné el % de bono (1 a 30) y las horas, y volvé a tocar.', true); return; }
+        if (!pct) { _stMsg('Poné el % de bono (1 a ' + cap + ') y las horas, y volvé a tocar.', true); return; }
         body.autoImage = true;
         if (!body.title) body.title = 'Bono +' + Number(pct) + '%';
     } else {
@@ -17532,7 +17535,7 @@ async function _stPublish(quick) {
     body.notifyAll = !!(document.getElementById('stNotify') || {}).checked;
     if (body.notifyAll) { body.pushTitle = _stVal('stPushTitle'); body.pushBody = _stVal('stPushBody'); }
     let q = 'Vas a publicar una historia que ven TODOS los clientes.';
-    if (body.bonusPct) q += '\n\n🎁 Lleva un BONO de +' + body.bonusPct + '% en la próxima carga de cada cliente que lo reclame (una vez por cliente).';
+    if (body.bonusPct) q += '\n\n🎁 Lleva un BONO de +' + body.bonusPct + '% en la próxima carga de cada cliente que lo reclame (una vez por cliente).' + (body.bonusPct > 30 ? '\n⚠️ Es MÁS de 30%: supera el tope de los demás bonos automáticos.' : '');
     if (body.notifyAll) q += '\n\n🔔 Se manda una notificación a TODOS los clientes.';
     if (!confirm(q + '\n\n¿Publicar?')) return;
     const b1 = document.getElementById('stPublishBtn'), b2 = document.getElementById('stQuickBtn');
@@ -17574,6 +17577,43 @@ async function deleteAppStory(id, hasBonus) {
         if (!r.ok) { showToast(j.error || 'No se pudo borrar', 'error'); return; }
         showToast('Historia borrada' + (j.bonusCancelled ? ' · ' + j.bonusCancelled + ' bonos sin usar dados de baja' : ''), 'success'); loadAppStories();
     } catch (_) { showToast('Error de conexión', 'error'); }
+}
+// #241 — tope del bono de historia (de fábrica 30; el admin general lo mueve de 1 a 100).
+let _stBonusCap = 30;
+function _stBonusCapNow() { const n = Number(_stBonusCap); return (Number.isInteger(n) && n >= 1 && n <= 100) ? n : 30; }
+function _stCapMsg(t, bad) { const m = document.getElementById('stCapMsg'); if (m) { m.textContent = t || ''; m.style.color = bad ? '#ff8a8a' : '#9be7a5'; } }
+function _stApplyBonusCap(bc) {
+    const n = Number(bc && bc.pct);
+    _stBonusCap = (Number.isInteger(n) && n >= 1 && n <= 100) ? n : 30;
+    const cap = _stBonusCapNow();
+    const inp = document.getElementById('stCapPct'); if (inp) inp.value = cap;
+    const pctInp = document.getElementById('stBonusPct'); if (pctInp) pctInp.max = String(cap);
+    ['stBonusCapTxt', 'stBonusCapLbl'].forEach((id) => { const e = document.getElementById(id); if (e) e.textContent = String(cap); });
+    let txt = 'Tope vigente: ' + cap + '%' + (bc && bc.isDefault ? ' (de fábrica).' : '.');
+    if (bc && bc.updatedBy) txt += ' Lo cambió ' + bc.updatedBy + (bc.updatedAt ? ' el ' + new Date(bc.updatedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour12: false }) : '') + '.';
+    if (cap > 30) txt += ' ⚠️ Supera el tope de 30% de los demás bonos automáticos.';
+    _stCapMsg(txt, false);
+}
+async function saveStoryBonusCap() {
+    const raw = _stVal('stCapPct');
+    if (!/^[0-9]{1,3}$/.test(raw) || Number(raw) < 1 || Number(raw) > 100) { _stCapMsg('El tope tiene que ser un número entero de 1 a 100 (de fábrica 30).', true); return; }
+    const pct = Number(raw), cur = _stBonusCapNow();
+    if (pct === cur) { _stCapMsg('El tope ya es ' + cur + '%.', false); return; }
+    const body = { pct };
+    if (pct > 30) {
+        if (!confirm('Vas a dejar el tope del bono de historia en ' + pct + '%.\n\n⚠️ Es MÁS de 30%: una historia va a poder dar un bono mayor que el tope de todos los demás bonos automáticos (que siguen en 30%).\n\n¿Confirmás?')) return;
+        body.confirmOver30 = true;
+    } else if (pct < cur && !confirm('Vas a BAJAR el tope del bono de historia de ' + cur + '% a ' + pct + '%.\n\nLos bonos ya reclamados con un % mayor se van a aplicar recortados a ' + pct + '%, y las historias ya publicadas con más % quedan publicadas pero rinden ' + pct + '%.\n\nOjo: un cliente que reemplazó un bono menor (de un lote) por el de historia se queda con el de historia recortado; el otro no vuelve.\n\n¿Confirmás?')) return;
+    const btn = document.getElementById('stCapBtn'); if (btn) btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/stories/bonus-cap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { _stCapMsg(j.error || 'No se pudo guardar', true); return; }
+        await loadAppStories();
+        if (Number(j.overCap) > 0) { _stCapMsg('✅ Tope guardado: ' + pct + '%. Ojo: hay ' + Number(j.overCap) + ' historia(s) con bono publicadas con MÁS de ' + pct + '%: siguen en la app mostrando el % viejo, pero se reclaman y se aplican al ' + pct + '%. Pausalas y publicá una nueva si querés que digan lo correcto.', true); }
+        else showToast('✅ Tope del bono de historia: ' + pct + '%', 'success');
+    } catch (_) { _stCapMsg('Error de conexión', true); }
+    finally { if (btn) btn.disabled = false; }
 }
 async function saveAppStoriesConfig() {
     try {
@@ -17633,7 +17673,7 @@ document.addEventListener('click', function (ev) {
     else if (t.dataset.stAct === 'delete') deleteAppStory(id, t.dataset.stBonus === '1');
 });
 document.addEventListener('change', function (ev) { if (ev.target && ev.target.id === 'stNotify') { const b = document.getElementById('stPushBox'); if (b) b.style.display = ev.target.checked ? '' : 'none'; } });
-window.loadAppStories = loadAppStories; window.publishAppStory = publishAppStory; window.publishQuickBonusStory = publishQuickBonusStory; window.saveAppStoriesConfig = saveAppStoriesConfig;
+window.loadAppStories = loadAppStories; window.publishAppStory = publishAppStory; window.publishQuickBonusStory = publishQuickBonusStory; window.saveAppStoriesConfig = saveAppStoriesConfig; window.saveStoryBonusCap = saveStoryBonusCap;
 window.loadStoriesAuto = loadStoriesAuto; window.storiesAutoToggle = storiesAutoToggle; window.storiesAutoRepublish = storiesAutoRepublish;
 // ====== fin #237 HISTORIAS ======
 

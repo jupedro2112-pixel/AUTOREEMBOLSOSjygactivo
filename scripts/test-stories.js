@@ -8,7 +8,7 @@
  *   · permisos: panel solo admin general; métricas y reclamo solo clientes, con el usuario del token
  *   · archivos: solo png / jpeg / webp / gif reales (primeros bytes), ≤ 4 MB; nunca SVG ni HTML; links solo https o app:<sección>
  *   · métricas: una vista / toque / reacción por cliente
- *   · bono: tope 30%, un PromoBonus por (historia, cliente), no pisa un bono mejor ni un regalo, pausar / borrar / apagar lo cortan
+ *   · bono: tope CONFIGURABLE (#241: de fábrica 30, de 1 a 100, solo admin general; manda siempre al aplicar), un PromoBonus por (historia, cliente), no pisa un bono mejor ni un regalo, pausar / borrar / apagar lo cortan
  *   · el bloque NO acredita plata ni toca los flujos de carga
  *   · CONTROL DE MUTACIÓN: se rompe cada defensa en una copia del código y el mismo escenario tiene que dar distinto.
  * Uso: node scripts/test-stories.js
@@ -83,7 +83,8 @@ function build(src, over) {
     app, require: requireD, authMiddleware, adminMiddleware, rateLimit, uuidv4: () => 'aaaaaaaa-0000-4000-8000-' + String(++n).padStart(12, '0'),
     featureFlags: { isOn: async (k) => { if (W.flagThrows) throw new Error('db'); return k === 'stories' && (W.flagCached != null ? W.flagCached : W.flag); }, isOnFresh: async (k) => { W.fresh = (W.fresh || 0) + 1; if (W.flagThrows) throw new Error('db'); return k === 'stories' && W.flag; } },
     _isGeneralAdminReq: (req) => !!(req.user && req.user.role === 'admin'),
-    getConfig: async (k, d) => (k in W.cfg ? W.cfg[k] : d), setConfig: async (k, v) => { if (W.cfgFail) return false; W.cfg[k] = v; return true; },
+    getConfig: async (k, d) => { W.cfgReads = (W.cfgReads || 0) + 1; if (W.cfgThrows) throw new Error('db caída'); return (k in W.cfg ? W.cfg[k] : d); },
+    getHgcashAppBonusConfig: async () => (W.appCfg || { firstCapARS: 5000, firstExcessPct: 20 }), _hgcashAppBonusCfgCache: { firstCapARS: 5000, firstExcessPct: 20 }, setConfig: async (k, v) => { if (W.cfgFail) return false; W.cfg[k] = v; return true; },
     logger: { info: (m) => W.logs.push(String(m)), warn: (m) => W.logs.push('WARN ' + m), error: (m) => W.logs.push('ERR ' + m) },
     renderSystemCommand: async (name, fb, vars) => String(fb).replace(/\{(\w+)\}/g, (_, k) => (vars && vars[k] != null ? vars[k] : '')),
     sendNotificationToAllUsers: async (U, title, body, data, filter) => { W.pushes.push({ title, body, data, filter }); return { success: true, successCount: 1, failureCount: 0, totalUsers: 1 }; },
@@ -94,7 +95,7 @@ function build(src, over) {
     plat: new Proxy({}, { get: () => () => { W.plat++; throw new Error('el bloque de historias NO mueve plata'); } }), Transaction: new Proxy({}, { get: () => () => { W.plat++; throw new Error('el bloque no escribe Transaction'); } })
   };
   const names = Object.keys(env);
-  const expose = "\nreturn { _storyBonusUsable, _storyBonusBlocker, _storyBonusReconcile, _storiesFlagWatch, _storyBonusSweep, _storyLinkOk, _storyMediaUrlOk, _storyDecodeImage, _storyText, _storyInt, _storyBonusLive, _storyBonusId, _storyAutoTick, _storiesRepeatTick, _storyBonusCancel, _storyPublic, STORY_BONUS_MAX_PCT, STORY_APP_LINKS };";
+  const expose = "\nreturn { _storyBonusUsable, _storyBonusBlocker, _storyBonusReconcile, _storiesFlagWatch, _storyBonusSweep, _storyLinkOk, _storyMediaUrlOk, _storyDecodeImage, _storyText, _storyInt, _storyBonusLive, _storyBonusId, _storyAutoTick, _storiesRepeatTick, _storyBonusCancel, _storyPublic, _storyAdminView, getStoryBonusCap, _storyBonusCapParse, _storyBonusEffPct, STORY_BONUS_CAP_DEFAULT, STORY_BONUS_CAP_MAX, STORY_APP_LINKS" + (W.xp || '') + " };";
   const X = new Function(...names, src + expose)(...names.map((k) => env[k]));
   const call = async (key, req) => {
     const hs = routes[key]; if (!hs) throw new Error('ruta no registrada: ' + key);
@@ -116,11 +117,11 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
   {
     const B = build(BLOCK, { flag: false });
     const keys = Object.keys(B.routes);
-    t('rutas registradas: 17', keys.length === 17);
+    t('rutas registradas: 19', keys.length === 19);
     let all404 = true, dbCalls = 0;
     for (const k of keys) { const r = await B.call(k, { user: ADMIN, params: { id: SID }, body: { text: 'x', on: true, reaction: 'fire' } }); if (!(r.code === 404 && r.body && r.body.code === 'FEATURE_OFF')) all404 = false; }
     for (const c of [B.W.Story, B.W.StoryMedia, B.W.StoryView, B.W.PromoBonus, B.W.User]) dbCalls += c.calls;
-    t('llave apagada: las 17 rutas contestan 404 FEATURE_OFF', all404);
+    t('llave apagada: las 19 rutas contestan 404 FEATURE_OFF', all404);
     t('llave apagada: ninguna ruta tocó la base ni guardó config', dbCalls === 0 && Object.keys(B.W.cfg).length === 0);
     let anonOk = true; for (const k of keys) { const r = await B.call(k, { params: { id: SID } }); if (r.code !== (/\/api\/admin\//.test(k) ? 401 : 404)) anonOk = false; }
     t('llave apagada, sin sesión: las rutas de la app 404 (el interruptor va ANTES de la sesión); las del panel 401', anonOk);
@@ -131,7 +132,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('si no se puede leer la llave: la ruta no pasa (500), no queda abierta', r.code === 500 && Bt.W.Story.calls === 0);
     // el interruptor es el PRIMER middleware de cada ruta pública y va antes de _storiesAdminOnly en el panel
     const lines = BLOCK.split('\n').filter((l) => /^app\.(get|post|patch|delete)\(/.test(l));
-    t('toda ruta del bloque lleva el interruptor (primero, o el paquete del panel)', lines.length === 17 && lines.every((l) => /^app\.\w+\('[^']+', (_storiesGate|_storiesAdminMw),/.test(l)));
+    t('toda ruta del bloque lleva el interruptor (primero, o el paquete del panel)', lines.length === 19 && lines.every((l) => /^app\.\w+\('[^']+', (_storiesGate|_storiesAdminMw),/.test(l)));
     t('el paquete del panel: sesión → rol de panel → interruptor → solo admin general', /const _storiesAdminMw = \[authMiddleware, adminMiddleware, _storiesGate, _storiesAdminOnly\];/.test(BLOCK));
   }
 
@@ -139,7 +140,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
   {
     const B = build(BLOCK);
     const panel = Object.keys(B.routes).filter((k) => /\/api\/admin\//.test(k));
-    t('rutas del panel: 9', panel.length === 9);
+    t('rutas del panel: 11 (con leer / cambiar el tope del bono, #241)', panel.length === 11 && panel.includes('GET /api/admin/stories/bonus-cap') && panel.includes('POST /api/admin/stories/bonus-cap'));
     let ok403 = true, ok401 = true;
     for (const k of panel) { for (const u of [CAJA, RET, cli(1)]) { const r = await B.call(k, { user: u, params: { id: SID }, body: { text: 'x', on: true } }); if (r.code !== 403) ok403 = false; } const r = await B.call(k, { params: { id: SID } }); if (r.code !== 401) ok401 = false; }
     t('panel: cajero / retiros / cliente 403, sin sesión 401', ok403 && ok401);
@@ -195,7 +196,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     r = await publish(B, { title: 'Av', text: 'con aviso', notifyAll: true }); await new Promise((x) => setTimeout(x, 30));
     t('aviso a todos: solo con el tilde, solo a clientes no bloqueados, con la dirección de la historia', r.code === 200 && B.W.pushes.length === 1 && B.W.pushes[0].filter.role === 'user' && B.W.pushes[0].data.url === '/?story=' + B.W.Story.docs[3].id);
     t('el alta no mueve plata ni escribe Transaction', B.W.plat === 0);
-    const m = BLOCK.replace("bonusPct = _storyInt(b.bonusPct, 1, STORY_BONUS_MAX_PCT);", 'bonusPct = Math.round(Number(b.bonusPct));');
+    const m = BLOCK.replace("bonusPct = _storyInt(b.bonusPct, 1, capNow);", 'bonusPct = Math.round(Number(b.bonusPct));'); t('(la mutación del tope del alta se aplicó)', m !== BLOCK);
     const Bm = build(m); r = await publish(Bm, { text: 'a', bonusPct: 100 });
     t('MUTACIÓN (sin tope del %): se publica un bono de 100% ⇒ el test lo ve', r.code === 200 && Bm.W.Story.docs[0].bonusPct === 100);
     const m2 = BLOCK.replace("if (!mime) return { error: 'El archivo no es una imagen válida (png, jpg, webp o gif).' };", "if (!mime) mime = 'image/png';");
@@ -402,7 +403,7 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     const autos = B.W.Story.docs;
     t('motor: 5 por día, una sola vez (autoKey único), sin bono, sin aviso, link solo a secciones de la app', r.published === 5 && r2.published === 0 && autos.length === 5 && new Set(autos.map((a) => a.autoKey)).size === 5 && autos.every((a) => a.bonusPct === 0 && a.notifyAll === false && /^(|app:[a-z]+)$/.test(a.linkUrl) && a.createdBy === 'automático') && B.W.pushes.length === 0 && B.W.plat === 0);
     await publish(B, { text: 'manual' });
-    r = await B.call('GET /api/admin/stories', { user: ADMIN }); t('📽️ Historias no mezcla las automáticas', r.body.items.length === 1 && r.body.limits.bonusMaxPct === 30);
+    r = await B.call('GET /api/admin/stories', { user: ADMIN }); t('📽️ Historias no mezcla las automáticas', r.body.items.length === 1 && r.body.limits.bonusMaxPct === 30 && r.body.bonusCap.pct === 30 && r.body.bonusCap.isDefault === true);
     t('una automática no se edita ni se borra desde 📽️ Historias', (await B.call('DELETE /api/admin/stories/:id', { user: ADMIN, params: { id: autos[0].id } })).code === 404 && (await B.call('PATCH /api/admin/stories/:id', { user: ADMIN, params: { id: autos[0].id }, body: { isActive: false } })).code === 404);
     const day = autos[0].autoKey.slice(3, 13);
     t('borrar: día pasado / horario inexistente / datos raros 400', (await B.call('POST /api/admin/stories-autopilot/remove', { user: ADMIN, body: { day: '2020-01-01', slot: 0 } })).code === 400 && (await B.call('POST /api/admin/stories-autopilot/remove', { user: ADMIN, body: { day, slot: 7 } })).code === 400 && (await B.call('POST /api/admin/stories-autopilot/remove', { user: ADMIN, body: { day: { $ne: 1 }, slot: 0 } })).code === 400);
@@ -427,13 +428,13 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('el bloque no llama a la plataforma ni escribe Transaction / saldo', !/\bplat\.|jugaygana\.|girox\.|Transaction\.|creditUserBalance|depositToUser|makeBonus|BankMovement\./.test(code));
     t('el bloque no escribe en disco ni baja URLs', !/\bfs\.|writeFile|multer|fetch\(|axios|https?\.get/.test(code));
     const main = srv.slice(0, srv.indexOf(A)) + srv.slice(srv.indexOf(Z));
-    t('fuera del bloque, server.js solo conoce historias por la llave pública de /api/config/access y por el cinturón del bono (2 llamadas)', !/\b_stor(y|ies)[A-Z]|\bStory(Media|View)?\.|\bSTORY_|storyAuto\b|storyImage\b/.test(main.replace(/_storyBonusIsStory\(pb\) && !\(await _storyBonusUsable\(pb\)\)/g, '')) && (main.match(/_storyBonusUsable\(pb\)/g) || []).length === 2 && /out\.features\.stories = await featureFlags\.isOn\('stories'\)/.test(main));
+    t('fuera del bloque, server.js solo conoce historias por la llave pública de /api/config/access, por el cinturón del bono (2 llamadas) y por el % que rinde un bono de historia (#241: 3 lectores)', !/\b_stor(y|ies)[A-Z]|\bStory(Media|View)?\.|\bSTORY_|storyAuto\b|storyImage\b/.test(main.replace(/_storyBonusIsStory\(pb\) && !\(await _storyBonusUsable\(pb\)\)/g, '').replace(/await _storyBonusEffPct\((pb|b)\)/g, '').replace('if (_storyBonusIsStory(b)) b.percent = ;', '').replace(/\/\/.*$/gm, '')) && (main.match(/_storyBonusEffPct\(/g) || []).length === 3 && (main.match(/_storyBonusUsable\(pb\)/g) || []).length === 2 && /out\.features\.stories = await featureFlags\.isOn\('stories'\)/.test(main));
     t('los flujos de carga no conocen el bono de historia (lo aplica el camino de los lotes)', !/'historia'|[Ss]tory/.test(srv.slice(srv.indexOf("app.post('/api/admin/deposit'"), srv.indexOf("app.post('/api/admin/deposit'") + 30000).replace(/\/\/.*$/gm, '')) && (srv.match(/claimAutoPromoPercent\(/g) || []).length === 3);
-    t('tope de lectura: un bono con código distinto de lote / ruleta se lee como máximo a 30%', /if \(!\['lote', 'ruleta'\]\.includes\(b\.sourceRuleCode\) && Number\(b\.percent\) > 30\) b\.percent = 30;/.test(srv));
+    t('tope de lectura: un bono con código distinto de lote / ruleta (y que no es de historia) se lee como máximo a 30%; el de historia, a SU tope vigente', /if \(_storyBonusIsStory\(b\)\) b\.percent = await _storyBonusEffPct\(b\);\n  else if \(!\['lote', 'ruleta'\]\.includes\(b\.sourceRuleCode\) && Number\(b\.percent\) > 30\) b\.percent = 30;/.test(srv));
     const ff = read('src/services/featureFlags.js');
     t('llave stories: existe, APAGADA de fábrica y con texto', /stories: false/.test(ff) && /stories: '/.test(ff));
     const mS = read('src/models/Story.js'), mV = read('src/models/StoryView.js'), mM = read('src/models/StoryMedia.js');
-    t('modelo Story: bono con tope 30 y sin datos de imagen dentro del documento', /bonusPct:[^\n]*max: 30/.test(mS) && !/mediaData/.test(mS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')));
+    t('modelo Story: bono con máximo absoluto 100 (el tope vigente lo pone el server) y sin datos de imagen dentro del documento', /bonusPct:[^\n]*max: 100 \}/.test(mS) && !/mediaData/.test(mS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')));
     t('modelo StoryView: key única + TTL en createdAt y createdAt SIN index:true', /key: \{ type: String, required: true, unique: true \}/.test(mV) && /storyViewSchema\.index\(\{ createdAt: 1 \}, \{ expireAfterSeconds: STORY_VIEW_TTL_SECONDS \}\)/.test(mV) && !/createdAt:[^\n]*index:\s*true/.test(mV) && /45 \* 24 \* 3600/.test(mV));
     t('modelo StoryMedia: tipos de la lista cerrada (sin svg)', /enum: \[[^\]]*'image\/png'[^\]]*\]/.test(mM) && !/svg/.test(mM.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')));
     // PWA
@@ -456,8 +457,10 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     t('panel: sin ids dentro de onclick (data-* + un solo listener)', !/onclick="[^"]*'\s*\+/.test(pj) && /data-st-act=/.test(pj) && /closest\('\[data-st-act\],\[data-sa-day\]'\)/.test(pj));
     t('panel: menú con la llave y solo admin general; secciones presentes', /data-section="stories" data-feature="stories" data-admin-only="1" style="display:none"/.test(ah) && /data-section="cronohist" data-feature="stories" data-admin-only="1" style="display:none"/.test(ah) && /id="storiesSection"/.test(ah) && /id="cronohistSection"/.test(ah));
     t('panel: entrar a la sección exige admin general + llave prendida', /if \(section === 'stories' \|\| section === 'cronohist'\) \{\n\s+if \(currentAdmin\?\.role !== 'admin'\)[^\n]+\n\s+if \(!_featureOnOrToast\('stories', 'Historias'\)\) return;/.test(adm));
-    t('panel: el campo del bono no deja pasar de 30', /id="stBonusPct"[^>]*max="30"/.test(ah));
-    t('panel: versión del SW del panel v106', /CACHE_VERSION = 'v106'/.test(asw));
+    t('panel: el campo del bono nace con máximo 30 (lo sube solo el tope que manda el server)', /id="stBonusPct"[^>]*max="30"/.test(ah) && /pctInp\.max = String\(cap\)/.test(pj));
+    t('panel #241: campo del tope (1 a 100), texto de fábrica 30 / supera a los demás / qué pasa al bajarlo, y confirm al pasar de 30', /id="stCapPct"[^>]*min="1" max="100"/.test(ah) && /Tope del bono de historia \(%\)/.test(ah) && /De fábrica 30/.test(ah) && /supera el tope de los demás bonos automáticos/.test(ah) && /se aplican recortados al tope nuevo/.test(ah) && /if \(pct > 30\) \{\n\s+if \(!confirm\(/.test(pj) && /body\.confirmOver30 = true;/.test(pj) && /window\.saveStoryBonusCap = saveStoryBonusCap/.test(pj));
+    t('panel #241: el alta valida contra el tope vigente antes de pedir nada', /const cap = _stBonusCapNow\(\);\n\s+if \(pct && !\(\/\^\[0-9\]\{1,3\}\$\/\.test\(pct\) && Number\(pct\) >= 1 && Number\(pct\) <= cap\)\)/.test(pj) && /function _stBonusCapNow\(\) \{ const n = Number\(_stBonusCap\); return \(Number\.isInteger\(n\) && n >= 1 && n <= 100\) \? n : 30; \}/.test(pj));
+    t('panel: versión del SW del panel v107', /CACHE_VERSION = 'v107'/.test(asw));
     const dups = (s) => { const m = s.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const c = {}; m.forEach((x) => { const n = x.split(' ').pop(); c[n] = (c[n] || 0) + 1; }); return Object.keys(c).filter((k) => c[k] > 1); };
     t('sin funciones duplicadas en server.js ni en admin.js', dups(srv).length === 0 && dups(adm).length === 0);
   }
@@ -542,6 +545,140 @@ const SID = 'aaaaaaaa-0000-4000-8000-000000000001';
     // llegada por notificación
     w = mkWorld({ stories: true }, ITEMS, { search: '?story=aaaaaaaa-3', late: true }); w.VIP.stories.init(); w.arrive(); await tick(); await tick(); w.timers.forEach((f) => { try { f(); } catch (_) {} }); await tick();
     t('PWA: llegar por la notificación (/?story=<id>) abre ESA historia', w.els.storyViewer.classList.contains('open') && w.els.storyMedia.children[0] && w.els.storyMedia.children[0].src === '/api/stories/aaaaaaaa-3/media?v=1');
+  }
+
+  // ================= 10) #241: tope del bono de historia CONFIGURABLE (de fábrica 30, de 1 a 100) =================
+  {
+    // Los tres lectores de FUERA del bloque (los que aplican el bono en la carga y lo muestran) se ejecutan de verdad, pegados al bloque.
+    const fn = (name) => { const i = srv.search(new RegExp('^(async )?function ' + name + '\\(', 'm')); const j = srv.indexOf('\n}\n', i); if (i < 0 || j < 0) throw new Error('no encontré ' + name); return srv.slice(i, j + 3); };
+    const EXTRA = ['_argMinuteOfDay', '_inDailyWindow', '_fmtMinOfDay', '_loteBonusAmount', '_loteCfgFor', '_peekLoteBonusAmount', 'claimAutoPromoPercent', '_getActivePromoBonus'].map(fn).join('\n');
+    const XP = ', claimAutoPromoPercent, _peekLoteBonusAmount, _getActivePromoBonus, _loteBonusAmount, _loteCfgFor';
+    const mkL = (src, extra, over) => { const B = build((src || BLOCK) + '\n' + (extra || EXTRA), Object.assign({ xp: XP }, over || {})); for (let i = 1; i <= 12; i++) B.W.User.docs.push({ id: 'u' + i, username: 'Cli' + i, role: 'user' }); return B; };
+    const setCap = (B, body, user) => B.call('POST /api/admin/stories/bonus-cap', { user: user || ADMIN, body });
+    const claim = (B, u, sid) => B.call('POST /api/stories/:id/claim-bonus', { user: u, params: { id: sid } });
+    const U = (n) => ({ id: 'u' + n, username: 'Cli' + n });
+    const far = () => new Date(Date.now() + 1e7);
+    const pbRow = (o) => Object.assign({ montoFijoARS: 0, status: 'active', expiresAt: far(), activatedAt: new Date(), applyScope: 'first', autoApply: true, usesCount: 0, applyFromMin: null, applyToMin: null }, o);
+    const amt = (B, c, a) => B.X._loteBonusAmount(a, c.pct, B.X._loteCfgFor(c, { firstCapARS: 5000, firstExcessPct: 20 }));
+
+    // --- de fábrica
+    let B = mkL();
+    let r = await B.call('GET /api/admin/stories/bonus-cap', { user: ADMIN });
+    t('#241 de fábrica: tope 30 (sin nada guardado), rango 1 a 100', r.code === 200 && r.body.bonusCap.pct === 30 && r.body.bonusCap.isDefault === true && r.body.bonusCap.defaultPct === 30 && r.body.bonusCap.minPct === 1 && r.body.bonusCap.maxPct === 100 && (await B.X.getStoryBonusCap()) === 30 && B.X.STORY_BONUS_CAP_DEFAULT === 30 && B.X.STORY_BONUS_CAP_MAX === 100 && !('storyBonusCap' in B.W.cfg));
+    // --- tope ilegible ⇒ 30
+    const junk = [{ pct: '50' }, { pct: 50.5 }, { pct: 0 }, { pct: -5 }, { pct: 101 }, { pct: 1000 }, { pct: NaN }, { pct: Infinity }, { pct: null }, { pct: true }, { pct: [50] }, { pct: { $gt: 0 } }, 50, '50', null, [50], [{ pct: 50 }], true, {}, { percent: 50 }];
+    let junkOk = true; for (const j of junk) { B.W.cfg.storyBonusCap = j; if ((await B.X.getStoryBonusCap()) !== 30) { junkOk = false; console.log('   tope ilegible no dio 30: ' + JSON.stringify(j)); } }
+    t('#241 tope guardado ilegible (' + junk.length + ' formas: texto, decimal, 0, 101, NaN, objeto, lista…) ⇒ 30', junkOk);
+    B.W.cfg.storyBonusCap = { pct: 80 }; B.W.cfgThrows = true; const thr = await B.X.getStoryBonusCap(); B.W.cfgThrows = false;
+    t('#241 la base no contesta al leer el tope ⇒ 30 (nunca el máximo ni el último valor)', thr === 30 && (await B.X.getStoryBonusCap()) === 80);
+    delete B.W.cfg.storyBonusCap;
+    // --- guardar: validación estricta
+    const badCaps = [0, 101, 1000, -1, 30.5, 99.999, '30.5', 'abc', '', ' 50', '50 ', '5e1', '0x20', '+50', '1000', null, undefined, {}, [50], [], true, false, NaN, Infinity, -Infinity, { $gt: 1 }, '１０', '50%'];
+    let allBad = true; for (const v of badCaps) { const x = await setCap(B, { pct: v, confirmOver30: true }); if (!(x.code === 400 && x.body.code === 'BONUS_CAP')) { allBad = false; console.log('   tope inválido aceptado: ' + String(JSON.stringify(v)) + ' → ' + x.code); } }
+    t('#241 guardar: ' + badCaps.length + ' valores inválidos (0, 101, decimales, textos raros, objetos, NaN…) ⇒ 400 y nada guardado', allBad && !('storyBonusCap' in B.W.cfg));
+    t('#241 guardar: cuerpo que no es un objeto ⇒ 400', (await setCap(B, [50])).code === 400 && (await setCap(B, 'x')).code === 400 && (await setCap(B, null)).code === 400);
+    r = await setCap(B, { pct: 31 }); const r31s = await setCap(B, { pct: 31, confirmOver30: 'true' }); const r31n = await setCap(B, { pct: 31, confirmOver30: 1 });
+    t('#241 guardar más de 30 SIN la confirmación expresa (o con una que no es true) ⇒ 400 CONFIRM_OVER_30, nada guardado', [r, r31s, r31n].every((x) => x.code === 400 && x.body.code === 'CONFIRM_OVER_30') && !('storyBonusCap' in B.W.cfg));
+    t('#241 guardar: solo el admin general (cajero / retiros / cliente 403, sin sesión 401) y con la llave prendida', (await setCap(B, { pct: 20 }, CAJA)).code === 403 && (await setCap(B, { pct: 20 }, RET)).code === 403 && (await setCap(B, { pct: 20 }, cli(1))).code === 403 && (await B.call('POST /api/admin/stories/bonus-cap', { body: { pct: 20 } })).code === 401 && (await B.call('GET /api/admin/stories/bonus-cap', { user: CAJA })).code === 403 && !('storyBonusCap' in B.W.cfg));
+    r = await setCap(B, { pct: 20 }); t('#241 guardar 20 (≤ 30, no pide confirmación): queda 20 con quién y cuándo', r.code === 200 && r.body.bonusCap.pct === 20 && r.body.before === 30 && r.body.bonusCap.isDefault === false && B.W.cfg.storyBonusCap.pct === 20 && B.W.cfg.storyBonusCap.updatedBy === 'jefe' && typeof B.W.cfg.storyBonusCap.updatedAt === 'string');
+    r = await setCap(B, { pct: '50', confirmOver30: true }); t('#241 guardar "50" (texto de dígitos) con confirmación: queda el NÚMERO 50', r.code === 200 && B.W.cfg.storyBonusCap.pct === 50 && r.body.before === 20);
+    r = await setCap(B, { pct: 100, confirmOver30: true }); t('#241 guardar 100 (el máximo) con confirmación: 200', r.code === 200 && (await B.X.getStoryBonusCap()) === 100);
+    r = await setCap(B, { pct: 1 }); t('#241 guardar 1 (el mínimo): 200', r.code === 200 && (await B.X.getStoryBonusCap()) === 1);
+    B.W.cfgFail = true; r = await setCap(B, { pct: 40, confirmOver30: true }); B.W.cfgFail = false; t('#241 si no se puede guardar: 500 y sigue el anterior', r.code === 500 && (await B.X.getStoryBonusCap()) === 1);
+    { const Bo = mkL(null, null, { flag: false }); t('#241 llave apagada: leer / cambiar el tope 404 FEATURE_OFF, nada guardado', (await setCap(Bo, { pct: 50, confirmOver30: true })).code === 404 && (await Bo.call('GET /api/admin/stories/bonus-cap', { user: ADMIN })).code === 404 && !('storyBonusCap' in Bo.W.cfg)); }
+
+    // --- publicar contra el tope vigente
+    B = mkL();
+    t('#241 alta con tope 30: 31 rechazado, 30 aceptado', (await publish(B, { text: 'a', bonusPct: 31 })).code === 400 && (await publish(B, { text: 'a', bonusPct: 30 })).code === 200);
+    await setCap(B, { pct: 50, confirmOver30: true });
+    const p31 = await publish(B, { text: 'a', bonusPct: 31 }), p50 = await publish(B, { title: 'B50', text: 'a', bonusPct: 50, bonusHours: 2 }), p51 = await publish(B, { text: 'a', bonusPct: 51 });
+    t('#241 alta con tope 50: 31 y 50 aceptados, 51 rechazado; el panel recibe el tope vigente', p31.code === 200 && p50.code === 200 && p51.code === 400 && /de 1% a 50%/.test(p51.body.error) && (await B.call('GET /api/admin/stories', { user: ADMIN })).body.limits.bonusMaxPct === 50);
+    await setCap(B, { pct: 100, confirmOver30: true });
+    t('#241 alta con tope 100: 100 aceptado; 101 / 150 / 200 rechazados SIEMPRE', (await publish(B, { text: 'a', bonusPct: 100 })).code === 200 && (await publish(B, { text: 'a', bonusPct: 101 })).code === 400 && (await publish(B, { text: 'a', bonusPct: 150 })).code === 400 && (await publish(B, { text: 'a', bonusPct: 200 })).code === 400);
+    B.W.cfg.storyBonusCap = { pct: 5000 }; t('#241 un tope guardado a mano por encima de 100 no abre nada: vale 30 (101 y 31 rechazados)', (await publish(B, { text: 'a', bonusPct: 101 })).code === 400 && (await publish(B, { text: 'a', bonusPct: 31 })).code === 400);
+
+    // --- aplicar: bono de historia de 50 con tope 50; un lote común NO cambia; los demás automáticos siguen en 30
+    B = mkL(); await setCap(B, { pct: 50, confirmOver30: true }); await publish(B, { title: 'B50', text: 'a', bonusPct: 50, bonusHours: 2 }); const s50 = B.W.Story.docs[0].id;
+    r = await claim(B, cli(1), s50); const pb1 = B.W.PromoBonus.docs[0];
+    t('#241 reclamo con tope 50: el PromoBonus nace al 50%', r.code === 200 && r.body.pct === 50 && pb1.percent === 50 && pb1.sourceRuleCode === 'historia' && pb1.capARS === undefined);
+    let pk = await B.X._peekLoteBonusAmount(U(1), 1000), pkBig = await B.X._peekLoteBonusAmount(U(1), 10000), act1 = await B.X._getActivePromoBonus('cli1');
+    t('#241 previa (peek) del bono de historia de 50 con tope 50: 50% de la carga; con el tope en pesos de siempre (50% hasta $5.000, resto al 20%)', pk === 500 && pkBig === 3500 && act1.percent === 50);
+    let c = await B.X.claimAutoPromoPercent(U(1), 'caja');
+    t('#241 reserva (claim) del bono de historia de 50 con tope 50: se aplica al 50 — y da lo mismo que la previa', c.claimed === true && c.pct === 50 && amt(B, c, 1000) === pk && amt(B, c, 10000) === pkBig && /^50% Historia/.test(c.label) && pb1.status === 'used' && c.rolloverX === null && c.capARS === null);
+    // lote / ruleta / encuesta de 50
+    B.W.PromoBonus.docs.push(pbRow({ id: 'l-2', username: 'cli2', percent: 50, sourceRuleCode: 'lote', sourceRuleName: 'lote' }), pbRow({ id: 'e-3', username: 'cli3', percent: 50, sourceRuleCode: 'encuesta', autoApply: false }), pbRow({ id: 'r-4', username: 'cli4', percent: 50, sourceRuleCode: 'ruleta' }), pbRow({ id: 'x-5', username: 'cli5', percent: 80, sourceRuleCode: 'historia' }), pbRow({ id: 'st-falso-u6', username: 'cli6', percent: 80, sourceRuleCode: 'lote' }));
+    const reads0 = B.W.cfgReads; const pkL = await B.X._peekLoteBonusAmount(U(2), 1000); const cL = await B.X.claimAutoPromoPercent(U(2), 'caja');
+    t('#241 un LOTE común de 50 queda EXACTAMENTE como estaba (los lotes no tienen el tope de 30: los arma una persona) y no lee el tope de historias', pkL === 500 && cL.claimed && cL.pct === 50 && cL.label === '50% lote' && B.W.cfgReads === reads0);
+    t('#241 tope de LECTURA: otro automático (encuesta) de 50 sigue recortado a 30; ruleta de 50 igual que antes (50)', (await B.X._getActivePromoBonus('cli3')).percent === 30 && (await B.X._getActivePromoBonus('cli4')).percent === 50);
+    t('#241 el tope propio vale SOLO para un bono de historia de verdad (código + id st-…): con una sola marca rige lo de siempre', (await B.X._getActivePromoBonus('cli5')).percent === 30 && (await B.X._getActivePromoBonus('cli6')).percent === 80 && (await B.X._storyBonusEffPct({ id: 'x', sourceRuleCode: 'lote', percent: 77 })) === 77);
+
+    // --- bajar el tope recorta AL APLICAR (lo ya reclamado y lo ya publicado)
+    r = await claim(B, cli(7), s50); r = await claim(B, cli(8), s50); const pb7 = B.W.PromoBonus.docs.find((d) => d.username === 'cli7');
+    r = await setCap(B, { pct: 20 });
+    t('#241 bajar el tope a 20: avisa cuántas historias publicadas quedaron por encima; no toca los bonos guardados', r.code === 200 && r.body.overCap === 1 && pb7.percent === 50 && pb7.status === 'active');
+    pk = await B.X._peekLoteBonusAmount(U(7), 1000); act1 = await B.X._getActivePromoBonus('cli7');
+    c = await B.X.claimAutoPromoPercent(U(7), 'caja');
+    t('#241 bono ya reclamado al 50, tope bajado a 20 ⇒ la previa, el cartel y la reserva dicen 20 (y coinciden)', pk === 200 && act1.percent === 20 && c.claimed && c.pct === 20 && amt(B, c, 1000) === pk && /^20% Historia/.test(c.label) && /reclamado al 50%, recortado por el tope de historias/.test(c.label));
+    r = await claim(B, cli(8), s50); t('#241 "ya lo tenés" contesta el % que rinde hoy (20), no el guardado', r.code === 200 && r.body.already === true && r.body.pct === 20);
+    r = await claim(B, cli(9), s50); t('#241 historia publicada al 50 con el tope en 20: se reclama recortada (PromoBonus al 20)', r.code === 200 && r.body.pct === 20 && B.W.PromoBonus.docs.find((d) => d.username === 'cli9').percent === 20);
+    const pubV = B.X._storyPublic(B.W.Story.docs[0], 20), admV = B.X._storyAdminView(B.W.Story.docs[0], null, 20);
+    t('#241 la app muestra el % recortado; el panel, el publicado y lo que rinde hoy', pubV.bonusPct === 20 && admV.bonusPct === 50 && admV.bonusPctNow === 20 && B.X._storyPublic(B.W.Story.docs[0]).bonusPct === 30 && B.X._storyPublic(B.W.Story.docs[0], 'x').bonusPct === 30 && (await B.call('GET /api/stories/active', { user: cli(10) })).body.items[0].bonusPct === 20 && (await B.call('GET /api/stories/public', {})).body.items[0].bonusPct === 20);
+    await setCap(B, { pct: 50, confirmOver30: true }); t('#241 volver a subir el tope: el bono guardado al 50 vuelve a rendir 50 (el tope manda en cada lectura)', (await B.X._peekLoteBonusAmount(U(8), 1000)) === 500);
+    B.W.cfgThrows = true; pk = await B.X._peekLoteBonusAmount(U(8), 1000); c = await B.X.claimAutoPromoPercent(U(8), 'caja'); B.W.cfgThrows = false;
+    t('#241 la base no contesta el tope en plena carga ⇒ el bono de historia rinde 30 (previa y reserva iguales)', pk === 300 && c.claimed && c.pct === 30);
+
+    // --- "va el mayor" con % > 30: reglas de reemplazo coherentes
+    B = mkL(); await setCap(B, { pct: 50, confirmOver30: true }); await publish(B, { title: 'B50', text: 'a', bonusPct: 50, bonusHours: 2 }); const sA = B.W.Story.docs[0].id;
+    B.W.PromoBonus.docs.push(pbRow({ id: 'l-1', username: 'cli1', percent: 40, sourceRuleCode: 'lote' }), pbRow({ id: 'l-2', username: 'cli2', percent: 60, sourceRuleCode: 'lote' }), pbRow({ id: 'l-3', username: 'cli3', percent: 40, sourceRuleCode: 'lote' }));
+    const a1 = await claim(B, cli(1), sA), a2 = await claim(B, cli(2), sA);
+    t('#241 historia 50 (tope 50): reemplaza un lote automático de 40 de una carga; NO pisa uno de 60', a1.code === 200 && B.W.PromoBonus.docs.find((d) => d.id === 'l-1').status === 'expired' && a2.code === 409 && a2.body.code === 'HAS_BONUS' && B.W.PromoBonus.docs.find((d) => d.id === 'l-2').status === 'active');
+    await setCap(B, { pct: 30 }); const a3 = await claim(B, cli(3), sA);
+    t('#241 historia publicada al 50 con el tope bajado a 30: NO pisa un lote de 40 (rendiría menos)', a3.code === 409 && a3.body.code === 'HAS_BONUS' && B.W.PromoBonus.docs.find((d) => d.id === 'l-3').status === 'active' && !B.W.PromoBonus.docs.some((d) => d.username === 'cli3' && d.sourceRuleCode === 'historia'));
+    // pasada diferida: el propio guardado al 50 hoy rinde 30 ⇒ un lote de 40 creado en el medio gana
+    B.W.PromoBonus.docs.push(pbRow({ id: 'st-' + sA + '-u4', username: 'cli4', percent: 50, sourceRuleCode: 'historia', sourceRuleId: sA }), pbRow({ id: 'l-4', username: 'cli4', percent: 40, sourceRuleCode: 'lote' }));
+    const rc = await B.X._storyBonusReconcile('cli4', 'st-' + sA + '-u4', true);
+    t('#241 reconciliación: contra un lote compara lo que el bono de historia RINDE hoy (30 < 40 ⇒ se retira el de historia, queda el lote)', rc.alive === false && rc.removed === true && B.W.PromoBonus.docs.filter((d) => d.username === 'cli4' && d.status === 'active').map((d) => d.id).join() === 'l-4');
+    // dos historias a la vez con % > 30
+    { const B2 = mkL(); await setCap(B2, { pct: 100, confirmOver30: true }); await publish(B2, { title: 'A', text: 'a', bonusPct: 40, bonusHours: 2 }); await publish(B2, { title: 'B', text: 'b', bonusPct: 90, bonusHours: 2 }); const [x40, x90] = B2.W.Story.docs.map((d) => d.id); let badN = 0;
+      for (let i = 1; i <= 10; i++) { await Promise.all(i % 2 ? [claim(B2, cli(i), x40), claim(B2, cli(i), x90)] : [claim(B2, cli(i), x90), claim(B2, cli(i), x40)]); const a = B2.W.PromoBonus.docs.filter((d) => d.username === 'cli' + i && d.status === 'active'); if (a.length !== 1 || a[0].percent !== 90) badN++; }
+      t('#241 dos historias a la vez (40 y 90, tope 100): siempre UN solo bono activo, el de 90', badN === 0); }
+    // automáticas: sin bono aunque el tope sea 100
+    { const B3 = mkL(); await setCap(B3, { pct: 100, confirmOver30: true }); B3.W.cfg.storyAuto = { enabled: true }; const tk = await B3.X._storyAutoTick({ force: true });
+      t('#241 las historias AUTOMÁTICAS siguen sin bono con el tope en 100', tk.published === 5 && B3.W.Story.docs.length === 5 && B3.W.Story.docs.every((d) => d.bonusPct === 0 && d.bonusUntil === null)); }
+    // llave apagada: un bono de historia no se aplica (como antes) y los demás no leen nada nuevo
+    { const B4 = mkL(); await setCap(B4, { pct: 50, confirmOver30: true }); await publish(B4, { title: 'B50', text: 'a', bonusPct: 50, bonusHours: 2 }); await claim(B4, cli(1), B4.W.Story.docs[0].id);
+      B4.W.PromoBonus.docs.push(pbRow({ id: 'l-2', username: 'cli2', percent: 50, sourceRuleCode: 'lote', sourceRuleName: 'lote' })); B4.W.flag = false; const n0 = B4.W.cfgReads;
+      const pkS = await B4.X._peekLoteBonusAmount(U(1), 1000), cS = await B4.X.claimAutoPromoPercent(U(1), 'caja'), cLo = await B4.X.claimAutoPromoPercent(U(2), 'caja');
+      t('#241 llave apagada: el bono de historia no se aplica (0, dado de baja) y el lote va igual que siempre, sin leer el tope', pkS === 0 && cS.claimed === false && B4.W.PromoBonus.docs[0].status === 'expired' && cLo.claimed && cLo.pct === 50 && B4.W.cfgReads === n0); }
+
+    // --- CONTROL DE MUTACIÓN
+    const mut = (a, b, extraToo) => { const m = BLOCK.replace(a, b), e = extraToo ? EXTRA.replace(a, b) : EXTRA; if (m === BLOCK && e === EXTRA) throw new Error('mutación no aplicada: ' + a.slice(0, 60)); return mkL(m, e); };
+    const lowered = async (Bm) => { await setCap(Bm, { pct: 50, confirmOver30: true }); await publish(Bm, { title: 'B50', text: 'a', bonusPct: 50, bonusHours: 2 }); const sid = Bm.W.Story.docs[0].id; await claim(Bm, cli(1), sid); await setCap(Bm, { pct: 20 }); return sid; };
+    let Bm = mut('const _effPct = await _storyBonusEffPct(pb);', 'const _effPct = Number(pb.percent);', true); await lowered(Bm);
+    pk = await Bm.X._peekLoteBonusAmount(U(1), 1000); c = await Bm.X.claimAutoPromoPercent(U(1), 'caja');
+    t('MUTACIÓN #241 (la reserva no mira el tope): la previa dice 20% y la reserva aplica 50% ⇒ el test lo ve', pk === 200 && c.pct === 50 && amt(Bm, c, 1000) !== pk);
+    Bm = mut('const _pkPct = await _storyBonusEffPct(pb);', 'const _pkPct = Number(pb.percent);', true); await lowered(Bm);
+    pk = await Bm.X._peekLoteBonusAmount(U(1), 1000); c = await Bm.X.claimAutoPromoPercent(U(1), 'caja');
+    t('MUTACIÓN #241 (la previa no mira el tope): previa 50% y reserva 20% ⇒ el test lo ve', pk === 500 && c.pct === 20);
+    Bm = mut('if (_storyBonusIsStory(b)) b.percent = await _storyBonusEffPct(b);\n  else if', 'if', true); await lowered(Bm);
+    t('MUTACIÓN #241 (el cartel sin el tope de historias): un bono guardado al 50 con tope 20 se lee a 30 ⇒ el test lo ve', (await Bm.X._getActivePromoBonus('cli1')).percent === 30);
+    Bm = mut('const pct = Math.min(capNow, Math.round(Number(s.bonusPct) || 0));', 'const pct = Math.round(Number(s.bonusPct) || 0);'); { const sid = await lowered(Bm); await claim(Bm, cli(2), sid); }
+    t('MUTACIÓN #241 (el reclamo no recorta): con el tope en 20 nace un PromoBonus al 50 ⇒ el test lo ve', Bm.W.PromoBonus.docs.find((d) => d.username === 'cli2').percent === 50);
+    Bm = mut("if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > STORY_BONUS_CAP_MAX) return null;", '');
+    r = await setCap(Bm, { pct: 101, confirmOver30: true }); const rD = await setCap(Bm, { pct: 30.5, confirmOver30: true });
+    t('MUTACIÓN #241 (sin validación estricta): se guardan 101 y 30.5 ⇒ el test lo ve', r.code === 200 && rD.code === 200);
+    Bm = mut('return { pct: ok ? c.pct : STORY_BONUS_CAP_DEFAULT,', 'return { pct: ok ? c.pct : STORY_BONUS_CAP_MAX,');
+    t('MUTACIÓN #241 (ante la duda, el máximo): sin nada guardado el tope da 100 ⇒ el test lo ve', (await Bm.X.getStoryBonusCap()) === 100);
+    Bm = mut("if (pct > STORY_BONUS_CAP_DEFAULT && b.confirmOver30 !== true) return", "if (false) return");
+    t('MUTACIÓN #241 (sin confirmación para pasar de 30): 31 se guarda sin confirmar ⇒ el test lo ve', (await setCap(Bm, { pct: 31 })).code === 200);
+    Bm = mut('const pctEff = Math.min(pct, await getStoryBonusCap());', 'const pctEff = pct;'); await setCap(Bm, { pct: 30 });
+    Bm.W.PromoBonus.docs.push(pbRow({ id: 'st-zz-u4', username: 'cli4', percent: 50, sourceRuleCode: 'historia', sourceRuleId: 'zz' }), pbRow({ id: 'l-4', username: 'cli4', percent: 40, sourceRuleCode: 'lote' }));
+    const rm = await Bm.X._storyBonusReconcile('cli4', 'st-zz-u4', true);
+    t('MUTACIÓN #241 (reconciliar con el % guardado): da de baja un lote de 40 por un bono de historia que hoy rinde 30 ⇒ el test lo ve', rm.alive === true && Bm.W.PromoBonus.docs.find((d) => d.id === 'l-4').status === 'expired');
+
+    // --- estático
+    t('#241 estático: los dos caminos de carga siguen sin conocer historias y la reserva / previa usan el mismo cálculo', (srv.match(/_storyBonusEffPct\(pb\)/g) || []).length === 2 && /return \{ pct: _effPct, claimed: true,/.test(srv) && /_loteBonusAmount\(Number\(amount\), _pkPct,/.test(srv));
+    t('#241 estático: el tope no tiene memoria (se lee de la base cada vez) y el bloque no guarda el tope en otra parte', /async function getStoryBonusCap\(\) \{ try \{ return \(await _storyBonusCapRead\(\)\)\.pct; \} catch \(_\) \{ return STORY_BONUS_CAP_DEFAULT; \} \}/.test(BLOCK) && (BLOCK.match(/setConfig\(STORY_BONUS_CAP_KEY,/g) || []).length === 1 && !/STORY_BONUS_MAX_PCT/.test(srv));
   }
 
   console.log(bad ? `\n${bad} FALLARON (${ok} OK)` : `HISTORIAS (#237) OK · ${ok} verificaciones`);

@@ -8,6 +8,69 @@
 
 ## Sesión 2026-12-06
 
+### 241. 🎚️ Tope del bono de historia CONFIGURABLE (de fábrica 30, de 1 a 100) — admin-sw v107
+**Estado: en `main`, con auditoría independiente (sin hallazgos altos ni medios). No toca `platform.js` ni `jugaygana.js`.**
+
+**#241b — ajustes de la auditoría (todos bajos):** el tope para MOSTRAR en la app (`/api/stories/public` y `/active`) va con memoria
+de 20 s (`_storyBonusCapShown`; antes cada pedido público leía la base) — los caminos de plata siguen leyendo sin memoria; las
+respuestas de alta / edición de una historia devuelven `bonusPctNow` con el tope vigente (caían a 30); el error "no se pudo confirmar
+el guardado" ya no dice "probá de nuevo" (el valor pudo haber quedado guardado); el `confirm` de BAJAR el tope avisa que quien
+reemplazó un bono menor por el de historia se queda con el recortado. **Límites conocidos:** (1) si el tope cambia entre el cálculo
+previo y la reserva de una misma carga, esa carga puede llevar el bono menor (nunca dos, nunca de más); (2) solo queda el último
+cambio del tope (`updatedBy` / `updatedAt` + log), sin historial; (3) al bono de historia le rige el tope en pesos global de los
+lotes (% completo hasta `firstCapARS`, resto al `firstExcessPct`): historia 100% con carga de $10.000 = +$6.000.
+
+**Decisión del dueño (2026-12-06, textual):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero
+de base q este tope 30%". Solo cambia el tope del BONO DE HISTORIA; el 30% del resto de lo automático no se toca.
+
+- **Config nueva `Config['storyBonusCap'] = { pct, updatedBy, updatedAt }`** (clave aparte: `storiesConfig` se pisa entera al guardar
+  los valores por defecto). Entero 1–100, de fábrica 30. Falta / inválida / la base no contesta ⇒ 30, nunca el máximo. Sin memoria:
+  se lee de la base cada vez (`getStoryBonusCap`), así vale al instante en todas las instancias.
+- **Rutas** `GET|POST /api/admin/stories/bonus-cap` (`_storiesAdminMw`: sesión → rol de panel → llave → solo admin general).
+  Validación estricta (`_storyBonusCapParse`); pasar de 30 exige `confirmOver30:true` (el panel lo manda tras un `confirm`).
+- **Todos los puntos donde el 30 limitaba el bono de historia** (antes `STORY_BONUS_MAX_PCT`, que ya no existe):
+  1. alta de la historia (`POST /api/admin/stories`) → valida contra el tope vigente;
+  2. reclamo (`claim-bonus`) → el PromoBonus nace con `min(% de la historia, tope)`; "ya lo tenés" contesta lo que rinde hoy;
+  3. `_storyPublic` (lo que ve la app) → recorta al tope vigente; el panel recibe además `bonusPctNow`;
+  4. `limits.bonusMaxPct` de `GET /api/admin/stories` → el tope vigente (+ `bonusCap`);
+  5. `_getActivePromoBonus` (tope de LECTURA) → historia: tope vigente; lo demás EXACTAMENTE como estaba;
+  6. `claimAutoPromoPercent` y `_peekLoteBonusAmount` → **antes no recortaban nada** (el bono nacía ≤ 30 y alcanzaba); ahora un
+     bono de historia rinde `min(% guardado, tope leído en ese momento)` en los dos (`_storyBonusEffPct`), así la previa que compite
+     con el bono general y la reserva ven el mismo %;
+  7. modelo `Story.bonusPct` `max: 30` → `max: 100` (máximo absoluto; el tope real lo pone el server);
+  8. panel: campo `stBonusPct` (nace con `max="30"`, lo sube el valor del server) y textos.
+- **OJO — corrección a un supuesto del pedido:** los LOTES no tienen (ni tuvieron) el tope de 30%: `_getActivePromoBonus` los exceptúa
+  ("los configura un agente a mano") y el alta de un lote acepta hasta 200%. Un lote común de 50% se aplica al 50% antes y después de
+  este cambio (medido en `main` y en la rama: mismo resultado). NO se les agregó un tope: sería cambiar plata que nadie pidió.
+- **Bajar el tope:** manda siempre al aplicar. Los bonos ya reclamados con más % se aplican recortados (el guardado no se reescribe:
+  si el tope vuelve a subir, rinden otra vez lo guardado); las historias publicadas con más % quedan pero se reclaman y aplican
+  recortadas. El panel lo dice y, al guardar, avisa cuántas quedaron por encima (`overCap`). Su texto / imagen "en 1 toque" / aviso
+  ya enviado siguen mostrando el % viejo: pausarlas y publicar una nueva.
+- **Interacciones revisadas:** (a) bono general #224 y lotes: previa y reserva usan `_storyBonusEffPct` ⇒ mismo %; e2e: general 40%
+  vs historia con tope 50 gana la historia, con tope 20 gana el general y el de historia no se consume (manual y banco). (b)
+  `_storyBonusBlocker` sin cambios (la regla no depende del 30); el reclamo compara con el % recortado y `_storyBonusReconcile`
+  compara contra lo que NO es historia lo que el bono rinde hoy (`pctEff`), y entre bonos de historia el % guardado (determinístico).
+  (c) **tope en pesos — decisión tomada, la más conservadora y SIN regla nueva:** al bono de historia le sigue rigiendo el tope global
+  de los bonos de lote (#172: el % completo hasta `firstCapARS`, de fábrica $5.000, y el resto de la carga al `firstExcessPct`, 20%).
+  Historia 50% + carga $10.000 = $3.500 (no $5.000). Historia 100% + carga $10.000 = $6.000. **Queda para el dueño:** si quiere que
+  un bono de historia grande rinda el % completo sobre toda la carga hay que darle un tope propio (no se hizo). (d) rollover
+  `bonoAuto`, `_giftMeta` y las references: sin cambios (los caminos de carga no se tocaron). (e) historias automáticas: siguen sin bono.
+- **Panel:** card "🎚️ Tope del bono de historia (%)" en 📽️ Historias (valor actual, 1–100, texto "de fábrica 30; con más de 30
+  supera el tope de los demás bonos automáticos", qué pasa al bajarlo), `confirm` al guardar más de 30 y al bajarlo; el alta valida
+  contra el tope vigente y el `confirm` de publicar avisa si el bono pasa de 30. admin-sw v106 → v107.
+- **Límites conocidos:** (1) si el tope cambia en los milisegundos entre la previa y la reserva de una misma carga, la previa pudo
+  comparar con el % viejo: nunca se suman dos bonos, a lo sumo esa carga lleva el menor. (2) Con la base sin contestar en plena carga
+  el bono de historia rinde 30 aunque el tope sea mayor (lado seguro para la casa). (3) Un bono de historia de más de 30 reemplaza un
+  lote / ruleta % automático MENOR de una carga (regla de siempre, ahora con más rango); si después se baja el tope, ese cliente se
+  queda con el de historia recortado. (4) El cambio de tope queda en el log y en `updatedBy` / `updatedAt`; no hay historial.
+- **Verificación:** `node --check`; `check-tdz`; sin `function` duplicadas; los 25 `scripts/test-*.js` exit 0 (`test-stories.js`
+  211 verificaciones, sección 10 nueva con 9 mutaciones); e2e con server real (mongod en memoria + JUGAYGANA falsa, 127.0.0.1): 19
+  de 19, y con la llave `stories` apagada el guion base (cargas manuales y por banco, lote 50%, bono general) da un resultado
+  byte a byte idéntico al de `main`.
+- **Archivos:** `server.js` (bloque #237 + 3 lectores de fuera), `src/models/Story.js`, `src/services/storyAutopilot.js` (comentario),
+  `public/adminprivado2026/{index.html,admin.js}`, `public/admin-sw.js`, `scripts/test-{stories,datos-ia,auto-notices}.js`,
+  `CLAUDE.md`, `docs/ARCHITECTURE.md`.
+
 ### 240. 🛑 Pago DOBLE de regalos en la JUGAYGANA vieja: `creditUserBalance` reenviaba a ciegas ante HTML / cuerpo vacío / texto plano
 **Estado: rama `fix-p0`, con DOS pasadas de auditoría independiente (visto bueno en la segunda) + una 3ª ronda chica (#240c: test y docs); va a `main` tras esta ronda. Todavía no desplegado. Toca `jugaygana.js` (`creditUserBalance`, `ensureSession`, `_verifyMoneyByBalance`) + test nuevo. No toca `platform.js`, `server.js`, `strictUnclear` ni la PWA.**
 

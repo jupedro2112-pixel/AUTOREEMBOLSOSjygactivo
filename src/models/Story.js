@@ -34,7 +34,8 @@ const storySchema = new mongoose.Schema({
   // HISTORIA CON BONO: % extra en la PRÓXIMA carga de quien toque "Reclamar", una vez por cliente, vigente hasta `bonusUntil`.
   // El bono reclamado es un `PromoBonus` (sourceRuleCode 'historia', sourceRuleId = id de la historia): la carga lo aplica
   // con el mismo camino que un lote con regalo. Acá solo queda cuántos lo reclamaron.
-  bonusPct: { type: Number, default: 0, min: 0, max: 30 },
+  // #241: el tope real lo pone server.js (`Config['storyBonusCap']`, de fábrica 30, hasta 100); acá solo el máximo absoluto.
+  bonusPct: { type: Number, default: 0, min: 0, max: 100 },
   bonusHours: { type: Number, default: 1, min: 1, max: 72 },
   bonusUntil: { type: Date, default: null },
   bonusClaims: { type: Number, default: 0 },

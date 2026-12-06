@@ -2922,7 +2922,8 @@ async function _peekLoteBonusAmount(user, amount) {
     const pb = await PromoBonus.findOne({ username: uname, status: 'active', expiresAt: { $gt: now }, autoApply: true, percent: { $gt: 0 } }).sort({ activatedAt: -1 }).lean();
     if (!pb || !_inDailyWindow(pb.applyFromMin, pb.applyToMin, now)) return 0;
     if (_storyBonusIsStory(pb) && !(await _storyBonusUsable(pb))) return 0; // #237b: mismo cinturón que claimAutoPromoPercent
-    return _loteBonusAmount(Number(amount), Number(pb.percent), _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || 0;
+    const _pkPct = await _storyBonusEffPct(pb); // #241: un bono de HISTORIA rinde como mucho el tope vigente (leído ahora); cualquier otro, su % tal cual
+    return _loteBonusAmount(Number(amount), _pkPct, _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || 0;
   } catch (_) { return 0; }
 }
 // #224b: en la carga MANUAL, el bono que esta carga daría sin el general = el que REALMENTE se aplicaría: el bono app de
@@ -24485,7 +24486,10 @@ async function _getActivePromoBonus(username, opts = {}) {
   // Tope de LECTURA (decisión owner 2026-07-08): los bonos AUTOMÁTICOS están
   // capeados a 30%. Los bonos de LOTE (sourceRuleCode 'lote') están EXENTOS:
   // los configura un agente a mano.
-  if (!['lote', 'ruleta'].includes(b.sourceRuleCode) && Number(b.percent) > 30) b.percent = 30;
+  // #241 (owner 2026-12-06): el bono de HISTORIA tiene su PROPIO tope, configurable en el panel (1 a 100, de fábrica 30) y
+  // leído en este momento. Todo lo demás queda exactamente como estaba.
+  if (_storyBonusIsStory(b)) b.percent = await _storyBonusEffPct(b);
+  else if (!['lote', 'ruleta'].includes(b.sourceRuleCode) && Number(b.percent) > 30) b.percent = 30;
   return b;
 }
 
@@ -24626,6 +24630,10 @@ async function claimAutoPromoPercent(user, usedBy) {
     }
     // #237b: un bono de HISTORIA solo se aplica con la llave prendida y su historia viva (si no, se da de baja y la carga entra sin él).
     if (_storyBonusIsStory(pb) && !(await _storyBonusUsable(pb))) return { pct: 0, claimed: false };
+    // #241: el % que se APLICA. Un bono de HISTORIA se recorta al tope vigente (leído ahora, sin memoria: mismo valor que vio
+    // `_peekLoteBonusAmount`); cualquier otro bono va con su % tal cual, como siempre.
+    const _effPct = await _storyBonusEffPct(pb);
+    if (!(_effPct > 0)) return { pct: 0, claimed: false };
     if (!_inDailyWindow(pb.applyFromMin, pb.applyToMin, now)) {
       const reason = `fuera de la franja horaria ${_fmtMinOfDay(pb.applyFromMin)}-${_fmtMinOfDay(pb.applyToMin)} (hora AR); el bono sigue vigente`;
       logger.info(`[promo-auto] ${uname}: bono de lote +${pb.percent}% NO se aplica — ${reason}`);
@@ -24645,10 +24653,10 @@ async function claimAutoPromoPercent(user, usedBy) {
       );
     }
     if (!upd.modifiedCount) return { pct: 0, claimed: false };
-    const label = `${pb.percent}% ${pb.sourceRuleName || 'lote'}` +
+    const label = `${_effPct}% ${pb.sourceRuleName || 'lote'}` + (_effPct < Number(pb.percent) ? ` (reclamado al ${Number(pb.percent)}%, recortado por el tope de historias)` : '') +
       (scope === 'all' ? ' (todas las cargas' + (pb.applyFromMin != null ? ` ${_fmtMinOfDay(pb.applyFromMin)}-${_fmtMinOfDay(pb.applyToMin)}` : '') + ')' : '');
     const rolloverX = (pb.rolloverX == null || !Number.isFinite(Number(pb.rolloverX))) ? null : Number(pb.rolloverX);
-    return { pct: Number(pb.percent), claimed: true, id: pb.id, scope, label, usedBy: usedBy || 'auto', rolloverX, capARS: pb.capARS == null ? null : Number(pb.capARS), capExcessPct: pb.capExcessPct == null ? null : Number(pb.capExcessPct) };
+    return { pct: _effPct, claimed: true, id: pb.id, scope, label, usedBy: usedBy || 'auto', rolloverX, capARS: pb.capARS == null ? null : Number(pb.capARS), capExcessPct: pb.capExcessPct == null ? null : Number(pb.capExcessPct) };
   } catch (e) {
     logger.warn(`[promo-auto] claim % falló: ${e.message}`);
     return { pct: 0, claimed: false };
@@ -27847,21 +27855,27 @@ app.post('/api/admin/datos-ia/calibration', async (req, res) => {
 // con extensión de imagen. El server NUNCA baja una URL: no hay SSRF. Sin video.
 // MÉTRICAS: `StoryView` (una fila por historia + cliente, índice único, TTL 45 días): una vista, un toque y una reacción
 // por cliente aunque el pedido se repita o caiga en dos instancias; la fila la arma el server con el usuario del token.
-// PLATA — una historia puede llevar un BONO ("+X% en tu próxima carga", X ≤ 30). Este bloque NO acredita nada ni toca
+// PLATA — una historia puede llevar un BONO ("+X% en tu próxima carga", X ≤ tope del bono de historia: #241). Este bloque NO acredita nada ni toca
 // ningún flujo de carga: "Reclamar" crea un `PromoBonus` (`sourceRuleCode:'historia'`, automático, una sola carga, id fijo
 // `st-<historia>-<usuario>` ⇒ una vez por cliente) y de ahí en más es un bono de lote más: lo aplican los dos caminos de
 // carga de siempre con TODAS sus reglas (`claimAutoPromoPercent` + settle / revert, anti-multicuenta #152, "va el mayor"
 // contra el bono app y el bono general #224, `plat.creditUserBalance` con `rolloverFlow:'bonoAuto'`, ambiguo = frenar +
 // `_alertMoneyAmbiguous`, Transaction `notif_batch_auto`). Por eso Sorteos / Datos IA / Alertas lo cuentan una vez, como
 // cualquier bono de lote, sin tocar ningún lector.
-// Tope 30%: es el tope de los bonos automáticos de esta app (CLAUDE.md); el WORKLOG de la app de origen no registra una
-// decisión del owner que exceptúe a las historias. Para subirlo hay que cambiar STORY_BONUS_MAX_PCT y el `max` del modelo.
+// TOPE DEL BONO DE HISTORIA (#241, decisión del owner 2026-12-06: "máximo 30, pero se puede subir hasta 100% en el panel"):
+// `Config['storyBonusCap'].pct`, entero de 1 a 100, DE FÁBRICA 30. Lo cambia solo el admin general (📽️ Historias). Si falta, es
+// inválido o la base no contesta ⇒ 30 (nunca el máximo). Se lee SIN memoria cada vez (`getStoryBonusCap`) y manda SIEMPRE al
+// aplicar: al publicar (el % de la historia no puede pasarlo), al reclamar (el PromoBonus nace con min(% de la historia, tope))
+// y en la carga / los carteles (`_storyBonusEffPct`: min(% guardado, tope de ESE momento)). Bajarlo recorta lo ya reclamado.
+// Es SOLO del bono de historia: el tope de 30% de los demás bonos automáticos no cambia.
 const Story = require('./src/models/Story');
 const StoryMedia = require('./src/models/StoryMedia');
 const StoryView = require('./src/models/StoryView');
 const storyAuto = require('./src/services/storyAutopilot');
 const storyImage = require('./src/services/storyImage');
-const STORY_BONUS_MAX_PCT = 30;
+const STORY_BONUS_CAP_DEFAULT = 30;  // de fábrica (y lo que vale ante cualquier duda)
+const STORY_BONUS_CAP_MAX = 100;     // nunca más que esto, lo diga quien lo diga
+const STORY_BONUS_CAP_KEY = 'storyBonusCap';
 const STORY_BONUS_MAX_HOURS = 72;
 const STORY_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 const STORY_ACTIVE_MAX = 30; // historias que la app muestra a la vez
@@ -27931,6 +27945,29 @@ async function getStoriesConfig() {
   const h = Number(c && c.defaultHours), d = Number(c && c.defaultDurationSec);
   return { defaultHours: Number.isFinite(h) && h >= 1 && h <= 720 ? Math.round(h) : 24, defaultDurationSec: Number.isFinite(d) && d >= 2 && d <= 60 ? Math.round(d) : 6 };
 }
+// #241 — valor ESTRICTO del tope: solo un número ENTERO de 1 a 100 (o un texto de 1 a 3 dígitos que lo sea). Cualquier otra
+// cosa (decimal, NaN, texto raro, objeto, lista, booleano, fuera de rango) ⇒ null.
+function _storyBonusCapParse(v) {
+  if (typeof v === 'string') { if (!/^[0-9]{1,3}$/.test(v)) return null; v = Number(v); }
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > STORY_BONUS_CAP_MAX) return null;
+  return v;
+}
+// Lo guardado (sin memoria). Solo vale un `pct` NÚMERO entero dentro del rango; si no, de fábrica.
+async function _storyBonusCapRead() {
+  let c = null; try { c = await getConfig(STORY_BONUS_CAP_KEY, null); } catch (_) { c = null; }
+  const ok = !!c && typeof c === 'object' && !Array.isArray(c) && typeof c.pct === 'number' && _storyBonusCapParse(c.pct) != null;
+  return { pct: ok ? c.pct : STORY_BONUS_CAP_DEFAULT, custom: ok, updatedBy: ok && typeof c.updatedBy === 'string' ? c.updatedBy : null, updatedAt: ok && typeof c.updatedAt === 'string' ? c.updatedAt : null };
+}
+// Tope VIGENTE del bono de historia (1 a 100). Nunca tira: ante la duda, 30.
+async function getStoryBonusCap() { try { return (await _storyBonusCapRead()).pct; } catch (_) { return STORY_BONUS_CAP_DEFAULT; } }
+// % que RINDE un PromoBonus al aplicarse: el de historia, min(% guardado, tope vigente leído ahora); cualquier otro, su % tal
+// cual. Lo usan los tres lectores de fuera del bloque (`claimAutoPromoPercent`, `_peekLoteBonusAmount`, `_getActivePromoBonus`).
+async function _storyBonusEffPct(pb, capNow) {
+  const p = Number(pb && pb.percent) || 0;
+  if (!_storyBonusIsStory(pb)) return p;
+  const cap = capNow != null ? capNow : await getStoryBonusCap();
+  return Math.max(0, Math.min(p, cap));
+}
 // ¿El bono de esta historia se puede reclamar AHORA? (historia activa, publicada, sin vencer y bono dentro de su ventana)
 function _storyBonusLive(s, nowMs) {
   const now = nowMs || Date.now();
@@ -27938,19 +27975,21 @@ function _storyBonusLive(s, nowMs) {
     new Date(s.expiresAt).getTime() > now && new Date(s.publishedAt).getTime() <= now);
 }
 // Lo que ve la APP de una historia (sin métricas ni datos internos).
-function _storyPublic(s) {
-  const now = Date.now();
+// `cap` = tope vigente del bono de historia (#241); sin dato ⇒ el de fábrica.
+function _storyPublic(s, cap) {
+  const now = Date.now(), capPct = _storyBonusCapParse(cap) || STORY_BONUS_CAP_DEFAULT;
   return {
     id: s.id, title: s.title || '', text: s.text || '', mediaType: s.mediaType === 'image' ? 'image' : 'none', mediaUrl: s.mediaUrl || '', bgColor: s.bgColor || '#06070d',
     linkUrl: s.linkUrl || '', linkLabel: s.linkLabel || '', durationSec: s.durationSec || 6, publishedAt: s.publishedAt, expiresAt: s.expiresAt,
-    bonusPct: _storyBonusLive(s, now) ? Math.min(STORY_BONUS_MAX_PCT, Number(s.bonusPct) || 0) : 0, bonusUntil: _storyBonusLive(s, now) ? s.bonusUntil : null, bonusActive: _storyBonusLive(s, now),
+    bonusPct: _storyBonusLive(s, now) ? Math.min(capPct, Number(s.bonusPct) || 0) : 0, bonusUntil: _storyBonusLive(s, now) ? s.bonusUntil : null, bonusActive: _storyBonusLive(s, now),
     reactions: { fire: Number(s.reactions && s.reactions.fire) || 0, heart: Number(s.reactions && s.reactions.heart) || 0, laugh: Number(s.reactions && s.reactions.laugh) || 0, like: Number(s.reactions && s.reactions.like) || 0 }
   };
 }
 // Lo que ve el PANEL (todo lo anterior + estado y métricas).
-function _storyAdminView(s, bonus) {
-  const now = Date.now(), b = bonus || {};
-  return Object.assign(_storyPublic(s), {
+function _storyAdminView(s, bonus, cap) {
+  const now = Date.now(), b = bonus || {}, capPct = _storyBonusCapParse(cap) || STORY_BONUS_CAP_DEFAULT;
+  return Object.assign(_storyPublic(s, capPct), {
+    bonusPctNow: Math.min(capPct, Number(s.bonusPct) || 0), // #241: lo que rinde HOY (el % publicado, recortado al tope vigente)
     hours: s.hours, isActive: !!s.isActive, repeatWeekly: !!s.repeatWeekly, autoKind: s.autoKind || null, createdBy: s.createdBy || null,
     views: Number(s.views) || 0, clicks: Number(s.clicks) || 0, notifyAll: !!s.notifyAll, pushStats: s.pushStats || null,
     bonusPct: Number(s.bonusPct) || 0, bonusHours: Number(s.bonusHours) || 1, bonusUntil: s.bonusUntil || null, bonusClaims: Number(s.bonusClaims) || 0,
@@ -27961,7 +28000,15 @@ function _storyAdminView(s, bonus) {
 // Historias vigentes, con 20 s de memoria por instancia (las piden todos los clientes al abrir la app). Un cambio hecho en otra
 // instancia tarda como mucho esos 20 s en verse; el vencimiento y la ventana del bono se evalúan en cada respuesta.
 let _storiesActiveCache = { at: 0, items: [] };
-function _storiesBust() { _storiesActiveCache = { at: 0, items: [] }; }
+function _storiesBust() { _storiesActiveCache = { at: 0, items: [] }; _storyCapShown = { at: 0, pct: STORY_BONUS_CAP_DEFAULT }; }
+// #241b (auditoría): el tope para MOSTRAR (rutas de la app, una de ellas sin sesión) va con memoria de 20 s, como la lista: sin
+// esto cada pedido público leía la base. Es SOLO para mostrar; los caminos de plata (alta, reclamo, carga) leen sin memoria.
+let _storyCapShown = { at: 0, pct: STORY_BONUS_CAP_DEFAULT };
+async function _storyBonusCapShown() {
+  const nowMs = Date.now();
+  if (nowMs - _storyCapShown.at >= 20000) _storyCapShown = { at: nowMs, pct: await getStoryBonusCap() };
+  return _storyCapShown.pct;
+}
 async function _storiesActiveList() {
   const nowMs = Date.now();
   if (nowMs - _storiesActiveCache.at >= 20000) {
@@ -27976,12 +28023,14 @@ app.get('/api/stories/public', _storiesGate, async (req, res) => {
   try {
     const items = await _storiesActiveList();
     res.set('Cache-Control', 'public, max-age=30');
-    res.json({ items: items.slice(0, 12).map(_storyPublic) });
+    const cap = await _storyBonusCapShown();
+    res.json({ items: items.slice(0, 12).map((s) => _storyPublic(s, cap)) });
   } catch (e) { logger.warn(`[stories] public: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.get('/api/stories/active', _storiesGate, authMiddleware, async (req, res) => {
   try {
-    const items = (await _storiesActiveList()).map(_storyPublic);
+    const cap = await _storyBonusCapShown();
+    const items = (await _storiesActiveList()).map((s) => _storyPublic(s, cap));
     // Qué bonos de las historias vigentes ya reclamó ESTE cliente (para que el botón no ofrezca lo que ya tiene). Una consulta
     // por `id` (índice único) y solo si hay alguna historia con bono vigente.
     let claimed = [];
@@ -28171,7 +28220,11 @@ async function _storyBonusReconcile(uname, mineId, late) {
   }
   const rest = act.filter((o) => o.id !== mineId);
   const pct = Number(mine.percent) || 0;
-  const blocked = rest.some((o) => !_storyBonusIsStory(o) && _storyBonusBlocker(o, pct));
+  // #241: contra un bono que NO es de historia se compara lo que el propio RINDE hoy (recortado al tope vigente): si el tope
+  // bajó, no se da de baja un lote que ahora rinde igual o más. Entre bonos de historia se sigue comparando el % guardado (los
+  // dos pedidos de una carrera tienen que decidir lo mismo, y el recorte no cambia el orden).
+  const pctEff = Math.min(pct, await getStoryBonusCap());
+  const blocked = rest.some((o) => !_storyBonusIsStory(o) && _storyBonusBlocker(o, pctEff));
   const beaten = rest.some((o) => _storyBonusIsStory(o) && (Number(o.percent) > pct || (Number(o.percent) === pct && String(o.id) < String(mineId))));
   if (blocked || beaten) {
     // Se retira el propio, recién creado y sin usos (también si el ganador ya lo había dado de baja en su pasada).
@@ -28205,12 +28258,13 @@ app.post('/api/stories/:id/claim-bonus', _storiesGate, authMiddleware, _storyCla
     if (!user || user.role !== 'user') return res.status(404).json({ error: 'Usuario no encontrado' });
     if (user.isBlocked === true || user.isActive === false) return res.status(403).json({ error: 'Tu cuenta no puede usar este bono. Escribinos por el chat.' });
     const uname = String(user.username || '').toLowerCase();
-    const pct = Math.min(STORY_BONUS_MAX_PCT, Math.round(Number(s.bonusPct) || 0));
+    const capNow = await getStoryBonusCap(); // #241: tope vigente, leído ahora (una historia publicada con más % se reclama recortada)
+    const pct = Math.min(capNow, Math.round(Number(s.bonusPct) || 0));
     if (!uname || !(pct > 0)) return res.status(400).json({ error: 'Este bono ya no está vigente.', code: 'NOT_ACTIVE' });
     const pbId = _storyBonusId(s.id, user.id);
     const now = new Date();
     const answerExisting = (pb) => {
-      if (pb.status === 'active' && new Date(pb.expiresAt).getTime() > now.getTime()) return res.json({ success: true, already: true, pct: Number(pb.percent), expiresAt: pb.expiresAt });
+      if (pb.status === 'active' && new Date(pb.expiresAt).getTime() > now.getTime()) return res.json({ success: true, already: true, pct: Math.min(capNow, Number(pb.percent) || 0), expiresAt: pb.expiresAt });
       if (pb.status === 'used') return res.status(409).json({ error: 'Ya usaste este bono en una carga.', code: 'USED' });
       return res.status(409).json({ error: 'Este bono ya no está disponible.', code: 'GONE' });
     };
@@ -28218,10 +28272,10 @@ app.post('/api/stories/:id/claim-bonus', _storiesGate, authMiddleware, _storyCla
     const hasBonus = (best) => res.status(409).json({ error: (best > 0 ? `Ya tenés un bono de +${best}% activo para tus cargas.` : 'Ya tenés un bono activo para tus cargas.') + ' No se suma con el de esta historia.', code: 'HAS_BONUS' });
     const mine = await PromoBonus.findOne({ id: pbId }).lean();
     if (mine) return answerExisting(mine);
-    const others = await PromoBonus.find({ username: uname, status: 'active', expiresAt: { $gt: now } }).select('id percent montoFijoARS applyScope autoApply capARS capExcessPct').lean();
+    const others = await PromoBonus.find({ username: uname, status: 'active', expiresAt: { $gt: now } }).select('id percent montoFijoARS applyScope autoApply capARS capExcessPct sourceRuleCode').lean();
     const why = others.map((o) => _storyBonusBlocker(o, pct));
     if (why.includes('gift')) return hasGift();
-    if (why.includes('bonus')) return hasBonus(others.reduce((m, o) => Math.max(m, Number(o.percent) || 0), 0));
+    if (why.includes('bonus')) return hasBonus(others.reduce((m, o) => Math.max(m, _storyBonusIsStory(o) ? Math.min(capNow, Number(o.percent) || 0) : (Number(o.percent) || 0)), 0));
     try {
       await PromoBonus.create({
         id: pbId, userId: user.id, username: uname, percent: pct, montoFijoARS: 0,
@@ -28273,10 +28327,40 @@ async function _storyBonusStats(storyIds) {
 }
 app.get('/api/admin/stories', _storiesAdminMw, async (req, res) => {
   try {
-    const [items, cfg] = await Promise.all([Story.find({ autoKey: { $exists: false } }).sort({ publishedAt: -1 }).limit(200).lean(), getStoriesConfig()]);
+    const [items, cfg, capInfo] = await Promise.all([Story.find({ autoKey: { $exists: false } }).sort({ publishedAt: -1 }).limit(200).lean(), getStoriesConfig(), _storyBonusCapRead()]);
     const stats = await _storyBonusStats(items.filter((s) => Number(s.bonusPct) > 0).map((s) => s.id));
-    res.json({ items: items.map((s) => _storyAdminView(s, stats.get(s.id))), config: cfg, limits: { bonusMaxPct: STORY_BONUS_MAX_PCT, bonusMaxHours: STORY_BONUS_MAX_HOURS, imageMaxBytes: STORY_IMAGE_MAX_BYTES, appLinks: STORY_APP_LINKS } });
+    res.json({ items: items.map((s) => _storyAdminView(s, stats.get(s.id), capInfo.pct)), config: cfg, bonusCap: _storyBonusCapView(capInfo), limits: { bonusMaxPct: capInfo.pct, bonusMaxHours: STORY_BONUS_MAX_HOURS, imageMaxBytes: STORY_IMAGE_MAX_BYTES, appLinks: STORY_APP_LINKS } });
   } catch (e) { logger.warn(`[stories] admin list: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+// #241 — TOPE DEL BONO DE HISTORIA (solo admin general, con la llave prendida). Leer y cambiar.
+function _storyBonusCapView(c) { return { pct: c.pct, isDefault: !c.custom, defaultPct: STORY_BONUS_CAP_DEFAULT, minPct: 1, maxPct: STORY_BONUS_CAP_MAX, updatedBy: c.updatedBy, updatedAt: c.updatedAt }; }
+// Cuántas historias con bono todavía reclamable se publicaron con MÁS % que `cap` (quedan, pero rinden `cap`).
+async function _storyBonusOverCap(cap) {
+  const now = new Date();
+  return Story.countDocuments({ autoKey: { $exists: false }, isActive: true, bonusPct: { $gt: cap }, bonusUntil: { $gt: now }, expiresAt: { $gt: now } });
+}
+app.get('/api/admin/stories/bonus-cap', _storiesAdminMw, async (req, res) => {
+  try {
+    const c = await _storyBonusCapRead();
+    res.json({ success: true, bonusCap: _storyBonusCapView(c), overCap: await _storyBonusOverCap(c.pct) });
+  } catch (e) { logger.warn(`[stories] bonus-cap: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/stories/bonus-cap', _storiesAdminMw, async (req, res) => {
+  try {
+    const b = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
+    const pct = _storyBonusCapParse(b.pct);
+    if (pct == null) return res.status(400).json({ error: `El tope del bono de historia es un número entero de 1 a ${STORY_BONUS_CAP_MAX} (de fábrica ${STORY_BONUS_CAP_DEFAULT}).`, code: 'BONUS_CAP' });
+    // Pasar de 30 es salirse del tope de los demás bonos automáticos: el pedido tiene que decirlo a propósito.
+    if (pct > STORY_BONUS_CAP_DEFAULT && b.confirmOver30 !== true) return res.status(400).json({ error: `Un tope mayor a ${STORY_BONUS_CAP_DEFAULT}% supera el tope de los demás bonos automáticos: hay que confirmarlo.`, code: 'CONFIRM_OVER_30' });
+    const before = await _storyBonusCapRead();
+    if (!(await setConfig(STORY_BONUS_CAP_KEY, { pct, updatedBy: String(req.user.username || ''), updatedAt: new Date().toISOString() }))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
+    _storiesBust();
+    let after = null; try { after = await _storyBonusCapRead(); } catch (_) {}
+    if (!after || after.pct !== pct) return res.status(500).json({ error: 'No se pudo confirmar el guardado: recargá la página y mirá el tope vigente antes de volver a guardar.' });
+    logger.info(`[stories] tope del bono de historia: ${before.pct}% → ${pct}% (por ${req.user.username})`);
+    let overCap = 0; try { overCap = await _storyBonusOverCap(pct); } catch (_) {}
+    res.json({ success: true, bonusCap: _storyBonusCapView(after), before: before.pct, overCap });
+  } catch (e) { logger.warn(`[stories] bonus-cap (guardar): ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.post('/api/admin/stories/config', _storiesAdminMw, async (req, res) => {
   try {
@@ -28299,8 +28383,9 @@ app.post('/api/admin/stories', _storiesAdminMw, async (req, res) => {
     // BONO (opcional): % entero entre 1 y el tope; fuera de rango se RECHAZA (no se recorta en silencio: es plata).
     let bonusPct = 0, bonusHours = 1;
     if (b.bonusPct != null && b.bonusPct !== '' && Number(b.bonusPct) !== 0) {
-      bonusPct = _storyInt(b.bonusPct, 1, STORY_BONUS_MAX_PCT);
-      if (bonusPct == null) return res.status(400).json({ error: `El bono de una historia va de 1% a ${STORY_BONUS_MAX_PCT}% (tope de los bonos automáticos).`, code: 'BONUS_PCT' });
+      const capNow = await getStoryBonusCap(); // #241: tope vigente (de fábrica 30; el admin general lo mueve de 1 a 100)
+      bonusPct = _storyInt(b.bonusPct, 1, capNow);
+      if (bonusPct == null) return res.status(400).json({ error: `El bono de una historia va de 1% a ${capNow}% (tope del bono de historia: se cambia en 📽️ Historias, hasta ${STORY_BONUS_CAP_MAX}%).`, code: 'BONUS_PCT' });
       bonusHours = b.bonusHours == null || b.bonusHours === '' ? 1 : _storyInt(b.bonusHours, 1, STORY_BONUS_MAX_HOURS);
       if (bonusHours == null) return res.status(400).json({ error: `Vigencia del bono: entre 1 y ${STORY_BONUS_MAX_HOURS} horas.` });
     }
@@ -28361,7 +28446,7 @@ app.post('/api/admin/stories', _storiesAdminMw, async (req, res) => {
         }, 50);
       } else pushSkipped = true;
     }
-    res.json({ success: true, story: _storyAdminView(doc.toObject ? doc.toObject() : doc), pushSkipped });
+    res.json({ success: true, story: _storyAdminView(doc.toObject ? doc.toObject() : doc, undefined, await getStoryBonusCap()), pushSkipped });
   } catch (e) { logger.warn(`[stories] publicar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.patch('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
@@ -28391,7 +28476,7 @@ app.patch('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
     let bonusCancelled = 0;
     if (pausing && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusSweep(doc.id, 'pausa ' + doc.id);
     if (bonusCancelled) logger.info(`[stories] ${req.user.username} pausó ${doc.id}: ${bonusCancelled} bonos sin usar dados de baja`);
-    res.json({ success: true, story: _storyAdminView(doc), bonusCancelled });
+    res.json({ success: true, story: _storyAdminView(doc, undefined, await getStoryBonusCap()), bonusCancelled });
   } catch (e) { logger.warn(`[stories] editar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.delete('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {

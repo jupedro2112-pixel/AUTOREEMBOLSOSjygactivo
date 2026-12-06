@@ -1478,9 +1478,9 @@
                     </div>
                     <div class="st-bonus-box">
                         <b>🎁 Bono (opcional)</b>
-                        <p class="st-help" style="margin:4px 0 8px;">El cliente toca <b>Reclamar</b> en la historia y su <b>próxima carga</b> lleva ese % extra, una sola vez. Se aplica solo al cargar, igual que el bono de un lote: <b>no se suma</b> con otro bono (va el mayor) y no se da si la carga viene de un titular bancario repetido. Máximo <b>30%</b> (tope de los bonos automáticos).</p>
+                        <p class="st-help" style="margin:4px 0 8px;">El cliente toca <b>Reclamar</b> en la historia y su <b>próxima carga</b> lleva ese % extra, una sola vez. Se aplica solo al cargar, igual que el bono de un lote: <b>no se suma</b> con otro bono (va el mayor) y no se da si la carga viene de un titular bancario repetido. Máximo <b><span id="stBonusCapTxt">30</span>%</b> (tope del bono de historia: se cambia más abajo).</p>
                         <div class="st-grid">
-                            <label>% de bono (1 a 30; vacío = sin bono)<input type="number" id="stBonusPct" class="form-input" min="1" max="30" placeholder="Sin bono"></label>
+                            <label>% de bono (1 a <span id="stBonusCapLbl">30</span>; vacío = sin bono)<input type="number" id="stBonusPct" class="form-input" min="1" max="30" step="1" placeholder="Sin bono"></label>
                             <label>Horas para reclamarlo y usarlo (1 a 72)<input type="number" id="stBonusHours" class="form-input" min="1" max="72" placeholder="1"></label>
                         </div>
                     </div>
@@ -1503,6 +1503,16 @@
                         <label>Segundos en pantalla<input type="number" id="stCfgDur" class="form-input" min="2" max="60"></label>
                         <label>&nbsp;<button class="btn btn-secondary" onclick="saveAppStoriesConfig()">Guardar</button></label>
                     </div>
+                </div>
+                <!-- #241: tope del bono de historia (solo admin general; de fábrica 30, hasta 100) -->
+                <div class="st-card">
+                    <b>🎚️ Tope del bono de historia (%)</b>
+                    <p class="st-help" style="margin:4px 0 8px;">El % máximo que puede llevar el bono de una historia. <b>De fábrica 30</b>; lo podés mover de <b>1 a 100</b>. Con más de 30 el bono de historia <b>supera el tope de los demás bonos automáticos</b> (que siguen en 30%). Sigue valiendo el tope en pesos de los bonos de lote (el % completo hasta el monto configurado y el resto de la carga al % menor) y sigue sin sumarse con otro bono: va el mayor.<br>El tope manda <b>siempre al aplicar</b>: si lo bajás, los bonos ya reclamados con un % mayor se aplican recortados al tope nuevo, y las historias ya publicadas con un % mayor quedan publicadas pero se reclaman y se aplican recortadas (su texto, su imagen y el aviso que ya salió siguen mostrando el % viejo: pausalas y publicá una nueva).</p>
+                    <div class="st-grid">
+                        <label>Tope (1 a 100)<input type="number" id="stCapPct" class="form-input" min="1" max="100" step="1" placeholder="30"></label>
+                        <label>&nbsp;<button class="btn btn-secondary" id="stCapBtn" onclick="saveStoryBonusCap()">Guardar tope</button></label>
+                    </div>
+                    <div id="stCapMsg" class="st-help" style="margin-top:6px;"></div>
                 </div>
                 <h3 style="margin:14px 0 8px;font-size:14px;">Publicadas</h3>
                 <div id="stList"><div class="st-help">Cargando…</div></div>

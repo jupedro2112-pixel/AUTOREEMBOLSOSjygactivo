@@ -10,7 +10,8 @@
  *  - los partidos del día (consultaban a ESPN desde el server y esta app no tiene deportes);
  *  - el "slot de la semana" (no hay catálogo público de juegos);
  *  - la historia con BONO semanal automático (+100% los miércoles con aviso a todos): acá los bonos automáticos están
- *    apagados por decisión del owner y topeados al 30%. Un bono de historia lo publica una persona, a mano.
+ *    apagados por decisión del owner y topeados al 30%. Un bono de historia lo publica una persona, a mano (con su tope
+ *    propio, #241: de fábrica 30, configurable hasta 100 — las historias AUTOMÁTICAS siguen sin bono).
  *  - el tema "primera carga con X% extra" (el bono de 1ª carga depende de tener la app: no se promete en una historia).
  *
  * Los textos son de SERVICIO: ninguno promete un monto, un % ni un premio.

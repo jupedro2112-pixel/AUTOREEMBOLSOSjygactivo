@@ -9,6 +9,17 @@
 ## Sesión 2026-12-06
 
 ### 242. 🪪 CBU por DNI — a los clientes de un rango de DNI se les muestra un CBU ESPECIAL (APAGADO de fábrica) — admin-sw v109
+
+**Estado: en `main`, con dos pasadas de auditoría independiente (la 2ª sin hallazgos altos ni medios). Apagado de fábrica.**
+
+**#242c — ajuste tras la 2ª auditoría:** si la lista automática de documentos NUESTROS todavía no se pudo leer del banco (consulta
+vencida, arranque), del comprobante NO se aprende DNI (`skip:'own_unknown'`): antes se seguía aprendiendo sin esa defensa.
+**Límites conocidos:** (1) base nueva sin ningún movimiento del banco + IA que cruza los CBU de un pago nuestro + titular que no
+figura en ninguna lista ⇒ puede anotarse nuestro documento: cargar "Documentos NUESTROS" en la tarjeta al activar; (2) un cliente
+cuyo nombre se parece al de un titular nuestro (1–4 % medido con nombres al azar) no aprende por comprobante: se identifica por la
+carga automática o a mano; (3) si el comprobante que manda el cliente es de un tercero, queda el DNI del tercero hasta que el admin
+general lo corrija; (4) el webhook de Finpro no se probó de punta a punta (solo regla + parser).
+
 **Estado: en la rama `dni-cbu` (commit de resguardo + correcciones de la auditoría en el árbol), EN AUDITORÍA: no va a `main` ni se
 replica todavía. No toca `platform.js` ni `jugaygana.js`. PWA sin cambios (sigue v86).**
 

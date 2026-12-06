@@ -6032,7 +6032,7 @@ function _dniCbuDep(label, fn, fallback) {
 // Documentos y nombres que el BANCO informa como nuestros: destinatario de las transferencias ENTRANTES y originante de las
 // SALIENTES (pagos nuestros). Se detectan solos, con memoria de 15 min por instancia; si la consulta falla queda lo anterior.
 const DNI_CBU_OWN_AUTO_MS = 15 * 60 * 1000;
-let _dniCbuOwnAutoCache = { at: 0, docs: [], names: [] };
+let _dniCbuOwnAutoCache = { at: 0, docs: [], names: [], ok: false }; // `ok` = se pudo leer el banco al menos una vez (#242c)
 async function _dniCbuOwnAuto() {
   if (Date.now() - _dniCbuOwnAutoCache.at < DNI_CBU_OWN_AUTO_MS) return _dniCbuOwnAutoCache;
   try {
@@ -6049,7 +6049,7 @@ async function _dniCbuOwnAuto() {
       if (typeof d === 'string' && d.trim()) docs.add(d.trim());
       if (typeof n === 'string' && n.trim().length >= 3) names.add(n.trim());
     }
-    _dniCbuOwnAutoCache = { at: Date.now(), docs: [...docs], names: [...names] };
+    _dniCbuOwnAutoCache = { at: Date.now(), docs: [...docs], names: [...names], ok: true };
   } catch (e) {
     logger.warn(`[dni-cbu] no se pudieron leer los documentos propios del banco (${e.message}): se usa lo anterior`);
     _dniCbuOwnAutoCache = Object.assign({}, _dniCbuOwnAutoCache, { at: Date.now() - DNI_CBU_OWN_AUTO_MS + 60000 }); // reintenta en 1 min
@@ -6083,7 +6083,7 @@ async function _dniCbuOwn(cfg) {
   const cbus = [...tk.cbus], aliases = [...tk.aliases];
   if (cfg && cfg.cbu) cbus.push(cfg.cbu);
   if (cfg && cfg.alias) aliases.push(cfg.alias);
-  return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()), cbus, aliases, autoDocs: auto.docs.length };
+  return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()), cbus, aliases, autoDocs: auto.docs.length, autoOk: auto.ok === true };
 }
 
 // Alerta visible para el admin general (tarjeta de COMANDOS): últimas 30. Escritura atómica (varias instancias).
@@ -6224,6 +6224,9 @@ async function _dniCbuLearnFromComprobante(cfg, comp, payerDocs) {
   try {
     if (!cfg || !comp || !comp.userId || !payerDocs || !payerDocs.originDoc) return null;
     const own = await _dniCbuOwn(cfg);
+    // #242c (2ª auditoría): si todavía no se pudo leer del banco qué documentos son NUESTROS, del comprobante no se aprende (ante
+    // la duda, sin DNI): sin esa lista, un comprobante con los CBU cruzados por la IA podía anotar el documento de nuestro titular.
+    if (!own.autoOk) { logger.info(`[dni-cbu] comprobante ${comp.id}: documento NO tomado (todavía no se pudieron leer los documentos propios del banco)`); return { op: 'none', skip: 'own_unknown' }; }
     const r = dniCbu.docFromComprobante({ originDoc: payerDocs.originDoc, destDoc: payerDocs.destDoc, originHolder: comp.originHolder, destHolder: comp.destHolder, originCbu: comp.originCbu, destCbu: comp.destCbu }, own);
     if (!r.dni) { logger.info(`[dni-cbu] comprobante ${comp.id}: documento del ordenante NO tomado (${r.skip})`); return { op: 'none', skip: r.skip }; }
     return await _dniCbuApply(comp.userId, r.dni, 'comprobante', 'comp:' + comp.id, cfg);

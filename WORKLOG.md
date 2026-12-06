@@ -4,7 +4,64 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-05**
+> **Última actualización: 2026-12-06**
+
+## Sesión 2026-12-06
+
+### 240. 🛑 Pago DOBLE de regalos en la JUGAYGANA vieja: `creditUserBalance` reenviaba a ciegas ante HTML / cuerpo vacío / texto plano
+**Estado: rama `fix-p0`, SIN commitear ni desplegar. Toca `jugaygana.js` (solo `creditUserBalance`) + test nuevo. No toca `platform.js`, `server.js`, `strictUnclear` ni la PWA.**
+
+**El defecto (PARTE 0 de la auditoría fase2-t4, reproducido contra una JUGAYGANA falsa).** `creditUserBalance` miraba
+`isSessionError(data)` ANTES que `isHtmlBlocked(data)`, y `isSessionError` también da true para HTML. Entonces una respuesta HTML con
+200 (Cloudflare) hacía "renovar sesión y REENVIAR" el `DepositMoney` sin mirar el saldo: si la plataforma ya lo había procesado, el
+regalo entraba DOS veces. Lo mismo con un cuerpo vacío o un texto plano de un proxy con 200: caían en "rechazado por la API" y el
+bucle reenviaba. Afecta a todo lo que regala por la vieja: reembolsos, ruleta, fueguito (`makeBonus` delega acá), bono manual y de
+la carga, lotes, bono general, historias, sorteos, parte bono de la devolución de un retiro. El #151 había cerrado timeout y HTML
+"puro", pero no este orden. Medido antes: `html200+` → 2 envíos, 2 aplicados; `empty+` y `text+` → 2 y 2; con dos HTML seguidos,
+resultado "AMBIGUO" con 2 ya aplicados.
+
+**El arreglo (`jugaygana.js`, `creditUserBalance`).** Un envío por intento, y la respuesta se clasifica en este orden:
+1. **HTML → AMBIGUO**: se verifica por saldo (lo de siempre: confirmado ⇒ éxito `verifiedByBalance`; saldo sin cambios ⇒ recién ahí
+   se reenvía; no se puede saber ⇒ `ambiguous:true`). La sesión se invalida igual (por si el HTML era un login vencido), pero ya no
+   se reenvía nada sin mirar el saldo.
+2. `success` ⇒ éxito.
+3. **Cuerpo vacío / texto plano / `null` / objeto sin `success` ni `error` → AMBIGUO** (misma verificación).
+4. **JSON de rechazo con error de sesión** (`success:false` o `error` + token/sesión inválida) ⇒ la API NO procesó: se invalida la
+   sesión y el intento siguiente la renueva ANTES de enviar. Es el único caso que reintenta sin verificar saldo.
+5. Otro JSON de rechazo ⇒ fallo común (reintenta hasta 3, como antes).
+Además: un 401 / 403 (axios tira ⇒ ya era ambiguo) ahora también invalida la sesión, para que la lectura de saldo y el reintento no
+salgan con el token vencido; y cuando la sesión quedó invalidada el reintento no espera el backoff (ya esperó la verificación).
+La verificación por saldo (`_verifyMoneyByBalance`) NO cambió. El resultado conserva la forma (`success` / `ambiguous` / `error` /
+`verifiedByBalance`); los textos nuevos de `error` son `Sesión inválida en JUGAYGANA` y `respuesta sin formato reconocible de JUGAYGANA (…)`.
+
+**Costo (decirlo claro).** (1) Más resultados **ambiguos**: lo que antes "se arreglaba solo" reenviando ahora, si el saldo no se puede
+leer o se movió distinto (cliente jugando), queda FRENADO con alerta `_alertMoneyAmbiguous` y lo resuelve una persona (reembolso en
+verificación, giro de ruleta `VERIFICAR`, fueguito en `cashRewardHolds`, premio de sorteo en `payHold`). (2) **Unos segundos más**:
+un HTML que antes se reenviaba al instante ahora espera la verificación (mínimo ~5,5 s con dos lecturas iguales; hasta ~40 s si el
+saldo no se deja leer; tres HTML seguidos sin procesar ≈ 20–25 s antes del fallo limpio). (3) Un rechazo "raro" (JSON sin `success`
+ni `error`) también se verifica por saldo en vez de reintentarse al instante; con `noRetryAfterAmbiguous` (sorteos) queda ambiguo.
+
+**Revisado en los otros clientes de la vieja — INFORMADO, sin tocar:**
+- `jugaygana.depositToUser` / `withdrawFromUser`: el HTML ya se evalúa antes que la sesión (no reenvían a ciegas). Pero un **cuerpo
+  vacío / texto plano con 200 se informa como fallo LIMPIO aunque se haya aplicado** (repro del auditor: "APLICADO pero informado como
+  fallo limpio"). El arreglo es el `strictUnclear` que hoy usa solo el motor de mudanza; prenderlo para las cargas / retiros de
+  clientes cambia cuándo quedan "ambiguos" ⇒ **decisión del owner** (gotcha "Retiro estricto solo para el motor").
+- `src/services/jugayganaService.js` → `bonus()` (comisión de referidos de un usuario de la vieja, `referralPayoutService.js`): no
+  verifica por saldo. HTML o timeout ⇒ fallo común ⇒ el pago queda fallido y se puede repetir a mano aunque haya entrado; y con
+  401 / 403 de cuerpo no reconocible reenvía una vez. No es el mismo arreglo (hay que traer la verificación por saldo y enseñarle
+  `ambiguous` a `referralPayoutService`): pendiente.
+- `jugaygana-movements.js`: `makeBonus` delega en `creditUserBalance` (queda cubierto). `makeDeposit` / `makeWithdrawal` no se usan
+  para plata (no multiplican ×100) y tratan HTML como fallo común.
+- `jugayganaPublisherSessions.js`: solo crea usuarios, no mueve plata.
+
+**Test nuevo:** `node scripts/test-credit-no-blind-resend.js` — JUGAYGANA falsa en 127.0.0.1 que cuenta los `DepositMoney` recibidos
+y aplicados; 20 casos (HTML 200 / 403 / 503 procesado y sin procesar, vacío, texto plano, JSON sin formato, sesión inválida JSON,
+401, rechazo normal, timeout, corte, saldo ilegible, saldo movido distinto, `noRetryAfterAmbiguous`) + **control de mutación** (tres
+copias con el defecto repuesto tienen que pagar doble). Corre sin `node_modules` (cliente HTTP mínimo) o con el axios real
+(`JG_TEST_NODE_MODULES=…`); `JG_TEST_FILE=…` lo corre contra otra copia (contra la versión anterior falla con "PAGO DOBLE").
+
+**Despliegue:** no toca `platform.js` (no hace falta el protocolo de pausa de la mudanza). Las primeras horas mirar el log por
+`AMBIGUO` / `[verify-saldo]` y las alertas 🛑: van a aparecer casos que antes pasaban callados (algunos eran pagos dobles).
 
 ## Sesión 2026-12-05
 

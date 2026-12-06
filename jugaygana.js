@@ -884,29 +884,43 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
   let lastError = 'desconocido';
 
   for (let attempt = 1; attempt <= 3; attempt++) {
+    // #240 (PARTE 0 de la auditoría fase2-t4): la sesión pudo invalidarse en el intento anterior → se renueva ANTES de enviar
+    // (si no se puede, en este intento no se envió nada: fallo limpio).
+    if (!SESSION_TOKEN) {
+      const renewed = await ensureSession();
+      if (!renewed) return { success: false, error: 'No se pudo renovar la sesión' };
+    }
     let outcome = 'fail'; // 'fail' = la API dijo que no (reintento seguro) | 'ambiguous'
     try {
-      let resp = await client.post('', buildBody(), { headers: buildHeaders() });
-      let data = parsePossiblyWrappedJson(resp.data);
+      const resp = await client.post('', buildBody(), { headers: buildHeaders() });
+      const data = parsePossiblyWrappedJson(resp.data);
+      // Solo un OBJETO JSON con success:false o con `error` prueba que la API RECHAZÓ.
+      const isRejection = !!data && typeof data === 'object' && !data.success && (data.success === false || data.error != null);
 
-      // Sesión inválida: la API RECHAZÓ (no procesó) → renovar y reenviar es seguro.
-      if (isSessionError(data, resp.status)) {
-        console.error(`🔄 creditUserBalance(${username}) intento ${attempt}: sesión inválida, renovando...`);
-        invalidateSession();
-        const renewed = await ensureSession();
-        if (!renewed) return { success: false, error: 'No se pudo renovar la sesión' };
-        resp = await client.post('', buildBody(), { headers: buildHeaders() });
-        data = parsePossiblyWrappedJson(resp.data);
-      }
-
+      // ⚠️ #240: el HTML se evalúa ANTES que la sesión: isSessionError() también devuelve true para HTML, y renovar + reenviar
+      // ahí era un reenvío A CIEGAS de un DepositMoney que pudo haberse procesado (pago doble). HTML = AMBIGUO: se
+      // verifica por saldo y recién con "saldo sin cambios" se reenvía. La sesión se invalida igual (por si el HTML era
+      // la pantalla de login de una sesión vencida): la lectura de saldo y el reintento salen con sesión nueva.
       if (isHtmlBlocked(data)) {
         lastError = 'JUGAYGANA respondió HTML/Cloudflare';
         outcome = 'ambiguous';
+        invalidateSession();
       } else if (data && data.success) {
         if (attempt > 1) console.log(`✅ creditUserBalance(${username}) OK en intento ${attempt}/3`);
         else console.log(`✅ creditUserBalance(${username}) OK`);
         _reportCashier(data, 'bonus', username, amount);
         return { success: true, data: data };
+      } else if (!isRejection) {
+        // Cuerpo vacío, texto plano de un proxy, null u objeto sin `success`/`error`: no prueba que NO se procesó → AMBIGUO.
+        lastError = `respuesta sin formato reconocible de JUGAYGANA (${typeof data === 'string' ? JSON.stringify(data.slice(0, 80)) : safeJson(data).slice(0, 80)})`;
+        outcome = 'ambiguous';
+        console.error(`❌ creditUserBalance(${username}) intento ${attempt}/3: ${lastError}`);
+      } else if (isSessionError(data, resp.status)) {
+        // JSON que dice "token/sesión inválida": la API RECHAZÓ (no procesó) → renovar y reintentar en el próximo intento es seguro.
+        console.error(`🔄 creditUserBalance(${username}) intento ${attempt}: sesión inválida, renovando...`);
+        lastError = 'Sesión inválida en JUGAYGANA';
+        invalidateSession();
+        outcome = 'fail';
       } else {
         lastError = (data && (data.error || data.message)) || lastError || 'API Error';
         console.error(`❌ creditUserBalance(${username}) intento ${attempt}/3 rechazado por la API: ${typeof data === 'string' ? data.slice(0,200) : JSON.stringify(data).slice(0,200)}`);
@@ -915,6 +929,10 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
     } catch (err) {
       lastError = err.message;
       outcome = 'ambiguous';
+      // #240: un 401 / 403 llega acá (axios tira con todo status que no sea 2xx). Sigue siendo AMBIGUO (se verifica por saldo), pero
+      // la sesión se renueva para que la lectura de saldo y un eventual reintento no salgan con un token vencido.
+      const _st = err && err.response && err.response.status;
+      if (_st === 401 || _st === 403) invalidateSession();
       console.error(`❌ creditUserBalance(${username}) intento ${attempt}/3 excepción: ${err.message} (code=${err.code || 'n/a'})`);
     }
 
@@ -936,7 +954,7 @@ async function creditUserBalance(username, amount, jugayganaUserId = null, opts 
       }
     }
 
-    if (attempt < 3) {
+    if (attempt < 3 && SESSION_TOKEN) { // sesión recién invalidada (rechazo JSON de sesión / HTML ya verificado) → el reintento no espera
       const backoffMs = 2000 * attempt;
       await new Promise(r => setTimeout(r, backoffMs));
     }

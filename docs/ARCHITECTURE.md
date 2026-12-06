@@ -242,7 +242,13 @@ intermitente. ⚠️ **Plata (#151): NUNCA reenviar un DepositMoney/WithdrawMone
 dudas".** JUGAYGANA puede procesar y aun así responder HTML/timeout. Los tres métodos de
 plata verifican por saldo ante un resultado ambiguo y devuelven `{success:false,
 ambiguous:true}` cuando no pueden confirmar; el caller debe frenar y alertar
-(`_alertMoneyAmbiguous`), nunca reintentar ni liberar la reserva. Todos los clientes tienen auto-retry + detección de HTML + renovación de
+(`_alertMoneyAmbiguous`), nunca reintentar ni liberar la reserva. **#240:** en `creditUserBalance` la respuesta se clasifica en
+orden fijo — HTML ⇒ ambiguo (se verifica por saldo) · `success` · cuerpo vacío / texto plano / JSON sin `success` ni `error` ⇒
+ambiguo · JSON de rechazo por sesión ⇒ renovar y reintentar (único reintento sin verificar) · otro rechazo JSON ⇒ fallo común. Antes
+miraba la sesión primero (`isSessionError` da true para HTML) y reenviaba a ciegas = regalo doble. Pendiente (decisión del owner):
+`depositToUser` / `withdrawFromUser` informan como fallo limpio un cuerpo vacío / texto plano (salvo `strictUnclear`), y
+`jugayganaService.bonus` (comisión de referidos en la vieja) no verifica por saldo. Test: `node scripts/test-credit-no-blind-resend.js`.
+Todos los clientes tienen auto-retry + detección de HTML + renovación de
 sesión. Montos en **centavos** (×100) al API. Fechas en hora Argentina (ART, UTC-3).
 NUNCA asumir respuesta inmediata; reusar estos clientes.
 

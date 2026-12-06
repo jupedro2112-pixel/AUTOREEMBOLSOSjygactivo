@@ -288,7 +288,10 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   se reenvía a ciegas. `creditUserBalance/depositToUser/withdrawFromUser` verifican por
   saldo ante HTML/timeout y devuelven `ambiguous:true` si no pueden confirmar; todo
   caller nuevo tiene que tratar `ambiguous` como "frenar + `_alertMoneyAmbiguous`",
-  nunca como "reintentar" ni "liberar la reserva".
+  nunca como "reintentar" ni "liberar la reserva". **#240:** en un cliente de plata el HTML y toda respuesta sin formato (vacía,
+  texto plano, JSON sin `success` ni `error`) se evalúan ANTES que `isSessionError` (que da true para HTML): solo un JSON de rechazo
+  por sesión permite renovar y reenviar sin mirar el saldo. No volver a poner "sesión inválida → renovar y reenviar" primero.
+  Test: `node scripts/test-credit-no-blind-resend.js`.
 - **Bonos automáticos en la carga (#149):** una carga (manual sin bonus o hgcash)
   puede sumar el % de un "Lote con regalo" vía `claimAutoPromoPercent` (reserva
   atómica en PromoBonus). Un flujo de carga nuevo tiene que llamarlo y hacer

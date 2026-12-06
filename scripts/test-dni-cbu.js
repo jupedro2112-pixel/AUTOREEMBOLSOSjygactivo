@@ -392,7 +392,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     };
     const BankMovement = {
       findOne: (f) => q(() => W.movs.find((m) => MM.matches(m, f)) || null),
-      find: (f) => q((sel, c) => W.movs.filter((m) => MM.matches(m, f)).sort((a, b) => a.createdAt - b.createdAt).slice(0, c._lim || 1e9)),
+      find: (f) => q((sel, c) => { W.movFinds = (W.movFinds || 0) + 1; return W.movs.filter((m) => MM.matches(m, f)).sort((a, b) => a.createdAt - b.createdAt).slice(0, c._lim || 1e9); }),
       // dos consultas: la cobertura por banco (tarjeta) y los documentos / nombres que el banco informa como NUESTROS
       aggregate: (pipe) => ({ option: async (opt) => { const g = pipe[1].$group._id; if (!(g && g.d)) return [{ _id: 'hgcash', total: 4, withDoc: 1 }]; W.aggs++; W.aggOpt = opt; if (W.aggWait) await W.aggWait; if (W.aggDown) throw new Error('operation exceeded time limit'); W.aggSeen = (W.aggSeen || []).concat([[pipe[0].$match.direction, g.d, g.n]]); return (W.ownAgg[pipe[0].$match.direction] || []).map((x) => ({ _id: { d: x[0], n: x[1] } })); } })
     };
@@ -718,8 +718,8 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       q = await runC({});
       t('#242c: el MISMO comprobante con la lectura hecha (aunque el banco no tenga ningún movimiento: lista vacía) SÍ enseña', q.out && q.out.op === 'set' && dniOf(q.Y) === '45333444' && (await q.Y.X._dniCbuOwn(q.c2)).autoOk === true && (await q.Y.X._dniCbuOwn(q.c2)).autoDocs === 0);
       t('mutación (#242c): `if (!own.autoOk)` → `if (false)` → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, 'if (!own.autoOk) { logger.info(`[dni-cbu] comprobante', 'if (false) { logger.info(`[dni-cbu] comprobante') }); return dniOf(m.Y) === '45333444' && (!m.out || m.out.skip !== 'own_unknown'); })());
-      t('mutación (#242c): `_dniCbuOwn` dice siempre `autoOk:true` → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, 'autoOk: auto.ok === true }', 'autoOk: true }') }); return dniOf(m.Y) === '45333444'; })());
-      t('mutación (#242c): una lectura fallida se anota como buena → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, "_dniCbuOwnAutoCache = Object.assign({}, _dniCbuOwnAutoCache, { at: Date.now() - DNI_CBU_OWN_AUTO_MS + 60000 });", "_dniCbuOwnAutoCache = Object.assign({}, _dniCbuOwnAutoCache, { ok: true, at: Date.now() - DNI_CBU_OWN_AUTO_MS + 60000 });") }); return dniOf(m.Y) === '45333444'; })());
+      t('mutación (#242c): `_dniCbuOwn` dice siempre `autoOk:true` → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, 'autoOk: auto.ok === true,', 'autoOk: true,') }); return dniOf(m.Y) === '45333444'; })());
+      t('mutación (#242c): una lectura fallida se anota como buena → se nota', await (async () => { const m = await runC({ aggDown: true, src: mut(block, '_dniCbuOwnAutoCache = Object.assign({}, prev, { at:', '_dniCbuOwnAutoCache = Object.assign({}, prev, { ok: true, at:') }); return dniOf(m.Y) === '45333444'; })());
       // el fallo NO queda 15 minutos: se reintenta al minuto, y una lectura buena posterior destraba la fuente
       const clock = { t: 1800000000000 };
       const Y = h1({ aggDown: true, clock }); const c2 = await Y.X._dniCbuActive();
@@ -732,6 +732,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       const Y2 = h1({ clock: clock2, ownAgg: { Inbound: [[fmtCuit(OURP), 'X']], Outbound: [] } }); const c3 = await Y2.X._dniCbuActive();
       await Y2.X._dniCbuOwnAuto(); Y2.W.aggDown = true; clock2.t += 16 * 60 * 1000; const o2 = await Y2.X._dniCbuOwn(c3);
       t('#242c: si una lectura posterior falla, queda la lista anterior y la fuente no se bloquea', o2.autoOk === true && o2.autoDocs === 1 && o2.docs.has('45700800'));
+      const cardOf0 = async () => (await h1({ aggDown: true }).call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } })).body.warnings;
       // ---- #242d (A): la fuente BANCO lleva la MISMA defensa
       const Y3 = h1({ aggDown: true, movs: [mvIn()] }); const rb = await Y3.X._dniCbuLearnFromMovement('mv-1', 'u-none');
       t('#242d-A: lectura de los documentos propios FALLIDA ⇒ la transferencia tampoco enseña (`own_unknown`), sin escribir nada', rb && rb.op === 'none' && rb.skip === 'own_unknown' && dniOf(Y3) === null && Y3.W.writes.length === 0 && Y3.W.logs.some((l) => /movimiento mv-1: documento NO tomado \(todavía no se pudieron leer/.test(l)));
@@ -755,6 +756,38 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       t('mutación (#242d-A): la recorrida sin su corte ⇒ igual no aprende (frena la defensa del movimiento) y lo cuenta en `skipped`', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' })], src: noGate }); const x = await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return x.code === 200 && x.body.summary.skipped === 1 && x.body.summary.set === 0 && dniOf(Y) === null; })());
       t('mutación (#242d-A): la recorrida sin NINGUNA de las dos defensas → se nota', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' })], src: mutMov(noGate) }); await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return dniOf(Y) === '45111222'; })());
       t('#242d-A: el enganche de la carga automática sigue SIN await (la defensa no demora la carga)', /\n    if \(!assign\) _dniCbuLearnFromMovement\(movement\.movementId, user\.id\)\.catch\(\(\) => \{\}\);/.test(srv) && !/await _dniCbuLearnFromMovement\(/.test(srv.replace(block, '')));
+
+      // B5: se mira ANTES de buscar la tanda
+      t('#242d-B5: la recorrida frenada ni siquiera busca la tanda de transferencias', (Y6.W.movFinds || 0) === 0 && Y7.W.movFinds === 1);
+      t('mutación (#242d-B5): sin el corte la tanda sí se busca → se nota', await (async () => { const Y = h1({ aggDown: true, movs: [mvIn({ movementId: 'b1' })], src: noGate }); await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return Y.W.movFinds === 1; })());
+      // B4b: UNA sola lectura de los documentos nuestros por tanda (el `own` viaja en `opts`)
+      const ownReads = async (n, src0) => { const mv = []; for (let k = 0; k < n; k++) mv.push(mvIn({ movementId: 'c' + k, createdAt: new Date(1700000000000 + k * 1000) })); const Y = h1(Object.assign({ movs: mv }, src0 ? { src: src0 } : {})); const x = await Y.call('POST /api/admin/dni-cbu/backfill', { user: { role: 'admin', username: 'jefe' }, body: {} }); return { n: Y.W.reads.cfg.filter((k) => k === 'hgcash').length, seen: x.body.summary.seen }; };
+      const or1 = await ownReads(1), or4 = await ownReads(4);
+      t('#242d-B4: la recorrida arma la lista de documentos NUESTROS una sola vez por tanda (1 transferencia o 4: las mismas lecturas)', or4.seen === 4 && or1.seen === 1 && or4.n === or1.n && or1.n >= 1);
+      t('mutación (#242d-B4): la recorrida sin pasar `own` (relee en cada transferencia) → se nota', await (async () => { const m4 = await ownReads(4, mut(block, '{ cfg, movement: m, own, noLookup: true, quiet: true }', '{ cfg, movement: m, noLookup: true, quiet: true }')); return m4.n > or1.n; })());
+
+      // ---- #242d (B3): fallo SOSTENIDO después de una lectura buena ⇒ la tarjeta lo dice (sin tocar `autoOk`)
+      {
+        const ck = { t: 1800000000000 }; const adminU = { user: { role: 'admin', username: 'jefe' } };
+        const mk = (src0) => h1(Object.assign({ clock: ck, ownAgg: { Inbound: [[fmtCuit(OURP), 'X']], Outbound: [] } }, src0 ? { src: src0 } : {}));
+        const stale = (b0) => b0.warnings.filter((w) => /que no se pueden releer/.test(w));
+        const run = async (src0) => { ck.t = 1800000000000; const Y = mk(src0); const out = {}; const card = async () => (await Y.call('GET /api/admin/dni-cbu/config', adminU)).body;
+          out.c0 = await card(); Y.W.aggDown = true; ck.t += 16 * 60 * 1000; out.c1 = await card(); const first = ck.t;
+          for (let k = 0; k < 50; k++) { ck.t += 61 * 1000; await Y.X._dniCbuOwnAuto(); } out.c2 = await card(); out.first = first;
+          ck.t = first + 3 * 3600 * 1000 + 5 * 60 * 1000; out.c3 = await card(); out.own3 = await Y.X._dniCbuOwn(await Y.X._dniCbuActive());
+          Y.W.aggDown = false; ck.t += 61 * 1000; out.c4 = await card(); out.Y = Y; return out; };
+        const o = await run();
+        t('#242d-B3: lectura buena ⇒ sin aviso y `failSince` vacío', stale(o.c0).length === 0 && o.c0.own.failSince === null && o.c0.own.autoOk === true);
+        t('#242d-B3: recién empezó a fallar ⇒ `failSince` anotado, todavía sin aviso, `autoOk` sigue true', stale(o.c1).length === 0 && o.c1.own.failSince === new Date(o.first).toISOString() && o.c1.own.autoOk === true);
+        t('#242d-B3: 50 reintentos fallidos (~51 min) ⇒ `failSince` sigue siendo el PRIMER fallo y todavía no avisa', stale(o.c2).length === 0 && o.c2.own.failSince === new Date(o.first).toISOString());
+        t('#242d-B3: más de 1 hora fallando ⇒ aviso "Hace 3 h…" y se sigue usando la última lista (`autoOk` true, documento conservado)', stale(o.c3).length === 1 && /^Hace 3 h que no se pueden releer/.test(stale(o.c3)[0]) && /última lista leída/.test(stale(o.c3)[0]) && o.c3.own.autoOk === true && o.own3.autoOk === true && o.own3.docs.has('45700800') && !o.c3.warnings.some((w) => /NO se toma ningún DNI solo/.test(w)));
+        t('#242d-B3: vuelve a leer bien ⇒ el aviso se va y `failSince` se limpia', stale(o.c4).length === 0 && o.c4.own.failSince === null);
+        t('#242d-B3: el log distingue "última lista" de "todavía no hay lista"', o.Y.W.logs.some((l) => /se sigue usando la última lista leída/.test(l)) && !o.Y.W.logs.some((l) => /todavía no hay ninguna lista/.test(l)) && Y3.W.logs.some((l) => /todavía no hay ninguna lista leída, no se toma ningún DNI solo/.test(l)) && !Y3.W.logs.some((l) => /última lista leída/.test(l)));
+        t('mutación (#242d-B3): sin el aviso → se nota', stale((await run(mut(block, 'if (cfg.enabled && own && own.autoOk === true && staleMs > DNI_CBU_OWN_STALE_MS) warnings.push(', 'if (false) warnings.push('))).c3).length === 0);
+        t('mutación (#242d-B3): `failSince` se pisa en cada reintento (nunca llega a la hora) → se nota', stale((await run(mut(block, 'failSince: prev.failSince || Date.now() });', 'failSince: Date.now() });'))).c3).length === 0);
+        t('mutación (#242d-B3): una lectura buena no limpia `failSince` → se nota', (await run(mut(block, "names: [...names], ok: true, failSince: 0 };", "names: [...names], ok: true, failSince: _dniCbuOwnAutoCache.failSince };"))).c4.own.failSince !== null);
+      }
+      t('#242d-B1: el aviso de la tarjeta distingue banco (recorrida) de comprobantes (no se recuperan solos)', (await cardOf0()).some((w) => /NO se toma ningún DNI solo/.test(w) && /Tomar DNI de transferencias anteriores/.test(w) && /comprobantes de este rato NO se recuperan solos/.test(w)));
 
       // ---- #242d (B): la tarjeta lo avisa
       const cardOf = async (o) => (await h1(o).call('GET /api/admin/dni-cbu/config', { user: { role: 'admin', username: 'jefe' } })).body;
@@ -996,9 +1029,11 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   {
     // #242d: la recorrida que el server corta (503 OWN_UNKNOWN) muestra ESE texto y no un "Listo: 0 transferencias"
     const escB = (x) => String(x || '');
-    const runBf = async (src0) => { const toasts = []; const stEl = { textContent: '' }; const Xb = new Function('document', 'window', 'escapeHtml', 'authFetch', 'showToast', 'currentAdmin', 'activeConversationId', '_featuresCache', 'confirm', 'prompt', (src0 || admBlock) + '\nreturn { dniCbuBackfill };')({ addEventListener() {}, getElementById: (id) => (id === 'dniCbuState' ? stEl : null) }, {}, escB, async (u) => (/backfill/.test(u) ? { ok: false, status: 503, json: async () => ({ code: 'OWN_UNKNOWN', error: 'Todavía no se pudieron leer del banco los documentos NUESTROS' }) } : { ok: false, json: async () => ({}) }), (m, k) => toasts.push([m, k]), { role: 'admin' }, 'u1', { dniCbu: true }, () => true, () => null); await Xb.dniCbuBackfill(); return { toasts, stEl }; }; // eslint-disable-line no-new-func
+    const runBf = async (src0) => { let calls = 0; const toasts = []; const stEl = { textContent: '' }; const Xb = new Function('document', 'window', 'escapeHtml', 'authFetch', 'showToast', 'currentAdmin', 'activeConversationId', '_featuresCache', 'confirm', 'prompt', (src0 || admBlock) + '\nreturn { dniCbuBackfill };')({ addEventListener() {}, getElementById: (id) => (id === 'dniCbuState' ? stEl : null) }, {}, escB, async (u) => (/backfill/.test(u) ? (calls++, { ok: false, status: 503, json: async () => ({ code: 'OWN_UNKNOWN', error: 'Todavía no se pudieron leer del banco los documentos NUESTROS', more: true, next: 'n' + calls }) }) : { ok: false, json: async () => ({}) }), (m, k) => toasts.push([m, k]), { role: 'admin' }, 'u1', { dniCbu: true }, () => true, () => null); await Xb.dniCbuBackfill(); return { toasts, stEl, calls }; }; // eslint-disable-line no-new-func
     const bfp = await runBf();
     t('#242d panel: recorrida cortada por el server ⇒ se ve el motivo (aviso de error + estado) y NO un "Listo"', bfp.toasts.length === 1 && bfp.toasts[0][1] === 'error' && /documentos NUESTROS/.test(bfp.toasts[0][0]) && /La recorrida se cortó/.test(bfp.stEl.textContent) && !bfp.toasts.some((x) => /^Listo/.test(x[0])));
+    t('#242d-B4 panel: tras un error NO se sigue pidiendo aunque la respuesta traiga `more` / `next` (un solo pedido)', bfp.calls === 1);
+    t('mutación (#242d-B4 panel): sin el `break` tras el fallo sigue pidiendo → se nota', (await runBf(mut(admBlock, "failed = j.error || 'No se pudo recorrer'; break; }", "failed = j.error || 'No se pudo recorrer'; }"))).calls > 1);
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }

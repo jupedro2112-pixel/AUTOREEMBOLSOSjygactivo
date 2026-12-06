@@ -1711,9 +1711,14 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   salientes de los últimos 120 días, memoria 15 min, `maxTimeMS`), nombres de titulares (config, hgcash, Finpro, los que informa el
   banco) y CBU/alias (el de todos, cuentas con API, la especial).
 - **Sin la lista automática no se aprende (#242c / #242d):** `_dniCbuOwn` devuelve `autoOk` (= `_dniCbuOwnAuto` pudo leer el banco
-  al menos una vez en esta instancia; lista vacía también vale). Con `autoOk:false` ni `_dniCbuLearnFromComprobante` ni
-  `_dniCbuLearnFromMovement` aprenden (`skip:'own_unknown'`), la recorrida contesta 503 `OWN_UNKNOWN` sin avanzar y la tarjeta lo
-  avisa. Un fallo se reintenta al minuto y conserva lo leído antes. La lectura en curso es UNA por instancia (`_dniCbuOwnAutoBusy`).
+  al menos una vez en esta instancia; lista vacía también vale) y `autoFailSince`. Con `autoOk:false` ni
+  `_dniCbuLearnFromComprobante` ni `_dniCbuLearnFromMovement` aprenden (`skip:'own_unknown'`), la recorrida contesta 503
+  `OWN_UNKNOWN` antes de buscar la tanda y sin avanzar, y la tarjeta lo avisa. Un fallo se reintenta al minuto y conserva lo leído
+  antes; `failSince` guarda el primer fallo de la racha y pasada 1 hora (`DNI_CBU_OWN_STALE_MS`) la tarjeta avisa que se sigue
+  usando la última lista (`autoOk` no cambia). La lectura en curso es UNA por instancia (`_dniCbuOwnAutoBusy`).
+  **Recuperación:** lo salteado del BANCO vuelve con la recorrida (camina `BankMovement`); lo salteado de un COMPROBANTE no lo
+  recupera nadie (ese cliente sigue con el CBU de todos; DNI a mano si hace falta).
+  **Límite conocido:** `autoOk` / `failSince` y sus avisos son de la instancia que atiende la tarjeta, no de todas.
 - **Aprender el DNI** (todo termina en `_dniCbuApply`: plan de `dniCbu.planApply` + escritura condicional + chequeo cruzado):
   - **Banco** — `_dniCbuLearnFromMovement(movementId, userId)`, un solo enganche: `hgcashAutoCarga` cuando NO es `assign`. Reglas en
     `dniCbu.docFromMovement`: entrante, `auto_charged` + `chargeSource:'auto'`, vinculado a ese usuario. hgcash: `fromCUIT`. Finpro:

@@ -175,13 +175,17 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   de un `onclick`) y `_diaKpi` es UNA sola función compartida con Sorteos. Detalle en `docs/ARCHITECTURE.md` §13 y §14.
   Tests: `node scripts/test-fraud-radar.js` y `node scripts/test-datos-ia.js`.
 - **Historias (#237; APAGADO de fábrica, llave `stories`):** el bono de una historia es un `PromoBonus` (`sourceRuleCode:'historia'`,
-  id fijo `st-<historia>-<usuario>`, máx. 30%) que aplica el camino de los lotes: **no agregar un hook propio en las cargas ni un
+  id fijo `st-<historia>-<usuario>`; **tope configurable 1–100, de fábrica 30**, decisión del dueño 2026-12-06, #241) que aplica el camino de los lotes: **no agregar un hook propio en las cargas ni un
   `User.storyBonus`** (se sumarían). El bloque de `server.js` (entre `// ===== #237 HISTORIAS` y `// ===== fin #237 HISTORIAS =====`,
   no renombrar) no acredita plata. El reclamo y el cinturón `_storyBonusUsable` (lo llaman `claimAutoPromoPercent` y
   `_peekLoteBonusAmount`) leen la llave SIN memoria (`featureFlags.isOnFresh`) y el reclamo reconcilia después de crear
   (`_storyBonusReconcile`): no quitar ninguna de las dos cosas (#237b). Imágenes: a la base (`StoryMedia`), nunca a disco, nunca SVG subido ni video; el server no baja
-  URLs. Toda ruta nueva de historias pasa por `_storiesGate`; las automáticas tienen llave propia (`Config['storyAuto']`). Subir el
-  tope de 30% es decisión del owner. Detalle en `docs/ARCHITECTURE.md` §15. Test: `node scripts/test-stories.js`.
+  URLs. Toda ruta nueva de historias pasa por `_storiesGate`; las automáticas tienen llave propia (`Config['storyAuto']`) y van SIN bono.
+  **Tope del bono (#241):** `Config['storyBonusCap'].pct` (📽️ Historias → 🎚️ Tope, solo admin general; inválido / sin dato / base caída ⇒ 30,
+  nunca el máximo). Se lee SIN memoria con `getStoryBonusCap()` y manda SIEMPRE al aplicar: todo lector nuevo de un PromoBonus de
+  historia usa `_storyBonusEffPct(pb)` (hoy: `claimAutoPromoPercent`, `_peekLoteBonusAmount`, `_getActivePromoBonus`), nunca `pb.percent`
+  directo — la previa y la reserva tienen que ver el mismo %. Es SOLO del bono de historia: no tocar el 30% de los demás automáticos
+  ni ponerle tope a los lotes (los arma una persona; nunca tuvieron el de 30). Detalle en `docs/ARCHITECTURE.md` §15. Test: `node scripts/test-stories.js`.
 - **Centro de avisos y Piloto automático (#238 / #239; APAGADOS de fábrica, llaves `notifCenter` y `autopilot`):** mandan SOLOS
   únicamente avisos **sin regalo**. `_anSend` es el único punto que crea sus lotes y fija `giftType:'none'`: **nunca hacer que un
   motor cree algo con bono / fichas ni "propuestas" de un clic sin que el owner lo pida** (los bonos automáticos están apagados).
@@ -324,7 +328,8 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - **Bonos automáticos APAGADOS por flags** (owner 2026-06-24): `INACTIVIDAD_DISABLED`
   y `BONUS_STRATEGY_DISABLED` (server.js) + `CHARGE_BONUSES_DISABLED`
   (notificationRulesService) + bonos de encuesta con `bDays=[]`. Tope 30% en TODO lo
-  automático (cap de lectura en `_getActivePromoBonus` incluido). **EXCEPCIÓN
+  automático (cap de lectura en `_getActivePromoBonus` incluido; el bono de HISTORIA tiene su tope propio
+  configurable, de fábrica 30 — #241). **EXCEPCIÓN
   (owner 2026-08-15):** el bono automático de las cargas hgcash con app+notifs
   (100% primera carga / 20% hasta 31-08) — ver WORKLOG #110.
 - **Multi-instancia (AWS EB):** los crons son `setInterval` en CADA instancia; su
@@ -360,6 +365,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **Tope del bono de historia (owner, 2026-12-06):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero de base q este tope 30%". El % máximo del bono de una historia es configurable desde el panel (solo admin general), de fábrica 30, entre 1 y 100 — nunca más de 100. Vale SOLO para el bono de historia: el tope de 30% del resto de lo automático no se toca. No cambiar el valor de fábrica ni el máximo sin que lo pida.
 - **Sorteos — quién ve y quién toca (owner, 2026-12-05):** la sección Sorteos del panel la pueden VER todos los roles del panel; configurar y acreditar premios, solo el admin general (sea o no el owner). No restringir la lectura ni abrir la escritura sin que lo pida.
 - **Reenvío de webhooks de hgcash (owner, 2026-12-05):** el destino por defecto del reenvío (a otra app) es INTENCIONAL: sirve para usar la misma cuenta hgcash en dos apps. No quitarlo ni cambiarlo sin que el owner lo pida.
 

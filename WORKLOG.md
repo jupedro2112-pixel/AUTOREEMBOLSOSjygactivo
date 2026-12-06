@@ -4,7 +4,64 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-05**
+> **Última actualización: 2026-12-06**
+
+## Sesión 2026-12-06
+
+### 241. 🎚️ Tope del bono de historia CONFIGURABLE (de fábrica 30, de 1 a 100) — admin-sw v107
+**Estado: rama `story-cap` (worktree aparte), SIN commit — falta la auditoría independiente antes de `main`. No toca `platform.js`,
+`jugaygana.js`, la PWA ni los dos caminos de carga.**
+
+**Decisión del dueño (2026-12-06, textual):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero
+de base q este tope 30%". Solo cambia el tope del BONO DE HISTORIA; el 30% del resto de lo automático no se toca.
+
+- **Config nueva `Config['storyBonusCap'] = { pct, updatedBy, updatedAt }`** (clave aparte: `storiesConfig` se pisa entera al guardar
+  los valores por defecto). Entero 1–100, de fábrica 30. Falta / inválida / la base no contesta ⇒ 30, nunca el máximo. Sin memoria:
+  se lee de la base cada vez (`getStoryBonusCap`), así vale al instante en todas las instancias.
+- **Rutas** `GET|POST /api/admin/stories/bonus-cap` (`_storiesAdminMw`: sesión → rol de panel → llave → solo admin general).
+  Validación estricta (`_storyBonusCapParse`); pasar de 30 exige `confirmOver30:true` (el panel lo manda tras un `confirm`).
+- **Todos los puntos donde el 30 limitaba el bono de historia** (antes `STORY_BONUS_MAX_PCT`, que ya no existe):
+  1. alta de la historia (`POST /api/admin/stories`) → valida contra el tope vigente;
+  2. reclamo (`claim-bonus`) → el PromoBonus nace con `min(% de la historia, tope)`; "ya lo tenés" contesta lo que rinde hoy;
+  3. `_storyPublic` (lo que ve la app) → recorta al tope vigente; el panel recibe además `bonusPctNow`;
+  4. `limits.bonusMaxPct` de `GET /api/admin/stories` → el tope vigente (+ `bonusCap`);
+  5. `_getActivePromoBonus` (tope de LECTURA) → historia: tope vigente; lo demás EXACTAMENTE como estaba;
+  6. `claimAutoPromoPercent` y `_peekLoteBonusAmount` → **antes no recortaban nada** (el bono nacía ≤ 30 y alcanzaba); ahora un
+     bono de historia rinde `min(% guardado, tope leído en ese momento)` en los dos (`_storyBonusEffPct`), así la previa que compite
+     con el bono general y la reserva ven el mismo %;
+  7. modelo `Story.bonusPct` `max: 30` → `max: 100` (máximo absoluto; el tope real lo pone el server);
+  8. panel: campo `stBonusPct` (nace con `max="30"`, lo sube el valor del server) y textos.
+- **OJO — corrección a un supuesto del pedido:** los LOTES no tienen (ni tuvieron) el tope de 30%: `_getActivePromoBonus` los exceptúa
+  ("los configura un agente a mano") y el alta de un lote acepta hasta 200%. Un lote común de 50% se aplica al 50% antes y después de
+  este cambio (medido en `main` y en la rama: mismo resultado). NO se les agregó un tope: sería cambiar plata que nadie pidió.
+- **Bajar el tope:** manda siempre al aplicar. Los bonos ya reclamados con más % se aplican recortados (el guardado no se reescribe:
+  si el tope vuelve a subir, rinden otra vez lo guardado); las historias publicadas con más % quedan pero se reclaman y aplican
+  recortadas. El panel lo dice y, al guardar, avisa cuántas quedaron por encima (`overCap`). Su texto / imagen "en 1 toque" / aviso
+  ya enviado siguen mostrando el % viejo: pausarlas y publicar una nueva.
+- **Interacciones revisadas:** (a) bono general #224 y lotes: previa y reserva usan `_storyBonusEffPct` ⇒ mismo %; e2e: general 40%
+  vs historia con tope 50 gana la historia, con tope 20 gana el general y el de historia no se consume (manual y banco). (b)
+  `_storyBonusBlocker` sin cambios (la regla no depende del 30); el reclamo compara con el % recortado y `_storyBonusReconcile`
+  compara contra lo que NO es historia lo que el bono rinde hoy (`pctEff`), y entre bonos de historia el % guardado (determinístico).
+  (c) **tope en pesos — decisión tomada, la más conservadora y SIN regla nueva:** al bono de historia le sigue rigiendo el tope global
+  de los bonos de lote (#172: el % completo hasta `firstCapARS`, de fábrica $5.000, y el resto de la carga al `firstExcessPct`, 20%).
+  Historia 50% + carga $10.000 = $3.500 (no $5.000). Historia 100% + carga $10.000 = $6.000. **Queda para el dueño:** si quiere que
+  un bono de historia grande rinda el % completo sobre toda la carga hay que darle un tope propio (no se hizo). (d) rollover
+  `bonoAuto`, `_giftMeta` y las references: sin cambios (los caminos de carga no se tocaron). (e) historias automáticas: siguen sin bono.
+- **Panel:** card "🎚️ Tope del bono de historia (%)" en 📽️ Historias (valor actual, 1–100, texto "de fábrica 30; con más de 30
+  supera el tope de los demás bonos automáticos", qué pasa al bajarlo), `confirm` al guardar más de 30 y al bajarlo; el alta valida
+  contra el tope vigente y el `confirm` de publicar avisa si el bono pasa de 30. admin-sw v106 → v107.
+- **Límites conocidos:** (1) si el tope cambia en los milisegundos entre la previa y la reserva de una misma carga, la previa pudo
+  comparar con el % viejo: nunca se suman dos bonos, a lo sumo esa carga lleva el menor. (2) Con la base sin contestar en plena carga
+  el bono de historia rinde 30 aunque el tope sea mayor (lado seguro para la casa). (3) Un bono de historia de más de 30 reemplaza un
+  lote / ruleta % automático MENOR de una carga (regla de siempre, ahora con más rango); si después se baja el tope, ese cliente se
+  queda con el de historia recortado. (4) El cambio de tope queda en el log y en `updatedBy` / `updatedAt`; no hay historial.
+- **Verificación:** `node --check`; `check-tdz`; sin `function` duplicadas; los 25 `scripts/test-*.js` exit 0 (`test-stories.js`
+  211 verificaciones, sección 10 nueva con 9 mutaciones); e2e con server real (mongod en memoria + JUGAYGANA falsa, 127.0.0.1): 19
+  de 19, y con la llave `stories` apagada el guion base (cargas manuales y por banco, lote 50%, bono general) da un resultado
+  byte a byte idéntico al de `main`.
+- **Archivos:** `server.js` (bloque #237 + 3 lectores de fuera), `src/models/Story.js`, `src/services/storyAutopilot.js` (comentario),
+  `public/adminprivado2026/{index.html,admin.js}`, `public/admin-sw.js`, `scripts/test-{stories,datos-ia,auto-notices}.js`,
+  `CLAUDE.md`, `docs/ARCHITECTURE.md`.
 
 ## Sesión 2026-12-05
 

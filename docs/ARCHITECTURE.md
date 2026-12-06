@@ -1589,7 +1589,7 @@ para MOSTRAR historias; la plata (reclamo y aplicación del bono) la lee sin mem
 - No agregar un hook del bono de historia en las cargas ni un `User.storyBonus`: se sumaría con el PromoBonus.
 - El tope del bono de historia es configurable (§15.3b): de fábrica 30, máximo absoluto 100 (`STORY_BONUS_CAP_DEFAULT` /
   `STORY_BONUS_CAP_MAX` + `max` del modelo). Cambiar cualquiera de los dos es decisión del owner. Un lector nuevo de un PromoBonus
-  de historia usa `_storyBonusEffPct(pb)`, nunca `pb.percent` directo; y no cachear `getStoryBonusCap()`.
+  de historia usa `_storyBonusEffPct(pb)`, nunca `pb.percent` directo; y no cachear `getStoryBonusCap()` en caminos de plata (alta, reclamo, carga); para MOSTRAR en la app está `_storyBonusCapShown()` (memoria de 20 s por instancia, #241b).
 - No reemplazar `featureFlags.isOnFresh` por `isOn` en el reclamo ni en `_storyBonusUsable`, ni sacar la reconciliación de
   después del `create`: son los dos arreglos de plata de #237b.
 - `StoryView.createdAt` no lleva `index:true` (anularía el TTL). No guardar bytes de imagen dentro de `Story`.

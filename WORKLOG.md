@@ -9,8 +9,16 @@
 ## Sesión 2026-12-06
 
 ### 241. 🎚️ Tope del bono de historia CONFIGURABLE (de fábrica 30, de 1 a 100) — admin-sw v107
-**Estado: rama `story-cap` (worktree aparte), SIN commit — falta la auditoría independiente antes de `main`. No toca `platform.js`,
-`jugaygana.js`, la PWA ni los dos caminos de carga.**
+**Estado: en `main`, con auditoría independiente (sin hallazgos altos ni medios). No toca `platform.js` ni `jugaygana.js`.**
+
+**#241b — ajustes de la auditoría (todos bajos):** el tope para MOSTRAR en la app (`/api/stories/public` y `/active`) va con memoria
+de 20 s (`_storyBonusCapShown`; antes cada pedido público leía la base) — los caminos de plata siguen leyendo sin memoria; las
+respuestas de alta / edición de una historia devuelven `bonusPctNow` con el tope vigente (caían a 30); el error "no se pudo confirmar
+el guardado" ya no dice "probá de nuevo" (el valor pudo haber quedado guardado); el `confirm` de BAJAR el tope avisa que quien
+reemplazó un bono menor por el de historia se queda con el recortado. **Límites conocidos:** (1) si el tope cambia entre el cálculo
+previo y la reserva de una misma carga, esa carga puede llevar el bono menor (nunca dos, nunca de más); (2) solo queda el último
+cambio del tope (`updatedBy` / `updatedAt` + log), sin historial; (3) al bono de historia le rige el tope en pesos global de los
+lotes (% completo hasta `firstCapARS`, resto al `firstExcessPct`): historia 100% con carga de $10.000 = +$6.000.
 
 **Decisión del dueño (2026-12-06, textual):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero
 de base q este tope 30%". Solo cambia el tope del BONO DE HISTORIA; el 30% del resto de lo automático no se toca.

@@ -17603,7 +17603,7 @@ async function saveStoryBonusCap() {
     if (pct > 30) {
         if (!confirm('Vas a dejar el tope del bono de historia en ' + pct + '%.\n\n⚠️ Es MÁS de 30%: una historia va a poder dar un bono mayor que el tope de todos los demás bonos automáticos (que siguen en 30%).\n\n¿Confirmás?')) return;
         body.confirmOver30 = true;
-    } else if (pct < cur && !confirm('Vas a BAJAR el tope del bono de historia de ' + cur + '% a ' + pct + '%.\n\nLos bonos ya reclamados con un % mayor se van a aplicar recortados a ' + pct + '%, y las historias ya publicadas con más % quedan publicadas pero rinden ' + pct + '%.\n\n¿Confirmás?')) return;
+    } else if (pct < cur && !confirm('Vas a BAJAR el tope del bono de historia de ' + cur + '% a ' + pct + '%.\n\nLos bonos ya reclamados con un % mayor se van a aplicar recortados a ' + pct + '%, y las historias ya publicadas con más % quedan publicadas pero rinden ' + pct + '%.\n\nOjo: un cliente que reemplazó un bono menor (de un lote) por el de historia se queda con el de historia recortado; el otro no vuelve.\n\n¿Confirmás?')) return;
     const btn = document.getElementById('stCapBtn'); if (btn) btn.disabled = true;
     try {
         const r = await authFetch('/api/admin/stories/bonus-cap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

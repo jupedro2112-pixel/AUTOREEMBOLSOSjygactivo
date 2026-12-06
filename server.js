@@ -28000,7 +28000,15 @@ function _storyAdminView(s, bonus, cap) {
 // Historias vigentes, con 20 s de memoria por instancia (las piden todos los clientes al abrir la app). Un cambio hecho en otra
 // instancia tarda como mucho esos 20 s en verse; el vencimiento y la ventana del bono se evalúan en cada respuesta.
 let _storiesActiveCache = { at: 0, items: [] };
-function _storiesBust() { _storiesActiveCache = { at: 0, items: [] }; }
+function _storiesBust() { _storiesActiveCache = { at: 0, items: [] }; _storyCapShown = { at: 0, pct: STORY_BONUS_CAP_DEFAULT }; }
+// #241b (auditoría): el tope para MOSTRAR (rutas de la app, una de ellas sin sesión) va con memoria de 20 s, como la lista: sin
+// esto cada pedido público leía la base. Es SOLO para mostrar; los caminos de plata (alta, reclamo, carga) leen sin memoria.
+let _storyCapShown = { at: 0, pct: STORY_BONUS_CAP_DEFAULT };
+async function _storyBonusCapShown() {
+  const nowMs = Date.now();
+  if (nowMs - _storyCapShown.at >= 20000) _storyCapShown = { at: nowMs, pct: await getStoryBonusCap() };
+  return _storyCapShown.pct;
+}
 async function _storiesActiveList() {
   const nowMs = Date.now();
   if (nowMs - _storiesActiveCache.at >= 20000) {
@@ -28015,13 +28023,13 @@ app.get('/api/stories/public', _storiesGate, async (req, res) => {
   try {
     const items = await _storiesActiveList();
     res.set('Cache-Control', 'public, max-age=30');
-    const cap = await getStoryBonusCap();
+    const cap = await _storyBonusCapShown();
     res.json({ items: items.slice(0, 12).map((s) => _storyPublic(s, cap)) });
   } catch (e) { logger.warn(`[stories] public: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.get('/api/stories/active', _storiesGate, authMiddleware, async (req, res) => {
   try {
-    const cap = await getStoryBonusCap();
+    const cap = await _storyBonusCapShown();
     const items = (await _storiesActiveList()).map((s) => _storyPublic(s, cap));
     // Qué bonos de las historias vigentes ya reclamó ESTE cliente (para que el botón no ofrezca lo que ya tiene). Una consulta
     // por `id` (índice único) y solo si hay alguna historia con bono vigente.
@@ -28346,8 +28354,9 @@ app.post('/api/admin/stories/bonus-cap', _storiesAdminMw, async (req, res) => {
     if (pct > STORY_BONUS_CAP_DEFAULT && b.confirmOver30 !== true) return res.status(400).json({ error: `Un tope mayor a ${STORY_BONUS_CAP_DEFAULT}% supera el tope de los demás bonos automáticos: hay que confirmarlo.`, code: 'CONFIRM_OVER_30' });
     const before = await _storyBonusCapRead();
     if (!(await setConfig(STORY_BONUS_CAP_KEY, { pct, updatedBy: String(req.user.username || ''), updatedAt: new Date().toISOString() }))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
-    const after = await _storyBonusCapRead();
-    if (after.pct !== pct) return res.status(500).json({ error: 'No se pudo confirmar el guardado. Probá de nuevo.' });
+    _storiesBust();
+    let after = null; try { after = await _storyBonusCapRead(); } catch (_) {}
+    if (!after || after.pct !== pct) return res.status(500).json({ error: 'No se pudo confirmar el guardado: recargá la página y mirá el tope vigente antes de volver a guardar.' });
     logger.info(`[stories] tope del bono de historia: ${before.pct}% → ${pct}% (por ${req.user.username})`);
     let overCap = 0; try { overCap = await _storyBonusOverCap(pct); } catch (_) {}
     res.json({ success: true, bonusCap: _storyBonusCapView(after), before: before.pct, overCap });
@@ -28437,7 +28446,7 @@ app.post('/api/admin/stories', _storiesAdminMw, async (req, res) => {
         }, 50);
       } else pushSkipped = true;
     }
-    res.json({ success: true, story: _storyAdminView(doc.toObject ? doc.toObject() : doc), pushSkipped });
+    res.json({ success: true, story: _storyAdminView(doc.toObject ? doc.toObject() : doc, undefined, await getStoryBonusCap()), pushSkipped });
   } catch (e) { logger.warn(`[stories] publicar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.patch('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
@@ -28467,7 +28476,7 @@ app.patch('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {
     let bonusCancelled = 0;
     if (pausing && Number(doc.bonusPct) > 0) bonusCancelled = await _storyBonusSweep(doc.id, 'pausa ' + doc.id);
     if (bonusCancelled) logger.info(`[stories] ${req.user.username} pausó ${doc.id}: ${bonusCancelled} bonos sin usar dados de baja`);
-    res.json({ success: true, story: _storyAdminView(doc), bonusCancelled });
+    res.json({ success: true, story: _storyAdminView(doc, undefined, await getStoryBonusCap()), bonusCancelled });
   } catch (e) { logger.warn(`[stories] editar: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.delete('/api/admin/stories/:id', _storiesAdminMw, async (req, res) => {

@@ -325,10 +325,12 @@ const mut = (a, b) => { if (!BLOCK.includes(a)) throw new Error('mutación sin b
     // la instancia que recibe el apagado corta lo pendiente en la base
     const d = await pilot(); await d.I1.X._apTick(); d.W.NotifBatch.rows.push({ id: 'manual', sentBy: 'jefe', sentAt: new Date(), isPublic: false, sendDone: false, recipients: [{ userId: 'u1', delivery: null }, { userId: 'u2', delivery: null }] });
     d.W.NotifBatch.rows.find((x) => x.sentBy === 'sistema:piloto').recipients[0].delivery = 'push';
+    // #238c (N1): 12 días FUTUROS salteados a mano no pueden tapar la fila de hoy (antes ocupaban el cupo y el corte no tocaba nada)
+    const apRow = d.W.AutoNoticeLog.rows[0]; for (let i = 1; i <= 12; i++) d.W.AutoNoticeLog.rows.unshift({ key: 'ap-fut' + i, feature: 'autopilot', kind: 'send', status: 'skipped', dayKey: new Date(Date.now() + i * 86400000 - 3 * 3600000).toISOString().slice(0, 10), batchIds: [] });
     const before = pend(d.W); d.W.flags.autopilot = false;
     await d.I2.hooks[0]({ changed: ['autopilot'], after: { autopilot: false } }, 'jefe');
     const pb = d.W.NotifBatch.rows.find((x) => x.sentBy === 'sistema:piloto');
-    t('freno: apagar la llave CORTA en la base los destinatarios pendientes del piloto (los entregados y los lotes a mano no se tocan)', before > 50 && pend(d.W) === 2 && pb.recipients[0].delivery === 'push' && pb.recipients.slice(1).every((r) => r.delivery === 'cut') && d.W.AutoNoticeLog.rows[0].status === 'cut' && /jefe/.test(d.W.AutoNoticeLog.rows[0].reason));
+    t('freno: apagar la llave CORTA en la base los destinatarios pendientes del piloto (los entregados y los lotes a mano no se tocan)', before > 50 && pend(d.W) === 2 && pb.recipients[0].delivery === 'push' && pb.recipients.slice(1).every((r) => r.delivery === 'cut') && apRow.key && d.W.AutoNoticeLog.rows.find((x) => x.key === apRow.key).status === 'cut' && /jefe/.test(d.W.AutoNoticeLog.rows.find((x) => x.key === apRow.key).reason));
     { const k = await pilot(); await k.I1.X._apTick(); k.W.flags.autopilot = false; k.W.cutFails = 2; const n = await k.I1.X._anCut('autopilot', 'prueba');
       t('freno: un intento de corte que se cuelga se abandona y se reintenta (con tope de tiempo por intento)', n === 1 && pend(k.W) === 0 && k.W.cutTries === 4 && /maxTimeMS: AN_CUT_TRY_MS/.test(BLOCK));
       const k2 = await pilot(); await k2.I1.X._apTick(); k2.W.cutFails = 99; const n2 = await k2.I1.X._anCut('autopilot', 'prueba');

@@ -9,7 +9,16 @@
 ## Sesión 2026-12-05
 
 ### 238b / 239b. 🛠️ Correcciones de la auditoría del Centro de avisos y el Piloto (H1–H12) — admin-sw v106
-**Estado: rama `fase2-t6`, sobre el resguardo `2406d57`, SIN commitear esta ronda. No toca `platform.js`, `jugaygana.js`, la PWA ni el motor de lotes.**
+**Estado: en `main`, auditada dos veces. No toca `platform.js`, `jugaygana.js`, la PWA ni el motor de lotes.**
+
+**#238c — 2ª pasada del auditor (visto bueno para `main` con las llaves apagadas):** (N1, MEDIA) `_anRowBatchIds` buscaba filas sin tope
+superior de fecha y con `limit(10)`: con 10 o más días FUTUROS salteados a mano, la fila de hoy quedaba afuera y apagar la llave no
+cortaba el lote en curso (medido: salieron 1.000 de 1.000). Ahora filtra de hace 2 días a hoy y ordena lo más nuevo primero (igual en
+`_anCutStats`); test con 12 días futuros salteados. (B1) cuando un motor no consigue el turno de envío queda una línea en el log.
+**Límites conocidos, sin corregir:** el recuento antes de cada lote agrega todos los lotes del mes (hasta 20 veces por día con el piloto
+prendido todo el mes: si la consulta pasa los 20 s el envío FRENA a medias, lado seguro — mirar el registro las primeras semanas); si el
+otro motor tiene el turno durante TODA la ventana horaria, ese día el que esperaba no manda (queda solo en el log); "Armar ahora" de la
+Revisión semanal que falla después de contestar deja al panel diciendo "todavía no terminó".
 - **H1 — "1 lote por cliente por día" no se cumplía mientras se goteaba** (el tope se miraba una vez al empezar; medido por el
   auditor: 150 de 150 clientes con dos lotes automáticos el mismo día). Dos arreglos: (1) **turno único de envío** — fila única
   `slot-send` en `AutoNoticeLog`: en todo momento hay a lo sumo UN envío automático en curso entre el piloto, el recorrido y todas
@@ -111,7 +120,7 @@
   (memoria de 30 s). Rutas 404 `FEATURE_OFF`. Nada más.
 
 ### 237b. 🛠️ Correcciones de la auditoría de Historias (H1–H7) — PWA v86 · admin-sw v104
-**Estado: rama `fase2-t5`, sobre el resguardo `7516be3`, SIN commitear. No toca `platform.js` ni `jugaygana.js`.**
+**Estado: en `main` (`5565b25`). No toca `platform.js` ni `jugaygana.js`.**
 - **H1 (plata) — dos reclamos a la vez dejaban DOS bonos activos** (dos historias con bono; el auditor midió 6 de 8 con dos
   instancias y los dos se usaron en dos cargas). Ahora cada reclamo, con su bono ya guardado, **reconcilia**
   (`_storyBonusReconcile`): relee los activos del cliente y aplica una regla fija — entre bonos de historia gana el de mayor %
@@ -149,7 +158,7 @@
   momento: apagar y volver a prender en menos de ~70 s ya no da de baja bonos legítimos; (N2) en una carrera de reclamos, el bono
   perdedor de historia se BORRA en vez de quedar `expired` (el cliente puede volver a reclamar esa historia); (N3) el cinturón de
   las cargas reconoce "bono de historia" por código `historia` + id `st-…` (`_storyBonusIsStory`), no solo por el código.
-**Estado: rama `fase2-t5`, SIN commitear, pendiente de auditoría. No toca `platform.js` ni `jugaygana.js` ni ningún flujo de carga.**
+**Estado: en `main` (`5565b25`), auditada dos veces. No toca `platform.js` ni `jugaygana.js` ni ningún flujo de carga.**
 - **Qué es:** historias estilo Instagram en la app (botón "Historias" del header + anillo en el ingreso + visor a pantalla completa
   con reacciones). Las publica el admin general desde **📽️ Historias**; **📖 Cronograma historias** publica solas 5 historias de
   SERVICIO por día (cómo cargar, retirar, reembolsos, soporte…), con llave PROPIA también apagada.

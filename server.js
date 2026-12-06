@@ -28710,14 +28710,16 @@ async function _anCut(feature, why) {
 }
 // Ids de los lotes anotados en las filas recientes (hoy y ayer) de la función.
 async function _anRowBatchIds(feature) {
-  const since = _schedArtKey(new Date(Date.now() - 2 * 86400000));
-  const rows = await AutoNoticeLog.find({ feature, kind: 'send', dayKey: { $gte: since } }).select('batchIds').limit(10).maxTimeMS(AN_QUERY_MS).lean();
+  // #238c (2ª auditoría, N1): solo de hace 2 días a HOY y los más nuevos primero. Sin tope superior, las filas "salteado a mano" de
+  // días futuros (se crean hasta fin del mes siguiente) ocupaban el cupo, la fila de hoy quedaba afuera y el corte no tocaba nada.
+  const since = _schedArtKey(new Date(Date.now() - 2 * 86400000)), until = _schedArtKey(new Date());
+  const rows = await AutoNoticeLog.find({ feature, kind: 'send', dayKey: { $gte: since, $lte: until } }).select('batchIds').sort({ dayKey: -1 }).limit(10).maxTimeMS(AN_QUERY_MS).lean();
   return [...new Set(rows.flatMap((r) => r.batchIds || []))];
 }
 // Que el registro diga la verdad de un día cortado: de lo planeado, cuánto se procesó, cuánto se cortó y cuánto no llegó a un lote.
 async function _anCutStats(feature) {
   const since = _schedArtKey(new Date(Date.now() - 2 * 86400000));
-  const rows = await AutoNoticeLog.find({ feature, kind: 'send', status: 'cut', dayKey: { $gte: since } }).select('key batchIds planned').limit(5).maxTimeMS(AN_QUERY_MS).lean();
+  const rows = await AutoNoticeLog.find({ feature, kind: 'send', status: 'cut', dayKey: { $gte: since, $lte: _schedArtKey(new Date()) } }).select('key batchIds planned').sort({ dayKey: -1 }).limit(5).maxTimeMS(AN_QUERY_MS).lean();
   for (const r of rows) {
     const o = { done: 0, cut: 0, inFlight: 0, notCreated: 0, at: new Date() }; let total = 0;
     if ((r.batchIds || []).length) {
@@ -28924,6 +28926,7 @@ async function _apTick(opts) {
     if (await AutoNoticeLog.findOne({ key }).select('key').maxTimeMS(AN_QUERY_MS).lean()) { _apDoneDay = today; return { skipped: 'claimed' }; }
     // Primero el turno de envío (si el recorrido u otra instancia está mandando, se prueba en el próximo pase), después el día.
     slot = await _anSlotTake(holder, 'autopilot', today);
+    if (!slot) logger.info('[piloto] turno de envío ocupado (otro envío automático en curso): se reintenta en el próximo pase'); // #238c (B1): que quede rastro
     if (!slot) return { skipped: 'busy' };
     if (!(await _anClaim(key, 'autopilot', today, by))) { _apDoneDay = today; return { skipped: 'claimed' }; }
     _apDoneDay = today;
@@ -29040,6 +29043,7 @@ async function _ncJourneyTick(opts) {
     if (!cfg.journeyAuto) return { skipped: 'auto_off' };
     if (await AutoNoticeLog.findOne({ key }).select('key').maxTimeMS(AN_QUERY_MS).lean()) { _ncDoneDay = today; return { skipped: 'claimed' }; }
     slot = await _anSlotTake(holder, 'notifCenter', today);
+    if (!slot) logger.info('[centro-avisos] turno de envío ocupado (otro envío automático en curso): se reintenta en el próximo pase'); // #238c (B1)
     if (!slot) return { skipped: 'busy' };
     if (!(await _anClaim(key, 'notifCenter', today, by))) { _ncDoneDay = today; return { skipped: 'claimed' }; }
     _ncDoneDay = today;

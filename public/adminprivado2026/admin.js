@@ -6646,6 +6646,7 @@ async function loadBanksConfigSection() {
     loadBanks();       // #202 bancos automáticos (cargas / retiros / cuenta que ve el cliente)
     loadHgcashConfig();
     loadFinproCard();  // #202 Finpro (modo + cuentas)
+    loadPepepayCard(); // #243 PEPEPAY (se esconde con la llave apagada)
     loadBankRotation(); // #207 rotación automática
 }
 async function loadCBUConfigOnly() {
@@ -6935,6 +6936,9 @@ window.deleteHgcashAccount = deleteHgcashAccount; window.activateHgcashAccount =
 // #194 etiqueta de la cuenta hgcash por la que entró/salió un movimiento (verde = la cuenta en uso).
 function _hgAccountTag(m) {
     const acc = m && m.hgAccount;
+    if (m && m.provider === 'pepepay') { // #243
+        return ' <span style="font-size:9px;padding:1px 4px;border-radius:5px;background:rgba(76,217,100,0.18);color:' + (acc && acc.active ? '#66ff99' : '#4cd964') + ';font-weight:700;" title="PEPEPAY' + (acc ? ' · cuenta ' + escapeHtml(acc.label) + (acc.active ? ' (en uso)' : '') : ' · cuenta no identificada') + '">PEPEPAY' + (acc ? ' · ' + escapeHtml(acc.label) : '') + '</span>';
+    }
     if (m && m.provider === 'finpro') { // #202
         const src = _finproSourceLabel(m);
         return ' <span style="font-size:9px;padding:1px 4px;border-radius:5px;background:rgba(179,136,255,0.22);color:' + (acc && acc.active ? '#66ff99' : '#b388ff') + ';font-weight:700;" title="Finpro' + (acc ? ' · cuenta ' + escapeHtml(acc.label) + (acc.active ? ' (en uso)' : ' (respaldo)') : '') + (src === 'webhook' ? ' · llegó sola por el webhook' : (src === 'verif.' ? ' · verificada por comprobante' : '')) + '">Finpro' + (acc ? ' · ' + escapeHtml(acc.label) : '') + '</span>';
@@ -6943,6 +6947,149 @@ function _hgAccountTag(m) {
     return ' <span style="font-size:9px;padding:1px 4px;border-radius:5px;background:rgba(212,175,55,0.15);color:' + (acc.active ? '#66ff99' : '#d4af37') + ';font-weight:700;" title="' + (acc.active ? 'cuenta hgcash en uso' : 'otra cuenta hgcash cargada') + '">' + escapeHtml(acc.label) + '</span>';
 }
 window._hgAccountTag = _hgAccountTag;
+
+// ====== #243 PEPEPAY (tercer banco con API, hasta 3 cuentas; llave `pepepay`) ======
+// Tarjeta en 🏛️ Bancos — Configuración. Sin la llave el server contesta 404 FEATURE_OFF y la tarjeta se esconde.
+let _ppState = null;
+function _ppShow(on) {
+    const h = document.getElementById('pepepayHeader'), f = document.getElementById('pepepayForm');
+    if (h) h.style.display = on ? '' : 'none'; if (f) f.style.display = on ? '' : 'none';
+}
+function _ppMsg(id, txt, ok) { const el = document.getElementById(id); if (el) { el.textContent = txt || ''; el.style.color = ok === false ? '#ff6b6b' : (ok ? '#66ff99' : '#aaa'); } }
+async function loadPepepayCard() {
+    try {
+        const r = await authFetch('/api/admin/pepepay/config');
+        if (!r.ok) { _ppShow(false); return; }
+        const j = await r.json(); _ppState = j; _ppShow(true);
+        const en = document.getElementById('pepepayEnabled'), md = document.getElementById('pepepayMode'), im = document.getElementById('pepepayIncomingMode');
+        if (en) { en.checked = !!j.enabled; en.disabled = !j.canEdit; }
+        if (md) { md.value = j.mode === 'auto' ? 'auto' : 'shadow'; md.disabled = !j.canEdit; }
+        if (im) im.value = j.incomingMode === 'active' ? 'active' : 'all';
+        const cfgBox = document.getElementById('pepepayCfgBox'); if (cfgBox) cfgBox.style.display = j.canEdit ? '' : 'none';
+        const nb = document.getElementById('ppAccNewBtn'); if (nb) nb.style.display = j.canEdit && (j.accounts || []).length < (j.max || 3) ? '' : 'none';
+        const wu = document.getElementById('pepepayWebhookUrl'); if (wu) wu.textContent = j.webhookUrl || '…';
+        const st = document.getElementById('pepepayStatusLine');
+        if (st) st.innerHTML = (j.enabled ? '<b style="color:#66ff99;">🟢 Recibiendo cargas</b> · modo <b>' + (j.mode === 'auto' ? '⚡ automático' : '🕶️ sombra') + '</b>' : '<b>⚪ Cargas por PEPEPAY apagadas</b>')
+            + ' · ' + (j.accounts || []).length + ' cuenta(s)' + (j.decryptError ? ' · <b style="color:#ff6b6b;">⚠️ credenciales que no se pueden descifrar: recargalas</b>' : '');
+        _ppRenderAccounts(j);
+    } catch (_) { _ppShow(false); }
+}
+function _ppRenderAccounts(j) {
+    const box = document.getElementById('pepepayAccountsList'); if (!box) return;
+    const list = j.accounts || [];
+    if (!list.length) { box.innerHTML = '<span style="color:#aaa;">Todavía no hay cuentas cargadas.</span>'; return; }
+    box.innerHTML = list.map((a) => {
+        const k = escapeHtml(a.key);
+        return '<div style="padding:8px 10px;margin:6px 0;border:1px solid ' + (a.active ? 'rgba(102,255,153,.5)' : 'rgba(255,255,255,.1)') + ';border-radius:8px;">'
+            + '<b>' + escapeHtml(a.label) + '</b>' + (a.active ? ' <span style="color:#66ff99;font-weight:700;">● EN USO</span>' : '')
+            + (a.receives ? ' <span style="color:#66ff99;">· carga sola</span>' : ' <span style="color:#ffb347;">· NO carga sola' + (a.incomingEnabled ? ' (solo la en uso)' : ' (pausada)') + '</span>')
+            + '<br>CVU <code>' + escapeHtml(a.cvu || '—') + '</code>' + (a.alias ? ' · alias <code>' + escapeHtml(a.alias) + '</code>' : '') + ' · titular ' + escapeHtml(a.titular || a.holder || '—')
+            + '<br><span style="color:#aaa;">Client ID …' + escapeHtml(a.clientIdLast4 || '—') + ' · secret …' + escapeHtml(a.clientSecretLast4 || '—') + ' · frase del webhook ' + (a.hasWebhookSecret ? '…' + escapeHtml(a.webhookSecretLast4 || '') : '<b style="color:#ff6b6b;">FALTA (sus avisos se rechazan)</b>') + (a.baseUrl ? ' · URL ' + escapeHtml(a.baseUrl) : '') + '</span>'
+            + '<span id="ppBal_' + k + '" style="margin-left:6px;"></span>'
+            + '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;">'
+            + (a.active ? '' : '<button class="btn btn-sm" data-pp-act="activate" data-pp-key="' + k + '">✅ Poner en uso</button>')
+            + '<button class="btn btn-sm" data-pp-act="incoming" data-pp-key="' + k + '" data-pp-on="' + (a.incomingEnabled ? '0' : '1') + '">' + (a.incomingEnabled ? '⏸️ Pausar cargas' : '▶️ Reanudar cargas') + '</button>'
+            + (j.canEdit ? '<button class="btn btn-sm" data-pp-act="edit" data-pp-key="' + k + '">✏️ Editar</button><button class="btn btn-sm" data-pp-act="delete" data-pp-key="' + k + '" style="background:#7a1010;color:#fff;">🗑️ Borrar</button>' : '')
+            + '</div></div>';
+    }).join('');
+}
+document.addEventListener('click', (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('[data-pp-act]') : null; if (!b) return;
+    const key = b.dataset.ppKey, act = b.dataset.ppAct;
+    if (act === 'activate') pepepayActivate(key);
+    else if (act === 'incoming') pepepaySetIncoming(key, b.dataset.ppOn === '1');
+    else if (act === 'edit') ppAccEdit(key);
+    else if (act === 'delete') pepepayDeleteAccount(key);
+});
+async function _ppPost(url, body, method) {
+    const r = await authFetch(url, { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    let j = {}; try { j = await r.json(); } catch (_) {}
+    return { ok: r.ok, j };
+}
+function _ppWarn(j) { (j.warnings || []).forEach((w) => showToast(w, 'warning')); }
+async function savePepepayConfig() {
+    const en = document.getElementById('pepepayEnabled'), md = document.getElementById('pepepayMode');
+    if (en.checked && md.value === 'auto' && !confirm('Modo AUTOMÁTICO: las transferencias de PEPEPAY que coincidan con un comprobante se acreditan SOLAS. ¿Seguro?')) return;
+    _ppMsg('pepepayCfgMsg', 'Guardando…');
+    const { ok, j } = await _ppPost('/api/admin/pepepay/config', { enabled: !!en.checked, mode: md.value });
+    if (!ok) { _ppMsg('pepepayCfgMsg', j.error || 'No se pudo guardar', false); return; }
+    _ppMsg('pepepayCfgMsg', 'Guardado', true); _ppWarn(j); loadPepepayCard();
+}
+async function savePepepayIncomingMode() {
+    const v = document.getElementById('pepepayIncomingMode').value;
+    const { ok, j } = await _ppPost('/api/admin/pepepay/accounts/incoming-mode', { mode: v });
+    if (!ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+    _ppWarn(j); showToast('Listo', 'success'); loadPepepayCard();
+}
+async function pepepayActivate(key) {
+    const { ok, j } = await _ppPost('/api/admin/pepepay/accounts/' + encodeURIComponent(key) + '/activate');
+    if (!ok) { showToast(j.error || 'No se pudo', 'error'); return; }
+    _ppWarn(j); showToast('Cuenta PEPEPAY en uso: ' + (j.label || key), 'success'); loadPepepayCard();
+}
+async function pepepaySetIncoming(key, on) {
+    const { ok, j } = await _ppPost('/api/admin/pepepay/accounts/' + encodeURIComponent(key) + '/incoming', { enabled: !!on });
+    if (!ok) { showToast(j.error || 'No se pudo', 'error'); return; }
+    _ppWarn(j); showToast((on ? 'Cargas reanudadas: ' : 'Cargas pausadas: ') + (j.label || key), 'success'); loadPepepayCard();
+}
+async function pepepayDeleteAccount(key) {
+    if (!confirm('¿Borrar esta cuenta PEPEPAY del panel? Sus transferencias dejan de entrar solas.')) return;
+    const { ok, j } = await _ppPost('/api/admin/pepepay/accounts/' + encodeURIComponent(key), null, 'DELETE');
+    if (!ok) { showToast(j.error || 'No se pudo borrar', 'error'); return; }
+    showToast('Cuenta borrada', 'success'); loadPepepayCard();
+}
+function _ppEditorFill(a) {
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+    set('ppAccKey', a ? a.key : ''); set('ppAccLabel', a ? a.label : ''); set('ppAccTitular', a ? a.titular : ''); set('ppAccBaseUrl', a ? a.baseUrl : '');
+    set('ppAccClientId', ''); set('ppAccClientSecret', ''); set('ppAccWebhookSecret', '');
+    _ppMsg('ppAccMsg', a ? 'Editando "' + a.label + '": dejá vacíos los secretos que no cambian.' : '');
+    const ed = document.getElementById('pepepayAccEditor'); if (ed) ed.style.display = '';
+}
+function ppAccNew() { _ppEditorFill(null); }
+function ppAccEdit(key) { const a = ((_ppState && _ppState.accounts) || []).find((x) => x.key === key); if (a) _ppEditorFill(a); }
+function ppAccCancel() { const ed = document.getElementById('pepepayAccEditor'); if (ed) ed.style.display = 'none'; }
+async function savePepepayAccount() {
+    const v = (id) => (document.getElementById(id) || {}).value || '';
+    const body = { key: v('ppAccKey') || undefined, label: v('ppAccLabel').trim(), titular: v('ppAccTitular').trim(), baseUrl: v('ppAccBaseUrl').trim(), clientId: v('ppAccClientId').trim(), clientSecret: v('ppAccClientSecret').trim(), webhookSecret: v('ppAccWebhookSecret').trim() };
+    _ppMsg('ppAccMsg', 'Probando con PEPEPAY…');
+    const { ok, j } = await _ppPost('/api/admin/pepepay/accounts', body);
+    if (!ok) { _ppMsg('ppAccMsg', j.error || 'No se pudo guardar', false); return; }
+    _ppMsg('ppAccMsg', '✅ Guardada · CVU …' + String(j.cvu || '').slice(-6) + (j.holder ? ' · ' + j.holder : '') + (j.balance != null ? ' · saldo $' + Number(j.balance).toLocaleString('es-AR') : ''), true);
+    _ppWarn(j); ppAccCancel(); loadPepepayCard();
+}
+async function loadPepepayBalance(fresh) {
+    try {
+        const r = await authFetch('/api/admin/pepepay/balance' + (fresh ? '?fresh=1' : '')); const j = await r.json();
+        if (!r.ok) { showToast(j.error || 'No se pudo leer el saldo', 'error'); return; }
+        (j.accounts || []).forEach((a) => { const el = document.getElementById('ppBal_' + a.key); if (el) el.innerHTML = a.balance != null ? '<b style="color:#66ff99;">💰 $' + Number(a.balance).toLocaleString('es-AR') + '</b>' : '<span style="color:#ff6b6b;">' + escapeHtml(a.error || 'sin saldo') + '</span>'; });
+    } catch (_) { showToast('No se pudo leer el saldo', 'error'); }
+}
+async function loadPepepayDiag() {
+    const box = document.getElementById('pepepayDiagBox'); if (!box) return;
+    box.style.display = ''; box.textContent = 'Cargando…';
+    try {
+        const r = await authFetch('/api/admin/pepepay/diag'); const j = await r.json();
+        if (!r.ok) { box.textContent = j.error || 'Error'; return; }
+        const w = j.webhooks || {};
+        const lr = w.lastReject ? ' · último rechazo: ' + escapeHtml(w.lastReject.reason) + ' (' + escapeHtml(String(w.lastReject.at || '')) + ')' : '';
+        const calls = ((j.service && j.service.lastCalls) || []).slice(0, 10).map((c) => escapeHtml(String(c.at || '').slice(11, 19)) + ' ' + escapeHtml(c.acct || '-') + ' ' + escapeHtml(c.method) + ' ' + escapeHtml(c.path) + ' → ' + (c.ok ? '✅' : '❌ ' + escapeHtml(String(c.httpStatus)) + ' ' + escapeHtml(c.code || c.error || '')) + ' (' + Number(c.ms) + ' ms)').join('<br>');
+        const movs = (j.movements || []).map((m) => (m.direction === 'Outbound' ? '⬆️' : '⬇️') + ' $' + escapeHtml(String(m.amount)) + ' · ' + escapeHtml(m.fromName || '?') + ' · ' + escapeHtml(m.matchStatus || '') + (m.matchedUsername ? ' → ' + escapeHtml(m.matchedUsername) : '') + ' · ' + escapeHtml(m.accountLabel || m.accountKey || '') + (m.resolutionNote ? ' <span style="color:#aaa;">(' + escapeHtml(m.resolutionNote) + ')</span>' : '')).join('<br>');
+        box.innerHTML = '<b>Avisos (esta instancia):</b> recibidos ' + (w.received || 0) + ' · válidos ' + (w.accepted || 0) + ' · rechazados ' + (w.rejected || 0) + ' · entrantes ' + (w.incoming || 0) + ' · salientes ' + (w.outgoing || 0) + ' · pendientes ' + (w.pending || 0) + ' · duplicados ' + (w.duplicates || 0) + ' · con llave apagada ' + (w.off || 0) + lr
+            + '<br><b>Últimas llamadas a PEPEPAY:</b><br>' + (calls || '—') + '<br><b>Últimos movimientos:</b><br>' + (movs || '—');
+    } catch (_) { box.textContent = 'Error'; }
+}
+async function pepepayLookup() {
+    const res = document.getElementById('ppLookupResult');
+    _ppMsg('ppLookupMsg', 'Consultando…');
+    const { ok, j } = await _ppPost('/api/admin/pepepay/lookup', { coelsaId: (document.getElementById('ppLookupCoelsa') || {}).value || '' });
+    if (!ok) { _ppMsg('ppLookupMsg', j.error || 'Error', false); return; }
+    _ppMsg('ppLookupMsg', '');
+    res.style.display = '';
+    res.innerHTML = (j.results || []).map((x) => '<b>' + escapeHtml(x.account) + '</b>: ' + (x.ok ? (x.rows.length ? x.rows.map((rw) => escapeHtml(rw.createdAt || '') + ' ' + escapeHtml(rw.sign || '') + '$' + escapeHtml(String(rw.amount)) + ' · ' + escapeHtml(rw.name || '?') + ' · ' + escapeHtml(rw.type || '') + ' · ' + escapeHtml(rw.status || '') + ' · COELSA ' + escapeHtml(rw.coelsaId || '—')).join('<br>') : 'sin resultados') : '<span style="color:#ff6b6b;">' + escapeHtml(x.error || 'error') + '</span>')).join('<br><br>');
+}
+window.loadPepepayCard = loadPepepayCard; window.savePepepayConfig = savePepepayConfig; window.savePepepayIncomingMode = savePepepayIncomingMode;
+window.ppAccNew = ppAccNew; window.ppAccCancel = ppAccCancel; window.savePepepayAccount = savePepepayAccount;
+window.loadPepepayBalance = loadPepepayBalance; window.loadPepepayDiag = loadPepepayDiag; window.pepepayLookup = pepepayLookup;
+// ====== fin #243 PEPEPAY ======
 
 // ====== #202 BANCOS AUTOMÁTICOS: por dónde entran las cargas, por dónde salen los retiros y qué cuenta ve el cliente ======
 let _banksState = null;
@@ -15294,7 +15441,7 @@ function _bankRowHtml(m) {
     const ref = m.coelsaCode || m.externalId || '—';
     const open = isIn && ['pending', 'no_match', 'needs_review', 'error', 'shadow_matched'].includes(m.matchStatus);
     let estado = isIn ? hgcashStatusBadge(m.matchStatus) : (m.outKind === 'sweep' ? '<span style="background:#5a2d82;color:#fff;border-radius:9px;padding:2px 8px;font-size:10.5px;">Bajada</span>' : (m.outKind === 'payout' || m.payoutUsername ? '<span style="background:#2a6df0;color:#fff;border-radius:9px;padding:2px 8px;font-size:10.5px;">Pago a cliente</span>' : '<span style="background:#7a1010;color:#fff;border-radius:9px;padding:2px 8px;font-size:10.5px;">Salida sin origen</span>'));
-    if (isIn || m.provider === 'finpro') estado += _hgAccountTag(m); // #194/#202 banco y cuenta por la que entró
+    if (isIn || m.provider === 'finpro' || m.provider === 'pepepay') estado += _hgAccountTag(m); // #194/#202 banco y cuenta por la que entró
     if (m.status && !/done/i.test(m.status)) estado += ' <span style="font-size:10px;color:#ffb347;">(' + escapeHtml(m.status) + ')</span>';
     if (m.resolution) estado += '<br><span style="font-size:10px;color:#aaa;">No corresponde: ' + escapeHtml(m.resolutionNote || '') + ' (' + escapeHtml(m.resolvedBy || '') + ')</span>';
     else if (m.chargeError) estado += '<br><span style="color:#dc3545;font-size:10px;">' + escapeHtml(String(m.chargeError).slice(0, 70)) + '</span>';
@@ -16707,7 +16854,7 @@ async function loadFeaturesCard() {
             </label>`).join('');
         const st = document.getElementById('featuresState');
         const on = Object.keys(f).filter((k) => f[k]);
-        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias', notifCenter: 'centro de avisos', autopilot: 'piloto automático' }[k] || k)).join(', ')) : 'Todas apagadas.';
+        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias', notifCenter: 'centro de avisos', autopilot: 'piloto automático', pepepay: 'PEPEPAY' }[k] || k)).join(', ')) : 'Todas apagadas.';
     } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
 }
 async function saveFeatures() {

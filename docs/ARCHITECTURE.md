@@ -1749,3 +1749,29 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - El DNI no va en claro a logs, notas, webhooks, exports ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).
 - Límite: el DNI "por el banco" es el de quien pagó (ver WORKLOG #242, límites conocidos).
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).
+
+## 18. PEPEPAY: tercer banco con API (#243) — APAGADO de fábrica, ETAPA 1 (solo cargas entrantes)
+
+- **Llaves:** `featureFlags.pepepay` (sin ella PEPEPAY no existe: cuentas fuera de memoria, webhook 503, rutas 404 `FEATURE_OFF`) +
+  `Config['pepepay'] = { enabled, mode: 'shadow'|'auto' }` leída con `getPepepayConfig()` (con la llave apagada `enabled` es false).
+- **Archivos:** `src/services/pepepayService.js` (cliente sin estado global, recibe el `ctx` de una cuenta), bloques de `server.js`
+  `// ===== #243 PEPEPAY — núcleo` / `— webhook` / `— endpoints del panel` (cada uno con su `fin`), bloque `#243` de `admin.js`.
+- **Cuentas:** `Config['pepepayAccounts'] = { accounts:[{ key 'p1'…'p3', label, clientId/clientSecret/webhookSecret (Enc + Last4),
+  baseUrl, cvu, alias, holder, titular, cuit, bank, incomingEnabled }], activeKey, incomingMode 'all'|'active' }`, cifradas con
+  `_credEncrypt` y solo desde el panel. En memoria: `_ppAccounts` (recarga cada 15 s). Helpers: `_ppAccountByKey`, `_ppCtxFor(key)`
+  (una operación se consulta con LA cuenta que la hizo), `_ppAccountReceives`, `_ppMovementAutoOff`, `_ppAccountLabelFor`, `_ppHolderOf`.
+- **Entrantes:** webhook `POST /api/pepepay/webhook` (evento `TRANSFER`). Firma `X-Webhook-Signature-V2` obligatoria; la cuenta sale del
+  secreto que firmó (frases distintas por cuenta). `APPROVED` + `sign '+'` → `_pepepayIngestIncoming` (`movementId 'pp:<data.id>'`,
+  dedupe por COELSA, `fromKey` #152) ANTES del 200 → `hgcashMatchFromMovement`. El resto (salientes, subcuentas, desde cuentas nuestras,
+  monto ilegible) → `_pepepayIngestLedger` (`matchStatus 'ignored'`; saliente con `outKind 'unknown'` → `_alertUnknownOutbound`).
+- **Matcheo:** un movimiento `provider:'pepepay'` usa `enabled/mode` de PEPEPAY y los parámetros compartidos de la card de hgcash
+  (`_ppCfgMerge`), tanto desde el movimiento (`_bankCfgForMovement`) como desde el comprobante (`_cfgOf`). Sin cuenta identificada no
+  carga solo.
+- **Lo que NO hace todavía:** pagar retiros, ser "la cuenta que ve el cliente" (no reescribe `Config['cbu']`), entrar en la rotación
+  (#207) ni en las llaves de "🏦 Bancos automáticos". Tampoco enseña DNIs al #242 (`dniCbu.rawDocFromMovement` → banco desconocido).
+- **Trampa:** todo punto NUEVO que decida por banco (`provider === 'finpro' ? … : hgcash`) tiene que tener su rama `pepepay`; si no, un
+  movimiento de PEPEPAY se trata como de hgcash (cuentas, modo, etiquetas). Test: `node scripts/test-pepepay.js`.
+- **Etapa 2 (retiros), según la doc:** `GET /api/transfers/verify-account/{cbu|alias}` + `POST /api/transfers/execute` con `origin_id`
+  (≤ 22 alfanuméricos, idempotente: repetido = 409 `E_ORIGIN_ID_DUPLICATE`); ante timeout/5xx NO reintentar a ciegas: consultar
+  `/api/users/historical?origin_id=`. `GET /api/transfers/{bank_reference}` está deprecado (410). Resultado final por webhook
+  `TRANSFER_OUTCOME` (COMPLETED / REJECTED).

@@ -4,7 +4,71 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-06**
+> **Última actualización: 2026-12-11**
+
+## Sesión 2026-12-11
+
+### 243. 🟢 PEPEPAY — tercer banco con API, ETAPA 1: solo cargas entrantes (APAGADO de fábrica) — admin-sw v111
+
+**Pedido del owner:** sumar PEPEPAY (además de hgcash y Finpro) "para que haya más rotación de bancos". Primero en
+AUTOREEMBOLSOS; después se replica a los demás. Doc: PDF "API Externa — Documentación de integración (API básica)" v1.16.0
+(30/11/2026). Respuestas del owner: lista blanca de IPs → "no sé" (se ve en la primera llamada: `E_API_IP_NOT_ALLOWED`, el panel lo
+explica); cuenta habilitada para producción → sí.
+
+**Plan acordado en 3 etapas, todo APAGADO de fábrica y probado en Render antes de EB:**
+1. **(ESTA)** cuentas + cargas entrantes en SOMBRA. 2. Retiros (candado #219, VERIFICANDO #221, respaldo por historial con
+`origin_id`, alerta de salientes #220, webhook `TRANSFER_OUTCOME`). 3. Rotación (#207) + las tres llaves de "🏦 Bancos automáticos"
+(entrar / pagar / que lo vea el cliente). Subcuentas (un CVU por cliente): fuera de alcance por ahora.
+
+**Qué hay:**
+- `src/services/pepepayService.js` — cliente SIN estado global: cada llamada recibe el `ctx` de UNA cuenta. Token OAuth
+  (`/api/auth/login`, client_credentials) cacheado por credencial, renueva a < 120 s o ante 401 (una vez). `whoami`, `getBalance`,
+  `getWallet`, `historical` (`type[]`, `txid` = COELSA, `origin_id`), `historicalDetail`. Errores E_* con texto en castellano.
+  Firma del webhook: se EXIGE `X-Webhook-Signature-V2` (HMAC de `timestamp.cuerpo`, ±5 min); la V1 no tiene marca de tiempo.
+- Llave `featureFlags.pepepay` (🧩 Funciones nuevas) + `Config['pepepay'] = { enabled, mode }` (nace apagado y en sombra). Con la
+  llave apagada: las cuentas no se cargan en memoria, `getPepepayConfig().enabled` es false, el webhook contesta 503 sin escribir,
+  las rutas del panel dan 404 `FEATURE_OFF` y la tarjeta no se ve.
+- Hasta 3 cuentas (`Config['pepepayAccounts']`, `p1`–`p3`, cifradas con `_credEncrypt`, SOLO desde el panel). Al guardar se prueba
+  token + `whoami`: el CVU, alias y titular salen de PEPEPAY; se rechaza cuenta SUSPENDED/DEACTIVATED, CVU repetido, cambiar el
+  CVU de una cuenta existente y frase de webhook repetida (la frase IDENTIFICA la cuenta a la que entró el aviso).
+- Webhook `POST /api/pepepay/webhook`: llave → firma → (TRANSFER, APPROVED) registra el `BankMovement` (`provider:'pepepay'`,
+  `movementId 'pp:<data.id>'`, dedupe además por COELSA) ANTES de contestar 200 (si la base falla → 500 y PEPEPAY reintenta) → matcheo
+  aparte con `hgcashMatchFromMovement` (mismo pipeline, candados, bonos, bandeja y cierre). PENDING / REJECTED no se guardan.
+  Saliente → libro `ignored` + `outKind 'unknown'` + alerta #220 (en la etapa 1 la app no paga por PEPEPAY). Subcuenta, transferencia
+  desde una cuenta nuestra o monto ilegible → libro `ignored` con la nota. `TRANSFER_OUTCOME` → solo diagnóstico.
+- Puntos de decisión por banco arreglados para que PEPEPAY NO caiga en la rama de hgcash: `_bankLabel` (3 bancos),
+  `_bankCfgForMovement`, `_cfgOf` de `hgcashMatchFromComprobante` (antes un movimiento de un 3er banco heredaba el modo de hgcash),
+  `_hgMovementAutoOff` → `_ppMovementAutoOff` (sin la cuenta identificada NO carga sola), CBUs/alias propios, `_comprobanteToOurBank`,
+  `_destConsistentOk`, nota "entró por una cuenta que no está en uso", gates de los bancos prendidos, `_alertUnknownOutbound`, filtro y
+  etiqueta de la bandeja, `movLabel` del candado #219, datos para la IA, titulares propios de Sorteos y documentos propios del #242.
+- **CBU por DNI (#242): PEPEPAY NO enseña DNIs** (`dniCbu.rawDocFromMovement` lo da como "banco desconocido"). Abrirlo es una decisión
+  del owner (las defensas del #242 no se aflojan sin él). Sí cuentan como NUESTROS su CVU, alias, titular y CUIT.
+- Panel: bloque 🟢 PEPEPAY en 🏛️ Bancos — Configuración (cargas sí/no + modo, cuentas, pausar / poner en uso, saldos, diagnóstico,
+  búsqueda en el historial por COELSA) + "Solo PEPEPAY" en el filtro de la bandeja + etiqueta verde. Ver / pausar / poner en uso:
+  admin, depositor, withdrawer; credenciales, config, diagnóstico y búsqueda: solo admin general.
+- Tests: `node scripts/test-pepepay.js` (26). Se actualizaron los stubs de `test-dni-cbu` y `test-sorteos-server` y las listas de
+  llaves; los chequeos de la versión del SW del panel ahora piden "v110 o más" (antes fijaban el número exacto).
+
+**Para probar en Render (orden):** prender la llave `pepepay` → cargar la cuenta (Client ID + Client Secret + frase) → en PEPEPAY
+(Configuración de APIs → Webhooks) poner la URL que muestra la tarjeta, evento Transferencia y la MISMA frase → prender "Recibir
+cargas" en SOMBRA → transferir poco y mirar la bandeja / 🩺 Diagnóstico. Recién con eso, modo automático.
+
+**#243 — correcciones de la auditoría independiente (2026-12-11, antes de desplegar; no halló doble acreditación):**
+- Un aviso PENDING ya NO se descarta: se guarda con `status:'pending'` (no se carga ni lo asigna nadie: la bandeja exige acreditado)
+  y el APPROVED posterior lo pasa a `done` con una escritura condicional; recién ahí se matchea, una sola vez. PENDIENTE etapa 1b:
+  una reconciliación por historial para un PENDING que nunca recibe su APPROVED (hoy queda visible en la bandeja como pendiente).
+- `parseAmount` acepta solo número o "1500.00": "150.000" era 150 000 (×1000 si alguien la asignaba a mano). Otro formato = monto ilegible → libro.
+- El pagador sale SOLO de `data.from`; si falta, se pide `historicalDetail` y, mientras no se sepa, no carga solo (los datos de primer
+  nivel pueden ser NUESTRA cuenta y nos habrían anotado como pagador: #152 / #242).
+- Sin cuenta identificada → 503 (PEPEPAY reintenta). Eventos aprobados que no son TRANSFER / sin signo → quedan en el libro (`ignored`).
+- El webhook lee las cuentas si la instancia recién arrancó; parsea los bytes CRUDOS (el saneador XSS cambia nombres).
+- Saliente con id propio `pp:<id>:out`; la clave reusada (`p1`) no gana al CVU del movimiento; "cuenta nuestra" incluye el CBU que ve
+  el cliente y el CBU especial del #242.
+- Quedan sin tocar (heredados de Finpro/hgcash, anotados): emparejar por titular entre bancos, guardado de cuentas sin control de
+  concurrencia, últimos 4 de la frase visibles para depositor/withdrawer.
+
+**DECISIONES tomadas sin doc clara (revisar con datos reales):** `transaction_id` se toma como COELSA solo si tiene forma de COELSA;
+`records` del whoami como CUIT solo si son 11 dígitos; el monto se acepta también en formato AR.
 
 ## Sesión 2026-12-06
 

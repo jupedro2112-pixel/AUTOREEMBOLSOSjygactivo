@@ -405,7 +405,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
       app, featureFlags: { isOn: async (n) => { W.flagReads = (W.flagReads || 0) + 1; return n === 'dniCbu' && W.flag === true; } }, dniCbu: W.svc || D, getConfig, setConfig, User, BankMovement, Config,
       logger: { info: (m) => W.logs.push(m), warn: (m) => W.logs.push(m), error: (m) => W.logs.push(m), debug() {} },
       _emitAdminOnlyChatNote: async (uid, un, txt) => { W.notes.push([uid, un, txt]); },
-      _fpList: () => W.fp, _fpCuitOf: (a) => a.cuit || null, _fpHolderOf: (a) => a.titular || null, _fpAccountCvus: (a) => [a.fromCvu].filter(Boolean), _hgAccounts: W.hg, _digits: (s) => String(s || '').replace(/\D/g, ''),
+      _fpList: () => W.fp, _fpCuitOf: (a) => a.cuit || null, _fpHolderOf: (a) => a.titular || null, _fpAccountCvus: (a) => [a.fromCvu].filter(Boolean), _hgAccounts: W.hg, _ppAccounts: W.pp || [], _ppHolderOf: (a) => (a && (a.titular || a.holder)) || null, _digits: (s) => String(s || '').replace(/\D/g, ''),
       _fpAccountOfMovement: () => null, _fpActiveAccount: () => null, _fpEnvAccount: () => null, _fpCtx: () => undefined,
       finpro: { lookupPayerCached: async (a) => { W.lookups.push(a.cvu); return W.payer || { found: false }; } },
       authMiddleware: (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Token requerido' })),
@@ -922,7 +922,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     process.env.NODE_ENV = 'production'; Z = base({ src: depSrc }); const quiet = await Z.X._dniCbuTaken().then((x) => Array.isArray(x.cbus), () => false); const logged = Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length; await Z.X._dniCbuTaken();
     if (envBefore === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = envBefore;
     t('dependencias: si falta una función del resto de server.js, fuera de producción CORTA; en producción sigue pero lo grita en el log (una vez)', thrown === true && quiet === true && logged === 1 && Z.W.logs.filter((l) => /FALTA una dependencia/.test(l)).length === 1);
-    const DEPS = ['featureFlags', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware', '_factsCache'];
+    const DEPS = ['featureFlags', 'getConfig', 'setConfig', 'User', 'BankMovement', 'Config', 'logger', '_emitAdminOnlyChatNote', '_fpList', '_fpCuitOf', '_fpHolderOf', '_fpAccountCvus', '_hgAccounts', '_ppAccounts', '_ppHolderOf', '_digits', '_fpAccountOfMovement', '_fpActiveAccount', '_fpEnvAccount', '_fpCtx', 'finpro', 'authMiddleware', 'adminMiddleware', '_factsCache'];
     const rest = srv.replace(block, '');
     t('dependencias: todo lo que el bloque usa de server.js existe en ESTE repo (lista de la guía de réplica)', DEPS.every((d) => new RegExp('(^|\\n)\\s*(async function|function|const|let|var) ' + d.replace(/\$/g, '\\$') + '\\b|\\b' + d + '\\b[^\\n]*= require\\(|\\{[^}\\n]*\\b' + d + '\\b[^}\\n]*\\} = require\\(|\\n  ' + d + ',?\\n').test(rest)));
   }
@@ -1037,7 +1037,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const bfm = await runBf(mut(admBlock, "if (failed) { if (st)", "if (false) { if (st)"));
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
-  t('panel: versión del SW del panel v110', /CACHE_VERSION = 'v110'/.test(read('public/admin-sw.js')));
+  t('panel: versión del SW del panel v110 o más', (Number((/CACHE_VERSION = 'v(\d+)'/.exec(read('public/admin-sw.js')) || [])[1]) >= 110));
   t('PWA: no se tocó (sigue en v86 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v86'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };
   t('sin funciones duplicadas en server.js ni en admin.js', dupS(srv).length === 0 && dupS(adm).length === 0);

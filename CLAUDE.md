@@ -71,6 +71,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `src/models/{AppSession,DatosIaSnapshot}.js` — Datos IA y medidor de uso (#233, llave `datosIa`, APAGADA de fábrica). Detalle en
   `docs/ARCHITECTURE.md` §13 y §14.
 - `src/services/finproService.js` — cliente de Finpro, el SEGUNDO banco con API (#202; hgcash es el primero). Detalle en `docs/ARCHITECTURE.md` §11.
+- `src/services/pepepayService.js` + bloques `#243 PEPEPAY` de `server.js` — PEPEPAY, el TERCER banco con API (#243, llave `pepepay`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §18.
 - `src/services/platform.js` — fachada de plataforma + motor de mudanza (#197). `src/services/giroxService.js` — cliente de la
   Partner API (jugaygana.io). `src/models/PlatformMigration.js` — libro de la mudanza.
 - `server.js` (~23k líneas) — entry point. ~180 rutas, authMiddleware inline (~L2477),
@@ -273,6 +274,12 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `fpAccountKey`; `_hgMovementAutoOff(m)` ya cubre los dos bancos (seguir usándolo); un `BankMovement` sin `provider` es de hgcash; nunca se
   reenvía un lote de Finpro sin respuesta (se consulta con `_finproSyncPayout`); un texto nuevo sobre una carga usa `_bankLabel(m.provider)`.
   Las credenciales NO van en el repo. Tests: `node scripts/test-finpro-accounts.js` y `node scripts/test-finpro-webhook.js`.
+- **PEPEPAY, tercer banco (#243; APAGADO de fábrica, llave `pepepay` + `Config['pepepay']`, ETAPA 1 = solo cargas entrantes):** todo
+  punto que decide por banco (`provider === 'finpro' ? … : hgcash`) necesita su rama `pepepay` o el movimiento se trata como de hgcash
+  (cuentas, modo sombra/auto, etiquetas). La cuenta de un aviso sale de la frase que lo firmó (frases distintas por cuenta); sin cuenta
+  identificada no carga solo (`_ppMovementAutoOff`). Todavía NO paga retiros, no es "la cuenta que ve el cliente", no rota y no enseña
+  DNIs al #242: abrir cualquiera de esas cosas es una etapa nueva con el owner. Credenciales solo desde el panel. Detalle en
+  `docs/ARCHITECTURE.md` §18. Test: `node scripts/test-pepepay.js`.
 - **Retiro "VERIFICANDO" (#221):** un envío a hgcash sin respuesta clara deja el retiro `failed` + `hgSendUnknown` + `verifyUntil` (3 min):
   el pago pudo haber salido. Toda ruta que pague, marque pagado, rechace o descarte un `PendingPayout` llama a `_payoutVerifyBlock(payout)`
   primero. El cartel del chat (`?status=chat`) muestra también EN PROCESO y FALLADO: no volver a esconderlos.

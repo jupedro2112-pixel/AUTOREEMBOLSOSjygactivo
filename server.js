@@ -87,6 +87,7 @@ const { getReferralRateForUser, setGlobalReferralRate, getGlobalReferralRate } =
 const referralTiers = require('./src/services/referralTierService'); // #171 niveles de % por cantidad de referidos activos
 const hgcashPay = require('./src/services/hgcashService');
 const finpro = require('./src/services/finproService'); // #202 Finpro: segundo banco con API (hasta 3 cuentas), paralelo a hgcash
+const pepepay = require('./src/services/pepepayService'); // #243 PEPEPAY: tercer banco con API (hasta 3 cuentas, solo desde el panel). Llave `pepepay`, APAGADA de fábrica
 const pdfImage = require('./src/services/pdfImageService');
 const { generateReferralCode } = require('./src/utils/referralCode');
 const { setRedisClient, getRedisClient } = require('./src/utils/redisClient');
@@ -1781,6 +1782,7 @@ async function getHgcashConfig() {
   try {
     for (const a of _hgAccounts) { if (a.cbu) own.push(a.cbu); if (a.alias) aliases.push(_normAlias(a.alias)); }
     for (const a of _fpList()) { own.push(..._fpAccountCvus(a)); if (a.alias) aliases.push(_normAlias(a.alias)); }
+    for (const a of _ppAccounts) { if (a.cvu) own.push(a.cvu); if (a.alias) aliases.push(_normAlias(a.alias)); } // #243 PEPEPAY
   } catch (_) {}
   merged.ownCbus = Array.from(new Set(own.map(_digits).filter(d => d.length >= 6)));
   merged.ownAliases = Array.from(new Set(aliases.filter(Boolean)));
@@ -1961,6 +1963,14 @@ function _comprobanteToOurBank(comprobante, cfg) {
     const nm = _fpHolderOf(a);
     if (nm && _nameMatch(comprobante.destHolder, nm)) return true;
   }
+  for (const a of _ppAccounts) { // #243 cuentas PEPEPAY que reciben cargas
+    if (!_ppAccountReceives(a)) continue;
+    const d = _digits(comprobante.destCbu);
+    if (d.length >= 6 && a.cvu && _cbuSameAccount(d, a.cvu) === true) return true;
+    if (a.alias && _normAlias(comprobante.destCbu) && _normAlias(comprobante.destCbu) === _normAlias(a.alias)) return true;
+    const nm = _ppHolderOf(a);
+    if (nm && _nameMatch(comprobante.destHolder, nm)) return true;
+  }
   return false;
 }
 
@@ -2045,6 +2055,16 @@ function _destConsistentOk(comprobante, movement, cfg) {
       const d = _digits(comprobante.destCbu);
       if (acct && d.length >= 6 && _fpAccountCvus(acct).some(c => _cbuSameAccount(d, c) === true)) return true;
       const holder = _fpHolderOf(acct);
+      if (comprobante.destHolder && holder && _nameMatch(comprobante.destHolder, holder)) return true;
+      if (!holder && !movement.toName && d.length < 6) return true;
+    }
+    // #243: igual para PEPEPAY — el movimiento entró a UNA cuenta nuestra (la que firmó el aviso).
+    if (movement.provider === 'pepepay') {
+      const acct = _ppAccountOfMovement(movement);
+      const d = _digits(comprobante.destCbu);
+      if (acct && d.length >= 6 && acct.cvu && _cbuSameAccount(d, acct.cvu) === true) return true;
+      if (acct && acct.alias && _normAlias(comprobante.destCbu) && _normAlias(comprobante.destCbu) === _normAlias(acct.alias)) return true;
+      const holder = _ppHolderOf(acct);
       if (comprobante.destHolder && holder && _nameMatch(comprobante.destHolder, holder)) return true;
       if (!holder && !movement.toName && d.length < 6) return true;
     }
@@ -2156,7 +2176,7 @@ async function hgcashHandleChargeFailure(movement, comprobante, errMsg, dataDesc
 async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = null) {
   try {
     const cfg = await getHgcashConfig();
-    if (!cfg.enabled && !(await getFinproConfig()).enabled) return false; // #202: cualquiera de los dos bancos
+    if (!cfg.enabled && !(await getFinproConfig()).enabled && !(await getPepepayConfig()).enabled) return false; // #202 / #243: cualquiera de los tres bancos
     if (!userId || !(Number(amount) > 0)) return false;
 
     // Candidatos: movimientos matcheados a ese usuario, todavía no cargados.
@@ -2406,8 +2426,10 @@ function _alertUnknownOutbound(movementId) {
       const amt = Number(m.amount);
       if (!(amt > 0)) return;
       const isFp = m.provider === 'finpro';
+      const isPp = m.provider === 'pepepay'; // #243: PEPEPAY todavía no paga retiros (etapa 2) → ninguna salida suya es "nuestra" por ahora
       // ¿Es nuestro y todavía no quedó vinculado?
-      if (!isFp) {
+      if (isPp) { /* nada que vincular todavía */ }
+      else if (!isFp) {
         if (await PendingPayout.exists({ $or: [{ hgTxId: m.movementId }, { hgTransactionId: m.movementId }] })) return;
         if (await BankSweep.exists({ $or: [{ movementId: m.movementId }, { hgTxId: m.movementId }, { hgRequestId: m.movementId }] })) return;
       } else if (m.coelsaCode && await PendingPayout.exists({ fpCoelsaId: m.coelsaCode })) return;
@@ -2418,7 +2440,7 @@ function _alertUnknownOutbound(movementId) {
       }).sort({ createdAt: -1 }).limit(30).lean();
       const sameDest = (p) => dest.length === 22 && (_digits(p.resolvedCbu) === dest || _digits(p.cbu) === dest);
       // Un pago NUESTRO por esta misma cuenta cuyo id de transacción todavía no se conoce: puede ser este movimiento.
-      const maybeOurs = near.find((p) => sameDest(p) && ['paying', 'paid'].includes(p.status) && (isFp
+      const maybeOurs = isPp ? null : near.find((p) => sameDest(p) && ['paying', 'paid'].includes(p.status) && (isFp
         ? (p.paidVia === 'finpro' && !p.fpCoelsaId)
         : (p.paidVia === 'hgcash' && !p.hgTxId && String(p.hgAccountKey || '') === String(m.accountKey || ''))));
       if (maybeOurs) {
@@ -2430,7 +2452,7 @@ function _alertUnknownOutbound(movementId) {
       const claim = await BankMovement.updateOne({ movementId: m.movementId, outKind: 'unknown', 'raw._extAlertAt': { $exists: false } }, { $set: { 'raw._extAlertAt': new Date() } });
       if (!claim || !(claim.modifiedCount > 0)) return;
       const money = '$' + amt.toLocaleString('es-AR');
-      const from = isFp ? ('Finpro' + (_fpAccountLabelFor(m) && _fpAccountLabelFor(m).label ? ' · ' + _fpAccountLabelFor(m).label : '')) : ('hgcash' + (_hgAccountLabelFor(m) && _hgAccountLabelFor(m).label ? ' · ' + _hgAccountLabelFor(m).label : ''));
+      const from = isPp ? ('PEPEPAY' + (_ppAccountLabelFor(m) ? ' · ' + _ppAccountLabelFor(m).label : '')) : isFp ? ('Finpro' + (_fpAccountLabelFor(m) && _fpAccountLabelFor(m).label ? ' · ' + _fpAccountLabelFor(m).label : '')) : ('hgcash' + (_hgAccountLabelFor(m) && _hgAccountLabelFor(m).label ? ' · ' + _hgAccountLabelFor(m).label : ''));
       const when = _payoutHMS(m.date || m.createdAt || Date.now());
       const to = `${m.toName || 'destinatario sin nombre'}${dest ? ' (…' + dest.slice(-6) + ')' : ''}`;
       const hit = near.find(sameDest);
@@ -3567,10 +3589,11 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null }) {
     let _offAccNote = '';
     try {
       const _isFp = movement.provider === 'finpro';
-      const _mAcc = _isFp ? _fpAccountOfMovement(movement) : ((movement.accountKey && _hgAccountByKey(movement.accountKey)) || null);
+      const _isPp = movement.provider === 'pepepay'; // #243
+      const _mAcc = _isFp ? _fpAccountOfMovement(movement) : (_isPp ? _ppAccountOfMovement(movement) : ((movement.accountKey && _hgAccountByKey(movement.accountKey)) || null));
       const _shownBank = await getBankShown();
-      const _inUse = _mAcc && (_isFp ? _fpIsActive(_mAcc) : _mAcc.key === _hgActiveKey) && (_shownBank === 'manual' || _shownBank === (_isFp ? 'finpro' : 'hgcash'));
-      if (_mAcc && !_inUse) _offAccNote = ` ⚠️ OJO: transfirió a la cuenta "${_isFp ? _fpAccountLabel(_mAcc) : _hgAccountLabel(_mAcc)}" (${_bk}), que NO es la que está en uso ahora. Se le cargó igual; avisale cuál es la cuenta actual.`;
+      const _inUse = _mAcc && (_isFp ? _fpIsActive(_mAcc) : (_isPp ? _mAcc.key === _ppActiveKey : _mAcc.key === _hgActiveKey)) && (_shownBank === 'manual' || _shownBank === (_isFp ? 'finpro' : (_isPp ? 'pepepay' : 'hgcash')));
+      if (_mAcc && !_inUse) _offAccNote = ` ⚠️ OJO: transfirió a la cuenta "${_isFp ? _fpAccountLabel(_mAcc) : (_isPp ? _ppAccountLabel(_mAcc) : _hgAccountLabel(_mAcc))}" (${_bk}), que NO es la que está en uso ahora. Se le cargó igual; avisale cuál es la cuenta actual.`;
     } catch (_) {}
     await _emitAdminOnlyChatNote(user.id, user.username, assign
       ? `🏦 ✅ CARGA ASIGNADA desde la bandeja del banco por ${agentLabel} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`
@@ -3648,7 +3671,8 @@ async function hgcashMatchFromComprobante(comprobante) {
   try {
     const cfg = await getHgcashConfig();
     const fpCfg = await getFinproConfig(); // #202
-    if (!cfg.enabled && !fpCfg.enabled) return;
+    const ppCfg = await getPepepayConfig(); // #243 (con la llave apagada vale enabled:false)
+    if (!cfg.enabled && !fpCfg.enabled && !ppCfg.enabled) return;
     if (!comprobante || !comprobante.isComprobante || comprobante.autoCharged) return;
 
     // #125: comprobante a un CBU que NO es el nuestro (otro proyecto, mismo titular)
@@ -3678,7 +3702,8 @@ async function hgcashMatchFromComprobante(comprobante) {
     }).sort({ createdAt: -1 }).limit(80).lean();
 
     // #202: cada movimiento se evalúa con la config de SU banco (un banco apagado no aporta candidatos).
-    const _cfgOf = (m) => (m.provider === 'finpro' ? Object.assign({}, cfg, { enabled: fpCfg.enabled, mode: fpCfg.mode, acceptStatuses: fpCfg.acceptStatuses }) : cfg);
+    const _cfgOf = (m) => (m.provider === 'finpro' ? Object.assign({}, cfg, { enabled: fpCfg.enabled, mode: fpCfg.mode, acceptStatuses: fpCfg.acceptStatuses })
+      : (m.provider === 'pepepay' ? _ppCfgMerge(cfg, ppCfg) : cfg)); // #243: un movimiento de PEPEPAY NUNCA hereda el modo de hgcash
     const matches = candidates.filter(m => {
       if (_hgMovementAutoOff(m)) return false; // #194/#202 cuenta pausada / modo "solo la en uso" (hgcash o Finpro)
       const c = _cfgOf(m);
@@ -4088,6 +4113,7 @@ function _hgAccountReceives(a) {
 // Motivo por el que un movimiento hgcash NO se carga solo (null = sí se carga). Para el matcheo.
 function _hgMovementAutoOff(m) {
   if (m && m.provider === 'finpro') return _fpMovementAutoOff(m); // #202: mismo punto de control para los dos bancos
+  if (m && m.provider === 'pepepay') return _ppMovementAutoOff(m); // #243: y para PEPEPAY (nunca cae en las cuentas de hgcash)
   if (!m || !_hgAccounts.length) return null;
   const a = (m.accountKey && _hgAccountByKey(m.accountKey))
     || (m.accountId && _hgAccounts.find(x => x.accountId && String(x.accountId) === String(m.accountId))) || null;
@@ -4386,7 +4412,8 @@ async function getBankShown() {
   const v = String(await getConfig('bankShown', 'hgcash') || 'hgcash').toLowerCase();
   return BANK_SHOWN.includes(v) ? v : 'hgcash';
 }
-function _bankLabel(provider) { return provider === 'finpro' ? 'Finpro' : 'hgcash'; }
+// #243: TRES bancos. Lo que no es Finpro ni PEPEPAY es hgcash (un BankMovement viejo sin `provider` es de hgcash).
+function _bankLabel(provider) { return provider === 'finpro' ? 'Finpro' : (provider === 'pepepay' ? 'PEPEPAY' : 'hgcash'); }
 // Config efectiva para un movimiento según su banco: enabled/mode del banco dueño
 // + los parámetros compartidos del pipeline (ventanas, mínimo, guard: los de la card de hgcash).
 async function _bankCfgForMovement(movement) {
@@ -4395,6 +4422,7 @@ async function _bankCfgForMovement(movement) {
     const fp = await getFinproConfig();
     return Object.assign({}, base, { enabled: fp.enabled, mode: fp.mode, acceptStatuses: fp.acceptStatuses });
   }
+  if (movement && movement.provider === 'pepepay') return _ppCfgMerge(base, await getPepepayConfig()); // #243
   return base;
 }
 
@@ -4749,6 +4777,438 @@ async function _finproIngestLedger(n, { direction, reason, account } = {}) {
   const movement = await BankMovement.findOne({ movementId: doc.movementId }).lean();
   return { movement, isNew };
 }
+// ===== #243 PEPEPAY — núcleo (config, cuentas, ingreso de transferencias) =====
+// TERCER banco con API, paralelo a hgcash (#194) y Finpro (#202). Doc: "API Externa" v1.16.0 (ver pepepayService.js).
+// Dos llaves: `featureFlags.pepepay` (COMANDOS → 🧩 Funciones nuevas; APAGADA de fábrica) y Config['pepepay'] = { enabled, mode }
+// (¿las transferencias de PEPEPAY se cargan solas? + sombra/auto; nace apagado y en SOMBRA). Con la llave apagada: no se leen
+// las cuentas, el webhook contesta 503 sin escribir nada, `getPepepayConfig().enabled` es false y PEPEPAY no es "nuestro" en
+// ningún matcheo (todo igual que antes de que existiera).
+//   Config['pepepayAccounts'] = { accounts: [{ key 'p1'…, label, clientIdEnc, clientSecretEnc, webhookSecretEnc, …Last4, baseUrl,
+//                                 cvu, alias, holder, titular, cuit, bank, incomingEnabled }], activeKey, incomingMode, switchedBy/At }
+// • Cada cuenta se carga SOLO desde el panel (sin SSM): Client ID + Client Secret (PEPEPAY → Configuración de APIs) + la
+//   "frase secreta" del webhook. El CVU, el alias y el titular se LEEN de PEPEPAY (`/users/whoami`) al guardar: no se tipean.
+// • A qué cuenta entró un aviso lo dice el SECRETO que lo firmó (cada cuenta configura su webhook en PEPEPAY con su frase): por
+//   eso dos cuentas no pueden tener la misma frase.
+// • Cada BankMovement de PEPEPAY lleva `provider:'pepepay'` + `accountKey` y pasa por el MISMO pipeline (`hgcashAutoCarga`:
+//   candados, HgcashCharge, multicuenta bancaria, bonos, bandeja y cierre diario).
+// • ETAPA 1: solo cargas entrantes. PEPEPAY todavía NO paga retiros, NO es elegible como "la cuenta que ve el cliente" ni
+//   entra en la rotación (#207): todo lo que decide eso sigue mirando hgcash/Finpro. Una salida informada por PEPEPAY es
+//   siempre "hecha por fuera de la app" (alerta #220).
+// • El DNI (#242) NO se aprende de PEPEPAY: `dniCbu.rawDocFromMovement` lo trata como "banco desconocido" (decisión del owner
+//   pendiente; las defensas del #242 no se aflojan sin él). Sí cuentan como NUESTROS su CVU, alias, titular y CUIT.
+const PEPEPAY_DEFAULTS = { enabled: false, mode: 'shadow' };
+async function _ppFlagOn() { try { return await featureFlags.isOn('pepepay'); } catch (_) { return false; } }
+async function getPepepayConfig() {
+  const on = await _ppFlagOn();
+  let cfg = null;
+  if (on) { try { cfg = await getConfig('pepepay', null); } catch (_) { cfg = null; } }
+  const merged = Object.assign({}, PEPEPAY_DEFAULTS, cfg || {});
+  merged.storedEnabled = merged.enabled === true;
+  merged.enabled = on && merged.enabled === true; // con la llave apagada NO entra nada, diga lo que diga la config
+  merged.mode = merged.mode === 'auto' ? 'auto' : 'shadow';
+  merged.acceptStatuses = ['done']; // solo se registran transferencias APPROVED
+  merged.featureOn = on;
+  return merged;
+}
+// Config efectiva de un movimiento de PEPEPAY: enabled/mode propios + los parámetros compartidos del pipeline (card de hgcash).
+function _ppCfgMerge(base, pp) { return Object.assign({}, base, { enabled: !!(pp && pp.enabled), mode: pp && pp.mode === 'auto' ? 'auto' : 'shadow', acceptStatuses: ['done'] }); }
+
+const PP_MAX_ACCOUNTS = 3;
+let _ppAccounts = [];     // descifradas en memoria (clientId/clientSecret/webhookSecret) — se recargan cada 15 s por instancia
+let _ppActiveKey = null;
+let _ppIncomingMode = 'all'; // 'all' = cargan todas las cuentas · 'active' = solo la en uso
+let _ppMeta = { decryptError: false, switchedBy: null, switchedAt: null, loadedAt: null };
+function _ppNormIncomingMode(v) { return String(v || '').toLowerCase() === 'active' ? 'active' : 'all'; }
+function _ppNormStored(a) {
+  a = a || {};
+  const cvu = String(a.cvu || '').replace(/\D/g, '');
+  const cuit = String(a.cuit || '').replace(/\D/g, '');
+  return {
+    key: String(a.key || '').trim(), label: String(a.label || '').trim().slice(0, 40),
+    clientIdEnc: a.clientIdEnc || null, clientIdLast4: a.clientIdLast4 || null,
+    clientSecretEnc: a.clientSecretEnc || null, clientSecretLast4: a.clientSecretLast4 || null,
+    webhookSecretEnc: a.webhookSecretEnc || null, webhookSecretLast4: a.webhookSecretLast4 || null,
+    baseUrl: String(a.baseUrl || '').trim().replace(/\/+$/, ''),
+    cvu: cvu.length === 22 ? cvu : '',
+    alias: String(a.alias || '').trim().slice(0, 60), holder: String(a.holder || '').trim().slice(0, 120),
+    titular: String(a.titular || '').trim().slice(0, 120), cuit: cuit.length === 11 ? cuit : '',
+    bank: String(a.bank || '').trim().slice(0, 60),
+    incomingEnabled: a.incomingEnabled !== false, // pausada = sus transferencias NO se cargan solas (quedan en la bandeja)
+    updatedBy: a.updatedBy || null, updatedAt: a.updatedAt || null
+  };
+}
+async function _ppReadAccountsConfig() {
+  const v = await getConfig('pepepayAccounts', null);
+  if (v && Array.isArray(v.accounts)) {
+    return { accounts: v.accounts.map(_ppNormStored).filter((a) => a.key), activeKey: v.activeKey || null, switchedBy: v.switchedBy || null, switchedAt: v.switchedAt || null, incomingMode: _ppNormIncomingMode(v.incomingMode) };
+  }
+  return { accounts: [], activeKey: null, switchedBy: null, switchedAt: null, incomingMode: 'all' };
+}
+async function _loadPepepayCredentials() {
+  try {
+    if (!(await _ppFlagOn())) { _ppAccounts = []; _ppActiveKey = null; return; } // llave apagada: PEPEPAY no existe para el resto
+    const cfg = await _ppReadAccountsConfig();
+    let decryptError = false;
+    const list = [];
+    for (const a of cfg.accounts) {
+      let clientId = null, clientSecret = null, webhookSecret = null;
+      try { clientId = a.clientIdEnc ? _credDecrypt(a.clientIdEnc) : null; } catch (_) { decryptError = true; }
+      try { clientSecret = a.clientSecretEnc ? _credDecrypt(a.clientSecretEnc) : null; } catch (_) { decryptError = true; }
+      try { webhookSecret = a.webhookSecretEnc ? _credDecrypt(a.webhookSecretEnc) : null; } catch (_) { decryptError = true; }
+      list.push(Object.assign({}, a, { clientId: clientId || null, clientSecret: clientSecret || null, webhookSecret: webhookSecret || null }));
+    }
+    _ppAccounts = list;
+    _ppActiveKey = (cfg.activeKey && list.some((a) => a.key === cfg.activeKey)) ? cfg.activeKey : (list[0] ? list[0].key : null);
+    _ppIncomingMode = _ppNormIncomingMode(cfg.incomingMode);
+    _ppMeta = { decryptError, switchedBy: cfg.switchedBy || null, switchedAt: cfg.switchedAt || null, loadedAt: new Date() };
+    if (decryptError) logger.error('[pepepay] credenciales del panel NO se pudieron descifrar (¿cambió JWT_SECRET?) — recargalas en Bancos — Configuración');
+  } catch (e) { logger.warn(`[pepepay] no se pudieron leer las cuentas del panel: ${e.message}`); }
+}
+setTimeout(() => { _loadPepepayCredentials(); }, 10 * 1000);
+setInterval(() => { _loadPepepayCredentials(); }, 15 * 1000);
+function _ppActiveAccount() { return _ppAccounts.find((a) => a.key === _ppActiveKey) || null; }
+function _ppAccountByKey(k) { return k ? (_ppAccounts.find((a) => a.key === String(k)) || null) : null; }
+function _ppCtx(a) { return a ? { key: a.key, clientId: a.clientId || '', clientSecret: a.clientSecret || '', baseUrl: a.baseUrl || '' } : null; }
+// Contexto de la cuenta que hizo una operación. { ok:false } si ya no está: NUNCA se consulta con otra cuenta.
+function _ppCtxFor(key) {
+  const a = _ppAccountByKey(key);
+  if (!a) return { ok: false, error: `la cuenta PEPEPAY que hizo esta operación (${key || '?'}) ya no está cargada en el panel` };
+  if (!_ppHasCreds(a)) return { ok: false, error: `la cuenta PEPEPAY "${_ppAccountLabel(a)}" no tiene credenciales válidas` };
+  return { ok: true, ctx: _ppCtx(a), account: a };
+}
+function _ppHasCreds(a) { return !!(a && a.clientId && a.clientSecret); }
+function _ppAccountLabel(a) { return a ? (a.label || a.titular || a.holder || (a.cvu ? 'CVU …' + a.cvu.slice(-6) : 'cuenta ' + a.key)) : ''; }
+function _ppHolderOf(a) { return a ? (a.titular || a.holder || null) : null; }
+function _ppAllOurCvus() { return Array.from(new Set(_ppAccounts.map((a) => a.cvu).filter((c) => c && c.length === 22))); }
+function _ppAccountForCvu(cvu) { const c = _digits(cvu); return c.length === 22 ? (_ppAccounts.find((a) => a.cvu === c) || null) : null; }
+// ¿Esta cuenta carga sola? (modo global + pausa por cuenta).
+function _ppAccountReceives(a) {
+  if (!a) return false;
+  if (a.incomingEnabled === false) return false;
+  if (_ppIncomingMode === 'active' && a.key !== _ppActiveKey) return false;
+  return true;
+}
+// La clave (`p1`…) se reusa si se borra una cuenta y se carga otra: si el CVU NUESTRO del movimiento no coincide con la cuenta de
+// esa clave, manda el CVU (#243, auditoría).
+function _ppAccountOfMovement(m) {
+  if (!m) return null;
+  const ourCvu = _digits(m.direction === 'Outbound' ? m.fromCBU : m.toCBU);
+  const byKey = m.accountKey ? _ppAccountByKey(m.accountKey) : null;
+  if (byKey && (ourCvu.length !== 22 || !byKey.cvu || byKey.cvu === ourCvu)) return byKey;
+  return _ppAccountForCvu(ourCvu) || null;
+}
+// Motivo por el que un movimiento de PEPEPAY NO se carga solo (null = sí se carga). Lo llama `_hgMovementAutoOff`.
+// Sin la cuenta identificada NO se carga sola (a diferencia de hgcash): la cuenta sale de la firma, y sin ella no hay prueba.
+function _ppMovementAutoOff(m) {
+  if (!m || m.provider !== 'pepepay') return null;
+  const a = _ppAccountOfMovement(m);
+  if (!a) return 'Sin carga automática: no se sabe a qué cuenta PEPEPAY entró (o esa cuenta ya no está cargada). Asignala a mano si corresponde.';
+  if (m.direction === 'Inbound' && !m.fromName && !m.fromCBU && !m.fromCUIT) return 'Sin carga automática: PEPEPAY no informó quién transfirió. Asignala a mano si corresponde.';
+  if (_ppAccountReceives(a)) return null;
+  return a.incomingEnabled === false
+    ? `Sin carga automática: la cuenta PEPEPAY "${_ppAccountLabel(a)}" está PAUSADA para cargas (panel). Asignala a mano si corresponde.`
+    : `Sin carga automática: solo carga la cuenta PEPEPAY en uso y esta entró por "${_ppAccountLabel(a)}". Asignala a mano si corresponde.`;
+}
+function _ppAccountLabelFor(m) {
+  const a = _ppAccountOfMovement(m);
+  return a ? { key: a.key, label: _ppAccountLabel(a), active: a.key === _ppActiveKey, bank: 'pepepay' } : null;
+}
+// Secretos de firma aceptados: uno por cuenta. [{ key, secret }]
+function _ppWebhookSecretEntries() { return _ppAccounts.filter((a) => a.webhookSecret).map((a) => ({ key: a.key, secret: a.webhookSecret })); }
+function _pepepayWebhookUrl() { return `${getPublicBaseUrl()}/api/pepepay/webhook`; }
+function _ppAccountPublic(a) {
+  return { key: a.key, label: _ppAccountLabel(a), active: a.key === _ppActiveKey, hasCreds: _ppHasCreds(a),
+    clientIdLast4: a.clientIdLast4 || null, clientSecretLast4: a.clientSecretLast4 || null,
+    hasWebhookSecret: !!a.webhookSecret, webhookSecretLast4: a.webhookSecretLast4 || null,
+    baseUrl: a.baseUrl || '', effectiveBaseUrl: pepepay.normBaseUrl(a.baseUrl),
+    cvu: a.cvu || '', alias: a.alias || '', holder: a.holder || '', titular: a.titular || '', cuit: a.cuit || '', bank: a.bank || '',
+    incomingEnabled: a.incomingEnabled !== false, receives: _ppAccountReceives(a), updatedBy: a.updatedBy || null, updatedAt: a.updatedAt || null };
+}
+function _ppAccountsPayload() {
+  return { accounts: _ppAccounts.map(_ppAccountPublic), activeKey: _ppActiveKey, max: PP_MAX_ACCOUNTS, incomingMode: _ppIncomingMode,
+    decryptError: !!_ppMeta.decryptError, switchedBy: _ppMeta.switchedBy, switchedAt: _ppMeta.switchedAt,
+    defaultBaseUrl: pepepay.DEFAULT_BASE_URL, webhookUrl: _pepepayWebhookUrl(), webhookMaxSkewSec: Math.round(pepepay.WEBHOOK_MAX_SKEW_MS / 1000) };
+}
+// Modifica la config de cuentas (lee → mut(next) → guarda → recarga memoria).
+async function _ppSaveAccountsConfig(mut, by) {
+  const cfg = await _ppReadAccountsConfig();
+  const next = { accounts: cfg.accounts, activeKey: cfg.activeKey, switchedBy: cfg.switchedBy, switchedAt: cfg.switchedAt, incomingMode: cfg.incomingMode || 'all' };
+  await mut(next);
+  next.updatedBy = by || null; next.updatedAt = new Date();
+  await setConfig('pepepayAccounts', next);
+  await _loadPepepayCredentials();
+  return next;
+}
+// ETAPA 1: la cuenta "en uso" de PEPEPAY solo cuenta para el modo "solo la en uso" y para el aviso de la carga. NO reescribe
+// Config['cbu'] (PEPEPAY todavía no se puede elegir como la cuenta que ve el cliente).
+async function _ppActivateAccount(key, by) {
+  key = String(key || '');
+  await _ppSaveAccountsConfig((n) => {
+    if (!n.accounts.some((a) => a.key === key)) throw Object.assign(new Error('Cuenta no encontrada'), { status: 404 });
+    n.activeKey = key; n.switchedBy = by || null; n.switchedAt = new Date();
+  }, by);
+  const a = _ppAccountByKey(key);
+  logger.warn(`[pepepay] #243 cuenta EN USO → "${_ppAccountLabel(a)}" (${key}) por ${by}`);
+  return { account: a, warnings: [] };
+}
+
+// ── Ingreso de una transferencia ENTRANTE de PEPEPAY → BankMovement → pipeline ──────
+// `n` = aviso normalizado por `pepepay.parseWebhook` (sign '+'); `acct` = la cuenta que firmó el aviso.
+// Idempotente: movementId 'pp:<data.id>' (el id del MOVIMIENTO, no el del aviso: dos avisos del mismo movimiento son el mismo
+// documento) y, además, por COELSA dentro de PEPEPAY. Deja `fromKey` (identidad bancaria #152) como hgcash y Finpro.
+// Estados (#243, auditoría): APPROVED → status 'done' (lo único que el matcheo acepta). PENDING → se GUARDA con status 'pending'
+// (queda en la bandeja y el cierre, sin cargarse) y un APPROVED posterior lo pasa a 'done' con una escritura condicional
+// (`upgraded:true` → recién ahí se matchea, una sola vez). REJECTED solo actualiza uno pendiente ya guardado.
+async function _pepepayIngestIncoming(n, acct) {
+  if (!n || !n.id) return { movement: null, isNew: false, error: 'aviso sin id de movimiento' };
+  const st = n.status === 'APPROVED' ? 'done' : (n.status === 'PENDING' ? 'pending' : 'rejected');
+  const ev = 'pepepay.webhook';
+  const payer = n.payer || {};
+  const doc = {
+    movementId: 'pp:' + n.id,
+    provider: 'pepepay',
+    accountKey: (acct && acct.key) || null,
+    externalId: n.transactionId || null,
+    coelsaCode: n.coelsaId || null,
+    amount: n.amount,
+    amountRaw: n.amountRaw,
+    currency: 'ARS',
+    direction: 'Inbound',
+    status: st,
+    type: 'transfer',
+    accountId: null,
+    fromName: payer.name || null,
+    fromKey: _bankFromKey(payer.name),
+    fromCBU: payer.cvu || null,
+    fromCUIT: payer.cuit || null,
+    toName: _ppHolderOf(acct) || null,
+    toCBU: (acct && acct.cvu) || null,
+    toCUIT: (acct && acct.cuit) || null,
+    date: n.createdAt ? new Date(n.createdAt) : null,
+    topic: ev,
+    eventType: ev,
+    raw: n.raw
+  };
+  if (doc.date && isNaN(doc.date.getTime())) doc.date = null;
+  let isNew = false, dedupedBy = null;
+  if (doc.coelsaCode) {
+    const byCoelsa = await BankMovement.findOne({ provider: 'pepepay', direction: 'Inbound', coelsaCode: doc.coelsaCode }).select('movementId').lean();
+    if (byCoelsa && byCoelsa.movementId !== doc.movementId) { doc.movementId = byCoelsa.movementId; dedupedBy = 'coelsa'; }
+  }
+  if (!dedupedBy && st !== 'rejected') {
+    try {
+      await BankMovement.create({ ...doc, matchStatus: 'pending', processedEvents: [ev], createdAt: new Date() });
+      isNew = true;
+    } catch (e) { if (!e || e.code !== 11000) throw e; }
+  }
+  let upgraded = false;
+  if (!isNew && st !== 'pending') {
+    // Un PENDING guardado antes pasa a su estado final. Condicional: entre instancias / reintentos, uno solo lo consigue.
+    const set = { status: st };
+    if (st === 'done' && doc.amount > 0) set.amount = doc.amount;
+    for (const f of ['fromName', 'fromKey', 'fromCBU', 'fromCUIT', 'coelsaCode']) if (doc[f]) set[f] = doc[f];
+    const up = await BankMovement.updateOne({ movementId: doc.movementId, provider: 'pepepay', direction: 'Inbound', status: 'pending' }, { $set: set });
+    upgraded = st === 'done' && !!(up && up.modifiedCount > 0);
+    if (up && up.modifiedCount > 0) { _emitHgcashUpdate('movimiento', doc.movementId); logger.info(`[pepepay] ${doc.movementId}: pendiente → ${st}`); }
+  }
+  if (isNew) {
+    _emitHgcashUpdate('movimiento', doc.movementId);
+    logger.info(`[pepepay] transferencia entrante registrada (cuenta "${_ppAccountLabel(acct)}"): ${doc.movementId} $${doc.amount} de "${doc.fromName || '?'}" coelsa=${doc.coelsaCode || '-'}`);
+  } else {
+    await BankMovement.updateOne({ movementId: doc.movementId }, { $addToSet: { processedEvents: ev } });
+  }
+  const movement = await BankMovement.findOne({ movementId: doc.movementId }).lean();
+  return { movement, isNew, upgraded, dedupedBy, status: st };
+}
+// Sin `data.from` en el aviso: se pide el detalle del movimiento (la doc sí documenta `from` ahí) y se completa el pagador de un
+// movimiento que todavía no lo tiene. Devuelve el movimiento releído o null. Nunca tira.
+async function _ppFillPayerFromDetail(movementId, acct, id) {
+  try {
+    const r = await pepepay.historicalDetail(_ppCtx(acct), { id, type: 'INCOME' });
+    const f = r && r.ok ? r.from : null;
+    if (!f || !(f.name || f.cvu || f.cuit)) { logger.warn(`[pepepay] ${movementId}: el detalle no trajo quién transfirió (${(r && r.error) || 'sin from'})`); return null; }
+    if (f.cvu && (_ppAccountForCvu(f.cvu) || _fpAllOurCvus().includes(f.cvu))) return null; // es una cuenta nuestra: no es el pagador
+    const up = await BankMovement.updateOne({ movementId, fromName: null, fromCBU: null, fromCUIT: null }, { $set: { fromName: f.name || null, fromKey: _bankFromKey(f.name), fromCBU: f.cvu || null, fromCUIT: f.cuit || null, chargeError: null } });
+    if (!(up && up.modifiedCount > 0)) return null;
+    return await BankMovement.findOne({ movementId }).lean();
+  } catch (e) { logger.warn(`[pepepay] ${movementId}: detalle falló: ${e.message}`); return null; }
+}
+// Movimiento de PEPEPAY que NO se matchea (saliente, de una subcuenta, entre cuentas nuestras, o sin monto claro): queda en el
+// libro (bandeja "hoy" y cierre diario) con `matchStatus 'ignored'`. Un saliente queda `outKind 'unknown'` (etapa 1: PEPEPAY no
+// paga nada desde la app, así que toda salida es "hecha por fuera" y dispara la alerta #220).
+async function _pepepayIngestLedger(n, acct, { direction, reason } = {}) {
+  if (!n || !n.id) return { movement: null, isNew: false, error: 'aviso sin id de movimiento' };
+  const ev = 'pepepay.webhook';
+  const dir = direction === 'Outbound' ? 'Outbound' : 'Inbound';
+  const cp = n.counterparty || {};
+  const payer = n.payer || {};
+  const holder = _ppHolderOf(acct) || null;
+  const doc = {
+    movementId: 'pp:' + n.id + (dir === 'Outbound' ? ':out' : ''), provider: 'pepepay', accountKey: (acct && acct.key) || null, externalId: n.transactionId || null, coelsaCode: n.coelsaId || null,
+    amount: n.amount, amountRaw: n.amountRaw, currency: 'ARS', direction: dir, status: 'done', type: 'transfer', accountId: null,
+    fromName: dir === 'Outbound' ? holder : (payer.name || null), fromKey: dir === 'Outbound' ? null : _bankFromKey(payer.name),
+    fromCBU: dir === 'Outbound' ? ((acct && acct.cvu) || null) : (payer.cvu || null), fromCUIT: dir === 'Outbound' ? ((acct && acct.cuit) || null) : (payer.cuit || null),
+    toName: dir === 'Outbound' ? (cp.name || null) : holder, toCBU: dir === 'Outbound' ? (cp.cvu || null) : ((acct && acct.cvu) || null), toCUIT: dir === 'Outbound' ? (cp.cuit || null) : ((acct && acct.cuit) || null),
+    date: n.createdAt ? new Date(n.createdAt) : null, topic: ev, eventType: ev, raw: n.raw,
+    matchStatus: 'ignored', resolutionNote: reason || null, outKind: dir === 'Outbound' ? 'unknown' : null
+  };
+  if (doc.date && isNaN(doc.date.getTime())) doc.date = null;
+  let isNew = false;
+  try {
+    await BankMovement.create({ ...doc, processedEvents: [ev], createdAt: new Date() });
+    isNew = true;
+  } catch (e) {
+    if (!e || e.code !== 11000) throw e;
+    await BankMovement.updateOne({ movementId: doc.movementId }, { $addToSet: { processedEvents: ev } });
+  }
+  if (isNew) _emitHgcashUpdate('movimiento', doc.movementId);
+  const movement = await BankMovement.findOne({ movementId: doc.movementId }).lean();
+  return { movement, isNew };
+}
+const _ppWebhookStats = { received: 0, off: 0, accepted: 0, rejected: 0, ignored: 0, duplicates: 0, incoming: 0, outgoing: 0, pending: 0, rejectedTx: 0, subaccount: 0, outcome: 0, lastAt: null, lastIp: null, lastEvent: null, lastReject: null, lastIncoming: null };
+const _ppSeenEvents = new Map(); // eventId → at (por instancia; la base deduplica igual por movementId)
+function _ppSeenEvent(id) {
+  if (!id) return false;
+  if (_ppSeenEvents.has(id)) return true;
+  _ppSeenEvents.set(id, Date.now());
+  if (_ppSeenEvents.size > 2000) _ppSeenEvents.delete(_ppSeenEvents.keys().next().value);
+  return false;
+}
+// ===== fin #243 PEPEPAY — núcleo =====
+
+// ===== #243 PEPEPAY — webhook =====
+// Un aviso por movimiento de la cuenta (evento TRANSFER) y por resultado de una transferencia hecha por API (TRANSFER_OUTCOME).
+// Orden: llave → firma V2 (exigida; la cuenta = el secreto que firmó) → REGISTRO en la base → 200 → matcheo aparte.
+// El registro va ANTES del 200 a propósito: si la base falla, se contesta 500 y PEPEPAY reintenta (hasta 5 veces con espera
+// creciente); el matcheo (más lento) corre después y, si falla, el movimiento queda en la bandeja como cualquier otro.
+// Llave apagada ⇒ 503 sin escribir nada (PEPEPAY reintenta y después lo da por perdido: es lo esperado con la función apagada).
+// Regla (#243, auditoría): todo aviso APROBADO con monto que no se carga queda IGUAL en el libro (`ignored` + motivo) para que el
+// cierre diario lo vea; y lo que no se puede registrar todavía (sin cuenta) se contesta 5xx para que PEPEPAY lo reintente.
+const pepepayWebhookLimiter = rateLimit({
+  windowMs: 60 * 1000, max: 240, standardHeaders: true, legacyHeaders: false,
+  store: makeRateStore('pepepay-wh'), message: { error: 'Demasiadas solicitudes.' }
+});
+// CBUs/CVUs NUESTROS (para no tomar una transferencia entre cuentas propias como una carga): los de la card de hgcash (CBU que ve el
+// cliente + cuentas hgcash / Finpro / PEPEPAY) + el CBU especial del #242.
+async function _ppOurCbuSet() {
+  const set = new Set(_ppAllOurCvus());
+  try { for (const c of _fpAllOurCvus()) set.add(c); } catch (_) {}
+  try { for (const c of ((await getHgcashConfig()).ownCbus || [])) { const d = _digits(c); if (d.length === 22) set.add(d); } } catch (_) {}
+  try { const dc = await _dniCbuActive(); const d = dc ? _digits(dc.cbu) : ''; if (d.length === 22) set.add(d); } catch (_) {}
+  return set;
+}
+app.post('/api/pepepay/webhook', pepepayWebhookLimiter, async (req, res) => {
+  try {
+    _ppWebhookStats.received++; _ppWebhookStats.lastAt = new Date(); _ppWebhookStats.lastIp = req.ip;
+    if (!(await _ppFlagOn())) { _ppWebhookStats.off++; return res.status(503).json({ error: 'PEPEPAY apagado' }); }
+    if (!_ppMeta.loadedAt) await _loadPepepayCredentials(); // recién arrancada la instancia: todavía no leyó las cuentas
+    const entries = _ppWebhookSecretEntries();
+    if (!entries.length) {
+      // Sin ninguna frase cargada no hay forma de saber a qué cuenta entró ni de validar el aviso: SIEMPRE se rechaza (también fuera de producción).
+      _ppWebhookStats.rejected++; _ppWebhookStats.lastReject = { at: new Date(), reason: 'sin_secreto', ip: req.ip };
+      logger.error('[pepepay] webhook RECHAZADO: ninguna cuenta PEPEPAY tiene cargada la frase secreta del webhook (Bancos — Configuración → PEPEPAY)');
+      return res.status(503).json({ error: 'webhook no configurado' });
+    }
+    const raw = req.rawBody ? req.rawBody : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+    const sig = pepepay.verifyWebhookSignature({ rawBody: raw, timestamp: req.get('X-Webhook-Timestamp'), signatureV2: req.get('X-Webhook-Signature-V2'), entries });
+    if (!sig.ok) {
+      _ppWebhookStats.rejected++; _ppWebhookStats.lastReject = { at: new Date(), reason: sig.reason, ip: req.ip, ageSec: sig.ageSec != null ? sig.ageSec : null };
+      logger.warn(`[pepepay] webhook con firma ${sig.reason} — rechazado (ip=${req.ip} evento=${String(req.get('X-Webhook-Event') || '-').slice(0, 30)} id=${String(req.get('X-Webhook-ID') || '-').slice(0, 60)}${sig.ageSec != null ? ' age=' + sig.ageSec + 's' : ''})`);
+      return res.status(401).json({ error: 'firma inválida' });
+    }
+    _ppWebhookStats.accepted++;
+    // Firma verificada sobre los bytes crudos ⇒ se parsean ESOS bytes (el body ya pasó por el saneador de XSS, que cambia nombres).
+    let body = req.body;
+    if (req.rawBody) { try { body = JSON.parse(req.rawBody.toString('utf8')); } catch (_) { body = req.body; } }
+    const n = pepepay.parseWebhook(body);
+    const acct = sig.key ? _ppAccountByKey(sig.key) : null;
+    _ppWebhookStats.lastEvent = { at: new Date(), eventId: n.eventId, type: n.type, sign: n.sign, status: n.status, amount: n.amount, coelsaId: n.coelsaId, account: acct ? _ppAccountLabel(acct) : null };
+    if (n.eventId && _ppSeenEvents.has(n.eventId)) { _ppWebhookStats.duplicates++; return res.status(200).json({ success: true }); }
+    const ok = () => { if (n.eventId) _ppSeenEvent(n.eventId); if (!res.headersSent) res.status(200).json({ success: true }); };
+    if (n.type === 'TRANSFER_OUTCOME') {
+      // Etapa 1: PEPEPAY no manda retiros desde la app ⇒ ningún resultado es nuestro. Solo queda en el diagnóstico.
+      _ppWebhookStats.outcome++;
+      logger.warn(`[pepepay] aviso TRANSFER_OUTCOME (${n.status || '?'} $${n.amount != null ? n.amount : '?'} ref=${n.bankReference || '-'}) y la app todavía no paga por PEPEPAY: se ignora`);
+      return ok();
+    }
+    if (!acct || sig.ambiguousKey) {
+      // No debería pasar (la frase identifica la cuenta y el panel no deja repetirla). 503 ⇒ PEPEPAY reintenta (para entonces el panel
+      // puede estar corregido); nada se registra sin saber la cuenta.
+      _ppWebhookStats.rejected++; _ppWebhookStats.lastReject = { at: new Date(), reason: sig.ambiguousKey ? 'cuenta_ambigua' : 'cuenta_desconocida', ip: req.ip };
+      logger.error(`[pepepay] webhook ${n.id || '-'}: no se pudo saber a qué cuenta entró (${sig.ambiguousKey ? 'dos cuentas con la misma frase' : 'la cuenta ya no está'}) — se pide reintento`);
+      return res.status(503).json({ error: 'cuenta no identificada' });
+    }
+    const approvedWithMoney = n.status === 'APPROVED' && n.amount > 0 && !!n.id;
+    const ledgerOnly = async (reason) => {
+      const led = await _pepepayIngestLedger(n, acct, { direction: n.direction === 'out' ? 'Outbound' : 'Inbound', reason });
+      if (led.isNew) _ppWebhookStats.ignored++; else _ppWebhookStats.duplicates++;
+      return led;
+    };
+    if (n.type !== 'TRANSFER' || !n.id) {
+      // Otros eventos (QR, cobros, …: módulos que hoy no usamos). Si movieron plata, quedan en el libro para el cierre.
+      if (approvedWithMoney) await ledgerOnly(`evento "${n.type || '?'}" de PEPEPAY (no es una transferencia): revisalo y cargalo a mano si corresponde`);
+      else { _ppWebhookStats.ignored++; logger.info(`[pepepay] webhook ignorado: tipo=${n.type || '-'} id=${n.id || '-'}`); }
+      return ok();
+    }
+    if (n.subaccountId) {
+      if (n.status === 'APPROVED') {
+        const led = await ledgerOnly(`movimiento de la SUBCUENTA ${n.subaccountId} de PEPEPAY (la app no carga subcuentas)`);
+        if (led.isNew) _ppWebhookStats.subaccount++;
+      }
+      return ok();
+    }
+    if (n.direction === 'in') {
+      const payerCvu = n.payer && n.payer.cvu;
+      if (payerCvu && (await _ppOurCbuSet()).has(payerCvu)) {
+        if (n.status === 'APPROVED') await ledgerOnly('transferencia desde una cuenta NUESTRA (no es una carga de un cliente)');
+        return ok();
+      }
+      if (n.status === 'APPROVED' && !(n.amount > 0)) {
+        await ledgerOnly(`monto que no se pudo leer ("${n.amountRaw || ''}"): revisalo y cargalo a mano`);
+        logger.warn(`[pepepay] entrante ${n.id} con monto ilegible ("${n.amountRaw || ''}") — queda en el libro sin matchear`);
+        return ok();
+      }
+      const ing = await _pepepayIngestIncoming(n, acct);
+      if (n.status === 'PENDING') _ppWebhookStats.pending++; else if (n.status !== 'APPROVED') _ppWebhookStats.rejectedTx++;
+      if (!ing.movement) {
+        if (n.status === 'APPROVED') logger.warn(`[pepepay] webhook entrante sin movimiento (${ing.error || '?'})`);
+        return ok();
+      }
+      ok();
+      const toMatch = ing.status === 'done' && (ing.isNew || ing.upgraded);
+      if (!toMatch) { if (ing.status === 'done') _ppWebhookStats.duplicates++; return; }
+      _ppWebhookStats.incoming++;
+      _ppWebhookStats.lastIncoming = { at: new Date(), movementId: ing.movement.movementId, amount: ing.movement.amount, fromName: ing.movement.fromName || null, coelsaId: n.coelsaId || null, account: _ppAccountLabel(acct) };
+      logger.info(`[pepepay] ENTRANTE $${ing.movement.amount} de "${ing.movement.fromName || '?'}" a la cuenta "${_ppAccountLabel(acct)}" coelsa=${n.coelsaId || '-'} → matcheo`);
+      (async () => {
+        let mv = ing.movement;
+        if (!mv.fromName && !mv.fromCBU && !mv.fromCUIT) mv = (await _ppFillPayerFromDetail(mv.movementId, acct, n.id)) || mv; // el aviso no trajo `from`
+        await hgcashMatchFromMovement(mv);
+      })().catch((e) => logger.warn(`[pepepay] matcheo de ${ing.movement.movementId} falló: ${e.message}`));
+      return;
+    }
+    if (n.direction === 'out') {
+      if (n.status !== 'APPROVED') { logger.info(`[pepepay] saliente ${n.id} en estado ${n.status || '?'} — no se registra (solo APPROVED)`); return ok(); }
+      const led = await _pepepayIngestLedger(n, acct, { direction: 'Outbound' });
+      ok();
+      if (led.isNew && led.movement) {
+        _ppWebhookStats.outgoing++;
+        logger.warn(`[pepepay] SALIENTE $${n.amount != null ? n.amount : '?'} de la cuenta "${_ppAccountLabel(acct)}" a …${String((n.counterparty && n.counterparty.cvu) || '').slice(-6)} — la app no paga por PEPEPAY: hecha por fuera`);
+        _alertUnknownOutbound(led.movement.movementId); // #220
+      } else _ppWebhookStats.duplicates++;
+      return;
+    }
+    if (approvedWithMoney) await ledgerOnly(`movimiento sin signo (+/-) reconocible ("${n.sign || ''}"): revisalo en PEPEPAY`);
+    else _ppWebhookStats.ignored++;
+    logger.warn(`[pepepay] webhook ${n.id}: sin signo (+/-) reconocible ("${n.sign || ''}")`);
+    return ok();
+  } catch (error) {
+    logger.error(`[pepepay] webhook error: ${error.message}`);
+    if (!res.headersSent) res.status(500).json({ error: 'error interno' }); // PEPEPAY reintenta
+  }
+});
+// ===== fin #243 PEPEPAY — webhook =====
+
 const FINPRO_VERIFY_WINDOW_MIN = 180;
 const FINPRO_REVERIFY_EVERY_MS = 2 * 60 * 1000;
 const FINPRO_REVERIFY_MAX_MS = 90 * 60 * 1000;
@@ -6075,6 +6535,7 @@ async function _dniCbuTaken() {
   const hg = await getConfig('hgcash', null); if (hg && hg.cbu) cbus.push(hg.cbu);
   _dniCbuDep('cuentas hgcash (_hgAccounts)', () => { for (const a of _hgAccounts) { if (a.cbu) cbus.push(a.cbu); if (a.alias) aliases.push(a.alias); } });
   _dniCbuDep('cuentas Finpro (_fpList / _fpAccountCvus)', () => { for (const a of _fpList()) { cbus.push(..._fpAccountCvus(a)); if (a.alias) aliases.push(a.alias); } });
+  _dniCbuDep('cuentas PEPEPAY (_ppAccounts)', () => { for (const a of _ppAccounts) { if (a.cvu) cbus.push(a.cvu); if (a.alias) aliases.push(a.alias); } }); // #243
   return { cbus: cbus.map(_digits).filter((d) => d.length === 22), aliases: aliases.map((a) => String(a || '').trim().toLowerCase()).filter(Boolean) };
 }
 
@@ -6086,6 +6547,7 @@ async function _dniCbuOwn(cfg) {
   const names = [cfg && cfg.titular];
   _dniCbuDep('cuentas Finpro (_fpList / _fpCuitOf / _fpHolderOf)', () => { for (const a of _fpList()) { const c = _fpCuitOf(a); if (c) docs.push(c); const h = _fpHolderOf(a); if (h) names.push(h); } });
   _dniCbuDep('cuentas hgcash (_hgAccounts)', () => { for (const a of _hgAccounts) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); } });
+  _dniCbuDep('cuentas PEPEPAY (_ppAccounts / _ppHolderOf)', () => { for (const a of _ppAccounts) { if (a.cuit) docs.push(a.cuit); const h = _ppHolderOf(a); if (h) names.push(h); } }); // #243
   const c = await getConfig('cbu', null); if (c && c.titular) names.push(c.titular);
   const hg = await getConfig('hgcash', null); if (hg && hg.accountName) names.push(hg.accountName);
   const auto = await _dniCbuOwnAuto();
@@ -9377,7 +9839,8 @@ async function _systemFactsForAi() {
     } catch (_) {}
     const hg = await getHgcashConfig();
     const _fpIa = await getFinproConfig(); // #202
-    L.push(`- Cargas por transferencia: ${(hg.enabled && hg.mode === 'auto') || (_fpIa.enabled && _fpIa.mode === 'auto') ? 'se acreditan AUTOMÁTICAMENTE cuando el banco confirma y el comprobante coincide' : 'las acredita un agente a mano'}; mínimo de carga $${Number(hg.minChargeARS) > 0 ? hg.minChargeARS : 1500}. Un comprobante repetido o de otro CBU no se carga.`);
+    const _ppIa = await getPepepayConfig(); // #243
+    L.push(`- Cargas por transferencia: ${(hg.enabled && hg.mode === 'auto') || (_fpIa.enabled && _fpIa.mode === 'auto') || (_ppIa.enabled && _ppIa.mode === 'auto') ? 'se acreditan AUTOMÁTICAMENTE cuando el banco confirma y el comprobante coincide' : 'las acredita un agente a mano'}; mínimo de carga $${Number(hg.minChargeARS) > 0 ? hg.minChargeARS : 1500}. Un comprobante repetido o de otro CBU no se carga.`);
     L.push('- Retiros: el cliente los pide desde la app (mínimo $4.999, teléfono verificado por SMS); un agente los confirma y el pago sale por transferencia automática; el aviso "Recibimos tu solicitud… un agente la está procesando" es el paso normal. El pago se hace FUERA del chat.');
     try {
       const rt = await getRefundTiers();
@@ -20326,6 +20789,233 @@ app.get('/api/admin/hgcash/config', authMiddleware, adminMiddleware, async (req,
   }
 });
 
+// ===== #243 PEPEPAY — endpoints del panel =====
+// Todas detrás de la llave (`_ppGate`: apagada ⇒ 404 FEATURE_OFF). Ver cuentas / pausar / poner en uso: admin, depositor,
+// withdrawer (`_bankCanView`, como hgcash y Finpro); cargar credenciales, config, diagnóstico y consultas: solo admin general.
+async function _ppGate(req, res, next) {
+  if (!(await _ppFlagOn())) return res.status(404).json({ error: 'PEPEPAY está apagado (COMANDOS → 🧩 Funciones nuevas).', code: 'FEATURE_OFF' });
+  next();
+}
+function _ppAdminOnly(req, res) { if (req.user && req.user.role === 'admin') return true; res.status(403).json({ error: 'Solo admin general' }); return false; }
+app.get('/api/admin/pepepay/config', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_bankCanView(req)) return res.status(403).json({ error: 'Sin permiso' });
+    await _loadPepepayCredentials();
+    const cfg = await getPepepayConfig();
+    res.json(Object.assign({ enabled: cfg.enabled, mode: cfg.mode, canEdit: req.user.role === 'admin' }, _ppAccountsPayload()));
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// { enabled, mode }. Prender exige una cuenta con credenciales y frase del webhook (sin eso no entra ningún aviso).
+app.post('/api/admin/pepepay/config', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_ppAdminOnly(req, res)) return;
+    const b = req.body || {};
+    const cur = await getPepepayConfig();
+    const next = { enabled: typeof b.enabled === 'boolean' ? b.enabled : cur.storedEnabled, mode: b.mode === 'auto' ? 'auto' : (b.mode === 'shadow' ? 'shadow' : cur.mode) };
+    const warnings = [];
+    if (next.enabled) {
+      const ready = _ppAccounts.filter((a) => _ppHasCreds(a) && a.webhookSecret && a.cvu);
+      if (!ready.length) return res.status(400).json({ error: 'Para recibir cargas por PEPEPAY cargá primero una cuenta con Client ID, Client Secret y la frase secreta del webhook.' });
+      if (!_ppAccounts.some(_ppAccountReceives)) warnings.push('Ninguna cuenta PEPEPAY recibe cargas automáticas (todas pausadas o "solo la en uso" con la en uso pausada): lo que entre queda para asignar a mano.');
+      if (next.mode === 'auto') warnings.push('Modo AUTO: las transferencias de PEPEPAY que coincidan con un comprobante se ACREDITAN solas.');
+    }
+    await Config.set('pepepay', next, req.user.username);
+    logger.warn(`[pepepay] #243 config: ${req.user.username} → cargas ${next.enabled ? 'PRENDIDAS' : 'apagadas'}, modo ${next.mode}`);
+    res.json(Object.assign({ success: true, warnings }, next));
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Crea o edita una cuenta. Antes de guardar PRUEBA con los datos NUEVOS: token + `whoami` (de ahí salen CVU, alias y titular).
+// Los secretos vacíos conservan lo que había. La frase del webhook identifica la cuenta: no puede repetirse entre cuentas.
+app.post('/api/admin/pepepay/accounts', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_ppAdminOnly(req, res)) return;
+    if (!_credKey()) return res.status(503).json({ error: 'No se puede cifrar ahora (falta JWT_SECRET).' });
+    const b = req.body || {};
+    const key = typeof b.key === 'string' ? b.key.trim() : '';
+    const cfg = await _ppReadAccountsConfig();
+    const cur = key ? cfg.accounts.find((a) => a.key === key) : null;
+    if (key && !cur) return res.status(404).json({ error: 'Cuenta no encontrada' });
+    if (!cur && cfg.accounts.length >= PP_MAX_ACCOUNTS) return res.status(400).json({ error: `Máximo ${PP_MAX_ACCOUNTS} cuentas de PEPEPAY: borrá una para agregar otra` });
+    const label = String(b.label || '').trim().slice(0, 40);
+    if (!label) return res.status(400).json({ error: 'Poné un nombre para la cuenta (ej. "PEPEPAY 1")' });
+    const idNew = typeof b.clientId === 'string' ? b.clientId.trim() : '';
+    const secNew = typeof b.clientSecret === 'string' ? b.clientSecret.trim() : '';
+    const whNew = typeof b.webhookSecret === 'string' ? b.webhookSecret.trim() : '';
+    if (/\s/.test(idNew) || /\s/.test(secNew)) return res.status(400).json({ error: 'El Client ID y el Client Secret no pueden tener espacios.' });
+    if (idNew.length > 400 || secNew.length > 400 || whNew.length > 400) return res.status(400).json({ error: 'Alguno de los datos es demasiado largo: revisá lo que pegaste.' });
+    if (whNew && whNew.length < 12) return res.status(400).json({ error: 'La frase secreta del webhook tiene que tener al menos 12 caracteres (la generás en PEPEPAY → Configuración de APIs).' });
+    const baseUrl = pepepay.validBaseUrl(b.baseUrl);
+    if (baseUrl === null) return res.status(400).json({ error: 'La URL base tiene que empezar con https:// (dejala vacía para usar la de PEPEPAY).' });
+    if (whNew) {
+      for (const o of _ppAccounts) {
+        if (cur && o.key === cur.key) continue;
+        if (o.webhookSecret && o.webhookSecret === whNew) return res.status(400).json({ error: `Esa frase secreta ya es la de la cuenta "${_ppAccountLabel(o)}". Cada cuenta tiene que tener SU frase (por la frase se sabe a qué cuenta entró cada transferencia).` });
+      }
+    }
+    let clientId = idNew, clientSecret = secNew;
+    if (cur && (!clientId || !clientSecret)) {
+      try { clientId = clientId || (cur.clientIdEnc ? _credDecrypt(cur.clientIdEnc) : ''); clientSecret = clientSecret || (cur.clientSecretEnc ? _credDecrypt(cur.clientSecretEnc) : ''); } catch (_) {}
+    }
+    if (!clientId || !clientSecret) return res.status(400).json({ error: 'Faltan el Client ID y el Client Secret de PEPEPAY (los dos).' });
+    const ctx = { key: key || 'nueva', clientId, clientSecret, baseUrl };
+    const tok = await pepepay.getToken(ctx, { force: true });
+    if (!tok.ok) return res.status(400).json({ error: `PEPEPAY rechazó las credenciales: ${tok.error || 'sin token'}. No se guardó nada.`, code: tok.code || null, httpStatus: tok.httpStatus || 0 });
+    const me = await pepepay.whoami(ctx);
+    if (!me.ok) return res.status(400).json({ error: `El token anduvo pero no se pudieron leer los datos de la cuenta: ${me.error || 'sin detalle'}. No se guardó nada.`, code: me.code || null });
+    if (!me.cvu) return res.status(400).json({ error: 'PEPEPAY no devolvió el CVU de la cuenta (whoami): sin CVU no se puede reconocer a qué cuenta entra la plata. No se guardó nada.' });
+    if (me.status && me.status !== 'ACTIVATED') return res.status(400).json({ error: `La cuenta de PEPEPAY está ${me.status}: no se puede usar. No se guardó nada.` });
+    for (const o of cfg.accounts) {
+      if (cur && o.key === cur.key) continue;
+      if (o.cvu && o.cvu === me.cvu) return res.status(400).json({ error: `Esa credencial es de la misma cuenta (CVU …${me.cvu.slice(-6)}) que "${o.label || o.key}". Cada cuenta va una sola vez.` });
+    }
+    if (cur && cur.cvu && cur.cvu !== me.cvu) {
+      // Mismo lugar del panel, OTRA cuenta de PEPEPAY: los movimientos viejos quedarían colgados de la cuenta equivocada.
+      return res.status(400).json({ error: `Estas credenciales son de OTRA cuenta (CVU …${me.cvu.slice(-6)}, antes …${cur.cvu.slice(-6)}). Para usar otra cuenta, agregala como cuenta nueva.` });
+    }
+    let balance = null;
+    try { const bal = await pepepay.getBalance(ctx); if (bal.ok) balance = bal.balance; } catch (_) {}
+    const titularIn = String(b.titular || '').trim().slice(0, 120);
+    const warnings = [];
+    let newKey = key;
+    const next = await _ppSaveAccountsConfig((n) => {
+      let a = key ? n.accounts.find((x) => x.key === key) : null;
+      if (!a) {
+        newKey = ['p1', 'p2', 'p3', 'p4', 'p5'].find((k) => !n.accounts.some((x) => x.key === k));
+        a = _ppNormStored({ key: newKey }); n.accounts.push(a);
+        if (!n.activeKey) n.activeKey = newKey;
+      }
+      a.label = label; a.baseUrl = baseUrl || '';
+      a.cvu = me.cvu; a.alias = me.alias || ''; a.holder = me.holder || ''; a.cuit = me.cuit || a.cuit || '';
+      a.titular = titularIn; a.bank = String(b.bank || '').trim().slice(0, 60) || 'PEPEPAY';
+      if (idNew) { a.clientIdEnc = _credEncrypt(idNew); a.clientIdLast4 = idNew.slice(-4); }
+      if (secNew) { a.clientSecretEnc = _credEncrypt(secNew); a.clientSecretLast4 = secNew.slice(-4); }
+      if (whNew) { a.webhookSecretEnc = _credEncrypt(whNew); a.webhookSecretLast4 = whNew.slice(-4); }
+      a.updatedBy = req.user.username; a.updatedAt = new Date();
+    }, req.user.username);
+    const saved = _ppAccountByKey(newKey) || next.accounts.find((x) => x.key === newKey);
+    if (saved && !saved.webhookSecretEnc && !saved.webhookSecret) warnings.push('Sin la frase secreta del webhook los avisos de esta cuenta se RECHAZAN: sus transferencias no entran solas. Cargala cuando configures el webhook en PEPEPAY.');
+    if (me.isSubaccount) warnings.push('Esta credencial es de una SUBCUENTA de PEPEPAY: funciona igual para recibir, pero no puede administrar subcuentas.');
+    if (!me.alias) warnings.push('La cuenta no tiene alias en PEPEPAY: el cliente vería solo el CVU.');
+    logger.warn(`[pepepay] #243 cuenta "${label}" (${newKey}) ${cur ? 'editada' : 'creada'} por ${req.user.username} cvu…${me.cvu.slice(-4)}${idNew ? ' id…' + idNew.slice(-4) : ''}${secNew ? ' +secret' : ''}${whNew ? ' +frase-webhook' : ''}${baseUrl ? ' url=' + baseUrl : ''}`);
+    res.json(Object.assign({ success: true, key: newKey, balance, holder: me.holder || null, cvu: me.cvu, alias: me.alias || null, warnings }, _ppAccountsPayload(), { canEdit: true }));
+  } catch (e) {
+    logger.error(`[pepepay] guardar cuenta falló: ${e.message}`);
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+app.delete('/api/admin/pepepay/accounts/:key', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_ppAdminOnly(req, res)) return;
+    const key = String(req.params.key || '');
+    const cfg = await _ppReadAccountsConfig();
+    if (!cfg.accounts.some((a) => a.key === key)) return res.status(404).json({ error: 'Cuenta no encontrada' });
+    if (cfg.activeKey === key && cfg.accounts.length > 1) return res.status(400).json({ error: 'Esa cuenta está EN USO: poné otra en uso antes de borrarla' });
+    if (cfg.accounts.length === 1 && (await getPepepayConfig()).enabled) return res.status(400).json({ error: 'Es la única cuenta de PEPEPAY y PEPEPAY está recibiendo cargas: apagá las cargas de PEPEPAY antes de borrarla.' });
+    await _ppSaveAccountsConfig((n) => {
+      n.accounts = n.accounts.filter((a) => a.key !== key);
+      if (n.activeKey === key) n.activeKey = n.accounts[0] ? n.accounts[0].key : null;
+    }, req.user.username);
+    logger.warn(`[pepepay] #243 cuenta ${key} BORRADA por ${req.user.username}`);
+    res.json(Object.assign({ success: true }, _ppAccountsPayload(), { canEdit: true }));
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/pepepay/accounts/incoming-mode', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_bankCanView(req)) return res.status(403).json({ error: 'Sin permiso' });
+    const mode = _ppNormIncomingMode(req.body && req.body.mode);
+    await _ppSaveAccountsConfig((n) => { n.incomingMode = mode; }, req.user.username);
+    const warnings = [];
+    if (_ppAccounts.length && !_ppAccounts.some(_ppAccountReceives)) warnings.push('Con esto NINGUNA cuenta de PEPEPAY recibe cargas automáticas. Todo lo que entre por PEPEPAY queda para asignar a mano.');
+    logger.warn(`[pepepay] #243 cargas automáticas: ${mode === 'active' ? 'SOLO la cuenta en uso' : 'por TODAS las cuentas'} (${req.user.username})`);
+    res.json(Object.assign({ success: true, warnings }, _ppAccountsPayload(), { canEdit: req.user.role === 'admin' }));
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+app.post('/api/admin/pepepay/accounts/:key/incoming', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_bankCanView(req)) return res.status(403).json({ error: 'Sin permiso' });
+    const key = String(req.params.key || '');
+    const enabled = !(req.body && (req.body.enabled === false || req.body.enabled === 'false'));
+    await _ppSaveAccountsConfig((n) => {
+      const a = n.accounts.find((x) => x.key === key);
+      if (!a) throw Object.assign(new Error('Cuenta no encontrada'), { status: 404 });
+      a.incomingEnabled = enabled;
+    }, req.user.username);
+    const a = _ppAccountByKey(key);
+    const warnings = [];
+    if (!_ppAccounts.some(_ppAccountReceives)) warnings.push('Con esto NINGUNA cuenta de PEPEPAY recibe cargas automáticas. Todo lo que entre por PEPEPAY queda para asignar a mano.');
+    logger.warn(`[pepepay] #243 cuenta "${_ppAccountLabel(a)}" (${key}): cargas automáticas ${enabled ? 'REANUDADAS' : 'PAUSADAS'} (${req.user.username})`);
+    res.json(Object.assign({ success: true, warnings, label: _ppAccountLabel(a) }, _ppAccountsPayload(), { canEdit: req.user.role === 'admin' }));
+  } catch (e) {
+    if (e && e.status === 404) return res.status(404).json({ error: 'Cuenta no encontrada' });
+    res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+app.post('/api/admin/pepepay/accounts/:key/activate', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_bankCanView(req)) return res.status(403).json({ error: 'Sin permiso' });
+    const r = await _ppActivateAccount(String(req.params.key || ''), req.user.username);
+    if (!_ppHasCreds(r.account)) r.warnings.push('Esta cuenta no tiene credenciales válidas: recargalas.');
+    if (r.account && r.account.incomingEnabled === false) r.warnings.push('Esta cuenta tiene las cargas automáticas PAUSADAS: reanudalas si querés que cargue sola.');
+    r.warnings.push('Por ahora la cuenta "en uso" de PEPEPAY solo cuenta para el modo "solo la en uso": el cliente sigue viendo la cuenta de hgcash / Finpro / la cargada a mano.');
+    res.json(Object.assign({ success: true, warnings: r.warnings, label: _ppAccountLabel(r.account) }, _ppAccountsPayload(), { canEdit: req.user.role === 'admin' }));
+  } catch (e) {
+    if (e && e.status === 404) return res.status(404).json({ error: 'Cuenta no encontrada' });
+    logger.warn(`[pepepay] activate: ${e.message}`); res.status(500).json({ error: 'Error del servidor' });
+  }
+});
+// Saldo de CADA cuenta (`/users/balance`), con memoria de 20 s.
+let _ppBalanceCache = { at: 0, rows: null };
+app.get('/api/admin/pepepay/balance', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_bankCanView(req)) return res.status(403).json({ error: 'Sin permiso' });
+    if (req.query.fresh !== '1' && _ppBalanceCache.rows && Date.now() - _ppBalanceCache.at < 20 * 1000) return res.json({ accounts: _ppBalanceCache.rows, cached: true });
+    const rows = [];
+    for (const a of _ppAccounts) {
+      const row = { key: a.key, label: _ppAccountLabel(a), active: a.key === _ppActiveKey, holder: _ppHolderOf(a), cvu: a.cvu || '', balance: null, error: null };
+      if (!_ppHasCreds(a)) row.error = 'sin credenciales';
+      else {
+        try { const bal = await pepepay.getBalance(_ppCtx(a)); if (bal.ok) row.balance = bal.balance; else row.error = bal.error || 'sin detalle'; } catch (e) { row.error = e.message; }
+      }
+      rows.push(row);
+    }
+    _ppBalanceCache = { at: Date.now(), rows };
+    res.json({ accounts: rows });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Diagnóstico: últimas llamadas (por instancia), avisos recibidos y últimos movimientos de PEPEPAY.
+app.get('/api/admin/pepepay/diag', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_ppAdminOnly(req, res)) return;
+    const movements = await BankMovement.find({ provider: 'pepepay' }).sort({ createdAt: -1 }).limit(15)
+      .select('movementId amount fromName fromCUIT coelsaCode externalId matchStatus matchedUsername createdAt date direction outKind accountKey chargeError resolutionNote').lean();
+    for (const m of movements) { const l = _ppAccountLabelFor(m); m.accountLabel = l ? l.label : null; }
+    const cfg = await getPepepayConfig();
+    res.json(Object.assign({ enabled: cfg.enabled, mode: cfg.mode, service: pepepay.getDiag(), webhooks: Object.assign({}, _ppWebhookStats), movements }, _ppAccountsPayload()));
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Consulta MANUAL del historial de una cuenta (por COELSA, por origin_id o las últimas), o el detalle de un movimiento.
+// Solo consulta y muestra: no crea movimientos ni carga nada.
+app.post('/api/admin/pepepay/lookup', authMiddleware, adminMiddleware, _ppGate, async (req, res) => {
+  try {
+    if (!_ppAdminOnly(req, res)) return;
+    const b = req.body || {};
+    const list = b.key ? _ppAccounts.filter((a) => a.key === String(b.key)) : _ppAccounts.filter(_ppHasCreds);
+    if (!list.length) return res.status(400).json({ error: 'No hay ninguna cuenta de PEPEPAY con credenciales para consultar.' });
+    const txid = String(b.coelsaId || '').trim();
+    const originId = String(b.originId || '').trim();
+    if (txid && !/^[A-Za-z0-9]{6,40}$/.test(txid)) return res.status(400).json({ error: 'El código COELSA tiene que ser letras y números.' });
+    if (originId && !/^[A-Za-z0-9]{1,22}$/.test(originId)) return res.status(400).json({ error: 'El origin_id tiene que ser letras y números (hasta 22).' });
+    const results = [];
+    for (const a of list) {
+      const r = await pepepay.historical(_ppCtx(a), { txid: txid || undefined, originId: originId || undefined, types: b.types || ['INCOME', 'OUTCOME'], perPage: 20 });
+      results.push({ account: _ppAccountLabel(a), key: a.key, ok: r.ok, error: r.ok ? null : r.error, total: r.total || 0,
+        rows: (r.rows || []).map((x) => ({ id: x.id, coelsaId: x.coelsaId || x.coelsaRaw, originId: x.originId, type: x.type, sign: x.sign, createdAt: x.createdAt, amount: x.amount, name: x.name, cvu: x.cvu ? '…' + x.cvu.slice(-6) : null, status: x.status })) });
+    }
+    res.json({ results });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// ===== fin #243 PEPEPAY — endpoints del panel =====
+
 // #320 Credenciales hgcash desde el panel (token de API + secreto del webhook), solo admin general.
 app.get('/api/admin/hgcash/credentials', authMiddleware, adminMiddleware, async (req, res) => {
   try {
@@ -20691,6 +21381,7 @@ app.get('/api/admin/hgcash/movements', authMiddleware, adminMiddleware, async (r
     if (req.query.status) q.matchStatus = String(req.query.status);
     if (req.query.provider === 'finpro') q.provider = 'finpro'; // #202 filtro por banco
     else if (req.query.provider === 'hgcash') q.provider = { $in: ['hgcash', null] };
+    else if (req.query.provider === 'pepepay') q.provider = 'pepepay'; // #243
     const total = await BankMovement.countDocuments(q);
     const movements = await BankMovement.find(q)
       .sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean();
@@ -20721,7 +21412,7 @@ app.get('/api/admin/hgcash/movements', authMiddleware, adminMiddleware, async (r
       }
     } catch (e) { logger.warn(`[hgcash] enriquecer movimientos salientes: ${e.message}`); }
 
-    for (const m of movements) { m.hgAccount = m.provider === 'finpro' ? _fpAccountLabelFor(m) : _hgAccountLabelFor(m); } // #194/#202 cuenta por la que entró
+    for (const m of movements) { m.hgAccount = m.provider === 'finpro' ? _fpAccountLabelFor(m) : (m.provider === 'pepepay' ? _ppAccountLabelFor(m) : _hgAccountLabelFor(m)); } // #194/#202 cuenta por la que entró
     res.json({ movements, total, page, totalPages: total === 0 ? 0 : Math.ceil(total / limit) });
   } catch (error) {
     console.error('Error obteniendo movimientos hgcash:', error);
@@ -20795,7 +21486,7 @@ function _bankCanSweep(req) { return ['admin', 'withdrawer'].includes(req.user &
 
 // Enriquecer salientes con el usuario del pago / etiqueta de la bajada.
 async function _bankEnrichMovements(movements) {
-  for (const m of movements) { m.hgAccount = m.provider === 'finpro' ? _fpAccountLabelFor(m) : _hgAccountLabelFor(m); } // #194/#202 cuenta por la que entró
+  for (const m of movements) { m.hgAccount = m.provider === 'finpro' ? _fpAccountLabelFor(m) : (m.provider === 'pepepay' ? _ppAccountLabelFor(m) : _hgAccountLabelFor(m)); } // #194/#202 cuenta por la que entró
   try {
     const out = movements.filter(m => m.direction === 'Outbound');
     const extIds = out.map(m => m.externalId).filter(e => e && !/^sweep-/.test(e));
@@ -22045,7 +22736,7 @@ async function _payoutResendGuard(payout, bank, account, destCbu, confirmed, rea
   const amt = Number(payout.amount);
   const money = '$' + amt.toLocaleString('es-AR');
   const notOut = (m) => /error|fail|cancel|reject|rechaz|revers|devuel/i.test(String(m.status || ''));
-  const movLabel = (m) => (m.provider === 'finpro' ? 'Finpro' : 'hgcash') + (_hgAccountLabelFor(m) && m.provider !== 'finpro' ? ' · ' + _hgAccountLabelFor(m).label : '');
+  const movLabel = (m) => _bankLabel(m.provider) + (_hgAccountLabelFor(m) && m.provider !== 'finpro' && m.provider !== 'pepepay' ? ' · ' + _hgAccountLabelFor(m).label : ''); // #243
   // 1) Salida ya registrada con el id de ESTE retiro.
   const linked = await BankMovement.find({ direction: 'Outbound', $or: [{ payoutId: payout.id }, { externalId: payout.id }] }).sort({ createdAt: -1 }).limit(5).lean();
   const out = linked.find((m) => !notOut(m));
@@ -30268,6 +30959,7 @@ async function _sorteoOurHolders() {
     for (const a of (_hgAccounts || [])) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); }
     const fps = (_fpAccounts || []).slice(); try { const env = _fpEnvAccount(); if (env) fps.push(env); } catch (_) {}
     for (const a of fps) { if (a.titular) names.push(a.titular); const h = _fpHolderOf(a); if (h) names.push(h); const c = dig(_fpCuitOf(a)); if (c.length >= 11) cuits.add(c); }
+    for (const a of (_ppAccounts || [])) { const h = _ppHolderOf(a); if (h) names.push(h); const c = dig(a.cuit); if (c.length >= 11) cuits.add(c); } // #243 PEPEPAY
     const extra = await getConfig('ourHolders', null);
     if (Array.isArray(extra)) for (const x of extra) { const c = dig(x); if (c.length >= 11 && c.length === String(x).replace(/[\s-]/g, '').length) cuits.add(c); else names.push(x); }
   } catch (e) { logger.warn('[sorteos] no se pudieron leer nuestros titulares: ' + e.message); }

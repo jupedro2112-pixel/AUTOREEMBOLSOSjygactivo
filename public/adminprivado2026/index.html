@@ -1306,6 +1306,88 @@
                                 <div id="finproVfResult" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.25);font-size:12px;line-height:1.6;overflow-x:auto;"></div>
                             </div>
                         </div>
+                        <!-- ===================== #243 PEPEPAY (tercer banco con API, hasta 3 cuentas; llave `pepepay`) ===================== -->
+                        <div class="panel-subheader" style="margin-top: 24px;display:none;" id="pepepayHeader">
+                            <h3 style="color:#4cd964;">🟢 PEPEPAY</h3>
+                        </div>
+                        <div class="cbu-form" id="pepepayForm" style="border-left:4px solid #4cd964;display:none;">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 8px;">
+                                Tercer banco con API. Las transferencias que entran a una cuenta PEPEPAY llegan solas por el <b>webhook</b> y pasan por el
+                                <b>mismo matcheo y los mismos candados</b> que hgcash y Finpro (bandeja del banco y cierre diario incluidos).
+                                <b>Etapa 1:</b> solo cargas entrantes — todavía NO paga retiros, el cliente NO ve estas cuentas (sigue viendo la de hgcash / Finpro / la cargada a mano)
+                                y no entra en la rotación. Para probar: cargá la cuenta, configurá el webhook en PEPEPAY y prendé las cargas en <b>SOMBRA</b> (avisa el match en la bandeja pero no acredita).
+                            </p>
+                            <div id="pepepayStatusLine" style="font-size:12px;margin-bottom:10px;color:#aaa;"></div>
+                            <div id="pepepayCfgBox">
+                                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+                                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;margin:0;"><input type="checkbox" id="pepepayEnabled" style="width:auto;"> Recibir cargas por PEPEPAY</label>
+                                    <div class="form-group" style="margin:0;min-width:220px;">
+                                        <label>Modo:</label>
+                                        <select id="pepepayMode" style="width:100%;">
+                                            <option value="shadow">🕶️ Sombra (avisa el match, no acredita)</option>
+                                            <option value="auto">⚡ Automático (acredita solo)</option>
+                                        </select>
+                                    </div>
+                                    <button class="btn-primary" onclick="savePepepayConfig()">💾 Guardar</button>
+                                    <button class="btn btn-sm" onclick="loadPepepayDiag()">🩺 Diagnóstico</button>
+                                    <span id="pepepayCfgMsg" style="font-size:12px;color:#aaa;"></span>
+                                </div>
+                            </div>
+                            <div id="pepepayDiagBox" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.25);font-size:12px;line-height:1.6;overflow-x:auto;"></div>
+
+                            <div style="margin-top:18px;padding:14px;border:1px solid rgba(76,217,100,0.45);border-radius:10px;background:rgba(76,217,100,0.05);">
+                                <h4 style="margin:0 0 6px;color:#4cd964;font-size:13px;">🔐 Cuentas PEPEPAY (hasta 3)</h4>
+                                <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:12px;">
+                                    <span>Cargan solas:</span>
+                                    <select id="pepepayIncomingMode" onchange="savePepepayIncomingMode()" style="background:rgba(0,0,0,0.40);border:1px solid rgba(76,217,100,0.40);color:#fff;padding:4px 8px;border-radius:6px;font-size:12px;">
+                                        <option value="all">todas las cuentas</option>
+                                        <option value="active">solo la cuenta en uso</option>
+                                    </select>
+                                    <button class="btn btn-sm" onclick="loadPepepayBalance(true)">💰 Ver saldos</button>
+                                </div>
+                                <div id="pepepayAccountsList" style="font-size:12px;color:#ccc;line-height:1.6;">Cargando…</div>
+                                <div id="pepepayAccEditor" style="display:none;margin-top:12px;padding:12px;border:1px dashed rgba(76,217,100,0.45);border-radius:10px;">
+                                    <input type="hidden" id="ppAccKey">
+                                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                        <div class="form-group" style="flex:1;min-width:160px;margin:0;"><label>Nombre (para el panel):</label><input type="text" id="ppAccLabel" maxlength="40" autocomplete="off" style="width:100%;"></div>
+                                        <div class="form-group" style="flex:1;min-width:160px;margin:0;"><label>Titular (opcional; si no, el de PEPEPAY):</label><input type="text" id="ppAccTitular" maxlength="120" autocomplete="off" style="width:100%;"></div>
+                                    </div>
+                                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                                        <div class="form-group" style="flex:1;min-width:200px;margin:0;"><label>Client ID:</label><input type="password" id="ppAccClientId" autocomplete="new-password" style="width:100%;"></div>
+                                        <div class="form-group" style="flex:1;min-width:200px;margin:0;"><label>Client Secret:</label><input type="password" id="ppAccClientSecret" autocomplete="new-password" style="width:100%;"></div>
+                                    </div>
+                                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                                        <div class="form-group" style="flex:1;min-width:200px;margin:0;"><label>Frase secreta del webhook:</label><input type="password" id="ppAccWebhookSecret" autocomplete="new-password" style="width:100%;"></div>
+                                        <div class="form-group" style="flex:1;min-width:200px;margin:0;"><label>URL base (vacía = la de PEPEPAY):</label><input type="text" id="ppAccBaseUrl" autocomplete="off" placeholder="https://api.pepepay.com.ar" style="width:100%;"></div>
+                                    </div>
+                                    <p style="color:#aaa;font-size:11px;margin:6px 0 0;">Al editar, dejá vacíos los secretos que no cambian. Antes de guardar se prueba con PEPEPAY: el CVU, el alias y el titular se leen de ahí.</p>
+                                    <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                                        <button class="btn-primary" onclick="savePepepayAccount()">💾 Probar y guardar</button>
+                                        <button class="btn btn-sm" onclick="ppAccCancel()">Cancelar</button>
+                                        <span id="ppAccMsg" style="font-size:12px;color:#aaa;"></span>
+                                    </div>
+                                </div>
+                                <div style="margin-top:8px;"><button class="btn btn-sm" id="ppAccNewBtn" onclick="ppAccNew()">➕ Agregar cuenta</button></div>
+                                <div style="margin:12px 0 0;padding:10px;border-radius:8px;background:rgba(0,0,0,0.25);font-size:12px;line-height:1.6;">
+                                    <b style="color:#4cd964;">🔗 Webhook para configurar en PEPEPAY</b> (Configuración de APIs → Webhooks, en CADA cuenta)<br>
+                                    • URL: <code id="pepepayWebhookUrl">…</code><br>
+                                    • Evento: <b>Transferencia</b> (TRANSFER). El de "resultado de transferencia" todavía no hace falta.<br>
+                                    • Frase secreta: una DISTINTA por cuenta, y la misma que cargues acá en esa cuenta (por la frase se sabe a qué cuenta entró la plata).<br>
+                                    <span style="color:#aaa;">Si PEPEPAY tiene activa la lista blanca de IPs y la IP del servidor no está, el primer guardado lo va a decir (E_API_IP_NOT_ALLOWED).</span>
+                                </div>
+                            </div>
+
+                            <div style="margin-top:14px;padding:12px;border:1px dashed rgba(76,217,100,0.45);border-radius:10px;">
+                                <h4 style="margin:0 0 6px;color:#4cd964;font-size:13px;">🔎 Buscar en el historial de PEPEPAY</h4>
+                                <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 8px;">Consulta el historial de las cuentas cargadas (por código COELSA, o las últimas si lo dejás vacío). Solo consulta: no carga nada.</p>
+                                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
+                                    <div class="form-group" style="flex:2;min-width:220px;margin:0;"><label>Código COELSA (opcional):</label><input type="text" id="ppLookupCoelsa" autocomplete="off" style="width:100%;"></div>
+                                    <button type="button" class="btn-secondary" onclick="pepepayLookup()">🔎 Buscar</button>
+                                    <span id="ppLookupMsg" style="font-size:12px;color:#aaa;"></span>
+                                </div>
+                                <div id="ppLookupResult" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.25);font-size:12px;line-height:1.6;overflow-x:auto;"></div>
+                            </div>
+                        </div>
                         <div id="hgcashMovementsPanel">
                             <div class="panel-subheader" style="margin-top: 24px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
                                 <h3 style="margin:0;">🏦 Movimientos del banco</h3>
@@ -1321,9 +1403,10 @@
                                     <option value="ignored">Ignorados (salientes)</option>
                                 </select>
                                 <select id="hgcashMovBank" onchange="loadHgcashMovements(1)" title="Banco" style="background:rgba(0,0,0,0.40);border:1px solid rgba(212,175,55,0.40);color:#fff;padding:5px 9px;border-radius:6px;font-size:12px;">
-                                    <option value="">Los dos bancos</option>
+                                    <option value="">Todos los bancos</option>
                                     <option value="hgcash">Solo hgcash</option>
                                     <option value="finpro">Solo Finpro</option>
+                                    <option value="pepepay">Solo PEPEPAY</option>
                                 </select>
                                 <button class="btn btn-secondary btn-sm" onclick="loadHgcashMovements(1)" title="Actualizar">🔄</button>
                                 <button class="btn btn-sm" onclick="cleanupOldPayouts()" title="Resolver y ocultar los pagos viejos colgados (en proceso/fallidos de hace más de 2h)" style="margin-left:auto;background:#7a1010;color:#fff;border:none;border-radius:6px;padding:6px 11px;font-size:12px;cursor:pointer;">🧹 Limpiar pagos viejos colgados</button>

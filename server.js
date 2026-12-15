@@ -1721,7 +1721,9 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     // una transferencia que entre justo ahora al banco por el mismo monto. (Solo lee configuración: no demora la carga.)
     const _dcSp = _dcCfg ? await _dniCbuComprobanteDest(_dcCfg, base) : null;
     const _dcSpecial = !!_dcSp;
-    try { await Comprobante.create(_dcSpecial ? { ...base, status, bankMatchStatus: 'special_cbu', toApiBank: false } : { ...base, status }); } catch (_) {}
+    const _dcHit = _dcSpecial ? dniCbu.destSpecialAccount(base.destCbu, _dcCfg) : null; // #244: a cuál cuenta especial (clave + CBU)
+    const _dcAcct = _dcHit ? _dcHit.key : null, _dcAcctCbu = _dcHit ? ((dniCbu.accountByKey(_dcCfg, _dcHit.key) || {}).cbu || null) : null;
+    try { await Comprobante.create(_dcSpecial ? { ...base, status, bankMatchStatus: 'special_cbu', toApiBank: false, ...(_dcAcct ? { dniCbuAcct: _dcAcct, dniCbuCbu: _dcAcctCbu } : {}) } : { ...base, status }); } catch (_) {}
     if (hasDedup) {
       // #219 Este aviso es SOLO el control de repetidos: antes decía "verificado" y se leía como
       // "la plata entró". Sin N° ni COELSA lo único comparado es la imagen.
@@ -5094,7 +5096,7 @@ async function _ppOurCbuSet() {
   const set = new Set(_ppAllOurCvus());
   try { for (const c of _fpAllOurCvus()) set.add(c); } catch (_) {}
   try { for (const c of ((await getHgcashConfig()).ownCbus || [])) { const d = _digits(c); if (d.length === 22) set.add(d); } } catch (_) {}
-  try { const dc = await _dniCbuActive(); const d = dc ? _digits(dc.cbu) : ''; if (d.length === 22) set.add(d); } catch (_) {}
+  try { const dc = await _dniCbuActive(); for (const a of ((dc && dc.accounts) || [])) { const d = _digits(a.cbu); if (d.length === 22) set.add(d); } } catch (_) {} // #244: todas las cuentas especiales
   return set;
 }
 app.post('/api/pepepay/webhook', pepepayWebhookLimiter, async (req, res) => {
@@ -6457,23 +6459,108 @@ async function _dniCbuActive() {
 }
 
 /**
- * ÚNICO punto que decide qué CBU ve un cliente. Devuelve { cbu, special, why }:
+ * ÚNICO punto que decide qué CBU ve un cliente. Devuelve { cbu, special, why, acctKey }:
  *   cbu     = { number, alias, bank, titular } — el de todos (`Config['cbu']`, tal cual hoy; puede ser null) o el ESPECIAL
- *   special = true si es el especial; why = 'dni' | 'manual'
- * Cualquier falla al decidir ⇒ el CBU de todos (una transferencia ahí se acredita por el circuito normal).
+ *   special = true si es el especial; why = 'dni' | 'manual' | 'full' (le corresponde el especial pero todas las cuentas
+ *             especiales llegaron al tope y la tarjeta dice "CBU de todos")
+ *   acctKey = cuenta especial que se le mostró ('s1'…'s3', #244)
+ * #244: con varias cuentas especiales se muestra la que toca por tope (`dniCbu.pickAccount`) y se recuerda en el usuario
+ * (`cbuShownKey`) para saber a cuál cargó. Cualquier falla al decidir ⇒ el CBU de todos (una transferencia ahí se acredita
+ * por el circuito normal); si lo que falla es solo la lectura de lo cargado, la primera cuenta especial sin pausar.
  */
 async function _cbuForUser(userId) {
   const normal = await getConfig('cbu');
   let cfg = null;
   try { cfg = await _dniCbuActive(); } catch (_) { cfg = null; }
   if (!cfg || typeof userId !== 'string' || !userId) return { cbu: normal, special: false, why: null };
-  let why = null;
+  let why = null, u = null;
   try {
-    const u = await User.findOne({ id: userId }).select('id role +dni +dniSource +cbuMode').lean();
+    u = await User.findOne({ id: userId }).select('id role +dni +dniSource +cbuMode +cbuShownKey +cbuShownCbu').lean();
     if (u && u.role === 'user') why = dniCbu.decide(u, cfg);
   } catch (e) { logger.warn(`[dni-cbu] no se pudo decidir el CBU de ${userId} (${e.message}): ve el de todos`); why = null; }
   if (!why) return { cbu: normal, special: false, why: null };
-  return { cbu: { number: cfg.cbu, alias: cfg.alias, bank: cfg.banco, titular: cfg.titular }, special: true, why };
+  const pick = dniCbu.pickAccount(cfg, dniCbu.usageForCfg(await _dniCbuUsage(), cfg));
+  if (!pick.acct) return { cbu: normal, special: false, why: pick.full ? 'full' : null };
+  const a = pick.acct;
+  if (u.cbuShownCbu !== a.cbu || u.cbuShownKey !== a.key) {
+    // Sin esperar: no demora la respuesta. Condicional a lo leído (si otra instancia ya lo cambió, no se pisa con lo viejo).
+    // Se guarda el CBU (manda para saber a cuál cargó, aunque después se reordenen las filas) y la clave (para el panel).
+    User.updateOne({ id: u.id, cbuShownCbu: u.cbuShownCbu == null ? null : u.cbuShownCbu }, { $set: { cbuShownKey: a.key, cbuShownCbu: a.cbu, cbuShownAt: new Date() } })
+      .catch((e) => logger.warn(`[dni-cbu] no se pudo anotar la cuenta especial mostrada a ${u.id}: ${e.message}`));
+  }
+  return { cbu: { number: a.cbu, alias: a.alias, bank: a.banco, titular: a.titular }, special: true, why, acctKey: a.key };
+}
+
+// #244 Cuánto se CARGÓ A MANO por cada cuenta especial hoy y en el mes (hora argentina). Fuente: las cargas manuales que llevan
+// `metadata.dniCbuAcct` (lo pone `_dniCbuDepositAcct` al acreditar) y no quedaron vinculadas a una transferencia de un banco con
+// API (`metadata.movementId`, que también se puede sumar después: queda afuera sola). Memoria de 20 s y UNA lectura a la vez por
+// instancia; si la base falla se usa lo último leído (hasta 5 min) y, sin nada, null (= "no se sabe": `pickAccount` muestra la
+// primera cuenta). Límite: con varias instancias y la memoria, una cuenta puede pasarse del tope por las cargas de esos segundos.
+const DNI_CBU_USAGE_MS = 20 * 1000;
+const DNI_CBU_USAGE_STALE_MS = 5 * 60 * 1000;
+// `freshUntil` = hasta cuándo vale lo leído sin releer; `failAt` = último fallo (5 s sin reintentar); `gen` sube con cada carga
+// marcada (`_dniCbuUsageTouch`): una lectura que EMPEZÓ antes de esa carga no queda como "fresca" (auditoría #244).
+let _dniCbuUsageCache = { okAt: 0, freshUntil: 0, failAt: 0, val: null, dayKey: null };
+let _dniCbuUsageBusy = null, _dniCbuUsageGen = 0;
+function _dniCbuUsageTouch() { _dniCbuUsageGen++; _dniCbuUsageCache.freshUntil = 0; }
+function _dniCbuUsageStale(b) {
+  const c = _dniCbuUsageCache;
+  return (c.val && c.dayKey === b.dayKey && Date.now() - c.okAt < DNI_CBU_USAGE_STALE_MS) ? c.val : null;
+}
+async function _dniCbuUsage() {
+  const b = dniCbu.artBounds(Date.now());
+  const c = _dniCbuUsageCache;
+  if (c.val && c.dayKey === b.dayKey && Date.now() < c.freshUntil) return c.val;
+  if (c.failAt && Date.now() - c.failAt < 5000) return _dniCbuUsageStale(b); // recién falló: no martillar la base
+  if (!_dniCbuUsageBusy) _dniCbuUsageBusy = _dniCbuUsageRead(b).finally(() => { _dniCbuUsageBusy = null; });
+  return _dniCbuUsageBusy;
+}
+async function _dniCbuUsageRead(b) {
+  const gen = _dniCbuUsageGen;
+  try {
+    const rows = await Transaction.aggregate([
+      { $match: { 'metadata.dniCbuAcct': { $exists: true }, timestamp: { $gte: b.monthStart }, type: 'deposit', status: { $ne: 'failed' }, 'metadata.movementId': null } },
+      { $group: { _id: { k: '$metadata.dniCbuAcct', c: '$metadata.dniCbuCbu' }, month: { $sum: '$amount' }, day: { $sum: { $cond: [{ $gte: ['$timestamp', b.dayStart] }, '$amount', 0] } }, nDay: { $sum: { $cond: [{ $gte: ['$timestamp', b.dayStart] }, 1, 0] } } } }
+    ]).option({ maxTimeMS: 8000 });
+    // Por cuenta Y por CBU ('s1|<cbu>'): `dniCbu.usageForCfg` lo pasa a la config actual (un CBU cambiado arranca de cero).
+    const val = { day: {}, month: {}, nDay: {}, dayKey: b.dayKey };
+    for (const r of rows) {
+      const k = r && r._id && r._id.k; if (typeof k !== 'string') continue;
+      const id = k + '|' + (typeof r._id.c === 'string' ? r._id.c : '');
+      val.day[id] = (val.day[id] || 0) + (Number(r.day) || 0); val.month[id] = (val.month[id] || 0) + (Number(r.month) || 0); val.nDay[id] = (val.nDay[id] || 0) + (Number(r.nDay) || 0);
+    }
+    // Si mientras se leía se marcó una carga, lo leído puede no tenerla: se devuelve igual pero no queda como fresco.
+    _dniCbuUsageCache = { okAt: Date.now(), freshUntil: gen === _dniCbuUsageGen ? Date.now() + DNI_CBU_USAGE_MS : 0, failAt: 0, val, dayKey: b.dayKey };
+    return val;
+  } catch (e) {
+    const stale = _dniCbuUsageStale(b);
+    logger.warn(`[dni-cbu] no se pudo leer cuánto entró en las cuentas especiales (${e && e.message}): ${stale ? 'se usa lo último leído' : 'se muestra la primera cuenta sin pausar'}`);
+    _dniCbuUsageCache = Object.assign({}, _dniCbuUsageCache, { freshUntil: 0, failAt: Date.now() }); // reintenta en ~5 s
+    return stale;
+  }
+}
+
+/**
+ * #244 Carga MANUAL ya acreditada: ¿cuenta para el tope de una cuenta especial? Devuelve { key:'s1'…'s3', cbu } o null. Se llama
+ * ANTES de crear la Transaction (va en su `metadata.dniCbuAcct` + `metadata.dniCbuCbu`). Nunca tira y nunca frena la carga (cualquier falla ⇒ null = no cuenta).
+ * A qué cuenta: el comprobante reciente del cliente hacia una cuenta especial; si no, la última que se le mostró (solo si le
+ * corresponde el CBU especial). Reglas en `dniCbu.attributeDeposit`.
+ */
+async function _dniCbuDepositAcct(user, origin, movementId) {
+  try {
+    if (!user || user.role !== 'user' || movementId) return null;
+    const cfg = await _dniCbuActive();
+    if (!cfg || dniCbu.NOT_SPECIAL_ORIGINS.includes(origin)) return null;
+    const [u, comp] = await Promise.all([
+      User.findOne({ id: user.id }).select('id role +dni +dniSource +cbuMode +cbuShownKey +cbuShownCbu').lean().maxTimeMS(5000),
+      Comprobante.findOne({ userId: user.id, bankMatchStatus: 'special_cbu', dniCbuAcct: { $exists: true }, createdAt: { $gte: new Date(Date.now() - dniCbu.ATTR_COMP_MS) } }).sort({ createdAt: -1 }).select('dniCbuAcct dniCbuCbu').lean().maxTimeMS(5000)
+    ]);
+    const key = dniCbu.attributeDeposit({ cfg, origin, movementId, compKey: comp && comp.dniCbuAcct, compCbu: comp && comp.dniCbuCbu, special: !!(u && dniCbu.decide(u, cfg)), shownKey: u && u.cbuShownKey, shownCbu: u && u.cbuShownCbu });
+    const a = key ? dniCbu.accountByKey(cfg, key) : null;
+    if (!a) return null;
+    // La memoria de lo cargado se invalida DESPUÉS de crear la Transaction (`_dniCbuUsageTouch` en la ruta de la carga).
+    return { key: a.key, cbu: a.cbu };
+  } catch (e) { logger.warn(`[dni-cbu] carga de ${user && user.username}: no se pudo ver si va a una cuenta especial (${e.message})`); return null; }
 }
 
 // Dependencias del resto de server.js (cuentas hgcash / Finpro). Un repo que no tenga alguna NO puede tragarse el error en
@@ -6544,7 +6631,7 @@ async function _dniCbuTaken() {
 // `autoDocs` = cuántos documentos se detectaron solos en el banco (para el aviso de la tarjeta).
 async function _dniCbuOwn(cfg) {
   const docs = [...((cfg && cfg.ownDocs) || [])];
-  const names = [cfg && cfg.titular];
+  const names = [cfg && cfg.titular, ...((cfg && cfg.accounts) || []).map((a) => a.titular)]; // #244: todas las cuentas especiales
   _dniCbuDep('cuentas Finpro (_fpList / _fpCuitOf / _fpHolderOf)', () => { for (const a of _fpList()) { const c = _fpCuitOf(a); if (c) docs.push(c); const h = _fpHolderOf(a); if (h) names.push(h); } });
   _dniCbuDep('cuentas hgcash (_hgAccounts)', () => { for (const a of _hgAccounts) { if (a.titular) names.push(a.titular); if (a.accountName) names.push(a.accountName); } });
   _dniCbuDep('cuentas PEPEPAY (_ppAccounts / _ppHolderOf)', () => { for (const a of _ppAccounts) { if (a.cuit) docs.push(a.cuit); const h = _ppHolderOf(a); if (h) names.push(h); } }); // #243
@@ -6556,6 +6643,7 @@ async function _dniCbuOwn(cfg) {
   const cbus = [...tk.cbus], aliases = [...tk.aliases];
   if (cfg && cfg.cbu) cbus.push(cfg.cbu);
   if (cfg && cfg.alias) aliases.push(cfg.alias);
+  for (const a of ((cfg && cfg.accounts) || [])) { if (a.cbu) cbus.push(a.cbu); if (a.alias) aliases.push(a.alias); } // #244 (pausadas incluidas)
   return { docs: dniCbu.ownDocSet(docs), names: names.filter((n) => typeof n === 'string' && n.trim()), cbus, aliases, autoDocs: auto.docs.length, autoOk: auto.ok === true, autoFailSince: Number(auto.failSince) || 0 };
 }
 
@@ -6683,12 +6771,13 @@ async function _dniCbuLearnFromMovement(movementId, userId, opts) {
 async function _dniCbuComprobanteDest(cfg, comp) {
   if (!cfg || !comp) return null;
   try {
-    const sp = dniCbu.destIsSpecial(comp.destCbu, cfg);
-    if (!sp) return null;
+    const hit = dniCbu.destSpecialAccount(comp.destCbu, cfg); // #244: cualquiera de las cuentas especiales
+    if (!hit) return null;
     // Si ese mismo CBU/alias además es el de todos o el de una cuenta con API (config cambiada después), manda el banco.
     const tk = await _dniCbuTaken();
     const a = dniCbu.normAlias(comp.destCbu);
-    return (tk.cbus.includes(cfg.cbu) || (a && tk.aliases.includes(a))) ? null : sp;
+    const acct = dniCbu.accountByKey(cfg, hit.key);
+    return ((acct && tk.cbus.includes(acct.cbu)) || (a && tk.aliases.includes(a))) ? null : hit.label;
   } catch (e) { logger.warn(`[dni-cbu] comprobante ${comp.id}: destino no evaluado (${e.message})`); return null; }
 }
 
@@ -6799,7 +6888,18 @@ async function _dniCbuPanelState() {
   if (cfg.enabled && own && own.autoOk === false) warnings.push('Todavía no se pudieron leer del banco los documentos NUESTROS: mientras tanto NO se toma ningún DNI solo (ni del banco ni de los comprobantes). Se reintenta cada minuto. Cuando este aviso se vaya: para las transferencias del banco tocá "🔎 Tomar DNI de transferencias anteriores"; los comprobantes de este rato NO se recuperan solos (esos clientes siguen con el CBU de todos; si hace falta, cargales el DNI a mano). Si el aviso sigue, avisale al desarrollador.');
   // #242d: la lista se leyó alguna vez pero hace rato que no se puede RELEER. Se sigue usando (es lo correcto), pero que se sepa.
   if (cfg.enabled && own && own.autoOk === true && staleMs > DNI_CBU_OWN_STALE_MS) warnings.push(`Hace ${Math.floor(staleMs / 3600000)} h que no se pueden releer del banco los documentos NUESTROS: se sigue usando la última lista leída (si en ese tiempo se sumó una cuenta nuestra nueva, cargá su CUIT/CUIL a mano en "Documentos NUESTROS"). Avisale al desarrollador.`);
-  return { config: cfg, saved: !!raw, coverage: await _dniCbuCoverage(), alerts, counts, own, warnings, sharedMax: dniCbu.SHARED_MAX, otherAlertAt: dniCbu.OTHER_ALERT_AT };
+  // #244: cuánto se cargó hoy / en el mes por cada cuenta especial y cuál se está mostrando ahora.
+  let usage = null, inUse = null;
+  try {
+    usage = dniCbu.usageForCfg(await _dniCbuUsage(), cfg);
+    const pk = dniCbu.pickAccount(cfg, usage);
+    inUse = { key: pk.acct ? pk.acct.key : null, lap: pk.lap || null, full: !!pk.full, monthFull: !!pk.monthFull, unknown: !!pk.unknown };
+  } catch (e) { logger.warn(`[dni-cbu] uso de las cuentas especiales: ${e.message}`); }
+  if (cfg.enabled && cfg.accounts.length && !usage) warnings.push('No se pudo leer cuánto entró hoy en las cuentas especiales: mientras tanto se muestra la primera sin pausar. Recargá la tarjeta.');
+  if (cfg.active && inUse && inUse.full) warnings.push(inUse.monthFull
+    ? 'Todas las cuentas especiales llegaron a su tope MENSUAL: aunque esté elegido "otra vuelta", el tope mensual no se reinicia, así que los clientes del rango ven el CBU de TODOS hasta el día 1 (o subí un tope mensual / sumá una cuenta).'
+    : 'Todas las cuentas especiales llegaron a su tope: los clientes del rango están viendo el CBU de TODOS hasta que haya lugar (mañana, o subí un tope).');
+  return { config: cfg, saved: !!raw, coverage: await _dniCbuCoverage(), alerts, counts, own, warnings, usage, inUse, sharedMax: dniCbu.SHARED_MAX, otherAlertAt: dniCbu.OTHER_ALERT_AT };
 }
 
 app.get('/api/admin/dni-cbu/config', ..._dniCbuAdminMw, async (req, res) => {
@@ -6816,7 +6916,7 @@ app.post('/api/admin/dni-cbu/config', ..._dniCbuAdminMw, async (req, res) => {
     const saved = await setConfig(DNI_CBU_KEY, value);
     if (!saved) return res.status(500).json({ error: 'No se pudo guardar. Revisá la tarjeta antes de reintentar: puede haber quedado guardado.' });
     _factsCache = { at: 0, text: '' }; // que la IA de auditoría lea el dato nuevo
-    logger.info(`[dni-cbu] config guardada por ${req.user.username}: enabled=${value.enabled} rango=${value.desde || '-'}..${value.hasta || '-'} cbu=${value.cbu ? '…' + value.cbu.slice(-4) : '-'} alias=${value.alias ? 'sí' : 'no'} propios=${value.ownDocs.length}`);
+    logger.info(`[dni-cbu] config guardada por ${req.user.username}: enabled=${value.enabled} rango=${value.desde || '-'}..${value.hasta || '-'} cuentas=${value.accounts.map((a) => a.key + ':…' + a.cbu.slice(-4) + (a.paused ? '(pausada)' : '') + '/d' + (a.limitDay || '-') + '/m' + (a.limitMonth || '-')).join(',') || '-'} alTope=${value.onAllFull} propios=${value.ownDocs.length}`);
     { const st = await _dniCbuPanelState(); res.json(Object.assign({ success: true }, st, { warnings: [...(p.warnings || []), ...(st.warnings || [])] })); }
   } catch (e) { logger.error(`[dni-cbu] guardar config: ${e.message}`); res.status(500).json({ error: 'Error del servidor' }); }
 });
@@ -6824,7 +6924,7 @@ app.post('/api/admin/dni-cbu/config', ..._dniCbuAdminMw, async (req, res) => {
 // Ficha de UN cliente para el cartel del chat (roles que lo pueden ver; el DNI completo solo acá).
 async function _dniCbuUserCard(userId, role) {
   const u = await User.findOne({ id: String(userId) })
-    .select('id username role +dni +dniSource +dniAt +dniRef +dniPrev +dniPrevSource +dniPrevAt +dniOther +dniOtherSource +dniOtherAt +dniOtherCount +cbuMode +cbuModeBy +cbuModeAt').lean();
+    .select('id username role +dni +dniSource +dniAt +dniRef +dniPrev +dniPrevSource +dniPrevAt +dniOther +dniOtherSource +dniOtherAt +dniOtherCount +cbuMode +cbuModeBy +cbuModeAt +cbuShownKey +cbuShownCbu +cbuShownAt').lean();
   if (!u || u.role !== 'user') return null;
   const cfg = dniCbu.normalizeConfig(await getConfig(DNI_CBU_KEY, null));
   const why = cfg.active ? dniCbu.decide(u, cfg) : null;
@@ -6837,7 +6937,9 @@ async function _dniCbuUserCard(userId, role) {
     prev: u.dniPrev ? { dni: u.dniPrev, source: u.dniPrevSource || null, at: u.dniPrevAt || null } : null,
     other: u.dniOther ? { dni: u.dniOther, source: u.dniOtherSource || null, at: u.dniOtherAt || null, count: u.dniOtherCount || 1 } : null,
     range: cfg.complete ? { desde: cfg.desde, hasta: cfg.hasta } : null,
-    specialLast4: cfg.cbu ? cfg.cbu.slice(-4) : null,
+    // #244: la cuenta especial que se le mostró por última vez (si ya no existe, la primera sin pausar)
+    specialLast4: (() => { const a = dniCbu.accountByCbu(cfg, u.cbuShownCbu) || dniCbu.accountByKey(cfg, u.cbuShownKey); return a ? a.cbu.slice(-4) : (cfg.cbu ? cfg.cbu.slice(-4) : null); })(),
+    shown: (() => { const a = dniCbu.accountByCbu(cfg, u.cbuShownCbu) || dniCbu.accountByKey(cfg, u.cbuShownKey); return a ? { key: a.key, n: Number(a.key.slice(1)), last4: a.cbu.slice(-4), at: u.cbuShownAt || null } : null; })(),
     can: { mode: dniCbu.canSetMode(role), admin: dniCbu.canAdmin(role) }
   };
 }
@@ -9835,7 +9937,7 @@ async function _systemFactsForAi() {
     if (cbu.number || cbu.alias) L.push(`- Cuenta para cargar (lo que se le manda al cliente con el botón CBU): ${cbu.bank || ''} · titular ${cbu.titular || ''} · CBU ${cbu.number || ''} · alias ${cbu.alias || ''}.`);
     try { // #242: con "CBU por DNI" activo hay una SEGUNDA cuenta válida (que un agente la mande a ciertos clientes es correcto)
       const _dcF = await _dniCbuActive();
-      if (_dcF) L.push(`- A ALGUNOS clientes les corresponde OTRA cuenta para cargar (CBU especial, asignado por el sistema): ${_dcF.banco} · titular ${_dcF.titular} · CBU ${_dcF.cbu}${_dcF.alias ? ' · alias ' + _dcF.alias : ''}. Esa cuenta no tiene carga automática: las cargas las acredita un agente a mano.`);
+      if (_dcF) L.push(`- A ALGUNOS clientes les corresponde OTRA cuenta para cargar (CBU especial, asignado por el sistema; ${_dcF.accounts.filter((a) => !a.paused).length > 1 ? 'son ' + _dcF.accounts.filter((a) => !a.paused).length + ' cuentas que rotan por tope' : 'una cuenta'}): ${_dcF.accounts.filter((a) => !a.paused).map((a) => `${a.banco} · titular ${a.titular} · CBU ${a.cbu}${a.alias ? ' · alias ' + a.alias : ''}`).join(' / ')}. Esas cuentas no tienen carga automática: las cargas las acredita un agente a mano.`); // #244
     } catch (_) {}
     const hg = await getHgcashConfig();
     const _fpIa = await getFinproConfig(); // #202
@@ -13602,6 +13704,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         });
       }
 
+      // #244: ¿esta carga entró por una cuenta ESPECIAL del CBU por DNI? (cuenta para su tope y la rotación). Nunca frena.
+      const _dcDepAcct = await _dniCbuDepositAcct(user, _bankOrigin, _bankClaimed ? _bankMovementId : null);
       // Transaction de la carga principal. El campo bonus refleja lo que se
       // acreditó realmente, no lo que se pidió: si el bonus falló queda en 0.
       // Esto mantiene la consistencia con la Transaction tipo 'bonus' separada
@@ -13621,6 +13725,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         metadata: Object.assign(
           // #155 origen declarado de la carga manual (lo cruza el cierre diario).
           { origin: _bankOrigin, originNote: _bankOriginNote || undefined, movementId: _bankClaimed ? _bankMovementId : undefined },
+          _dcDepAcct ? { dniCbuAcct: _dcDepAcct.key, dniCbuCbu: _dcDepAcct.cbu } : {}, // #244 (la memoria se invalida tras el create)
           bonusRequested && !bonusActuallyApplied ? {
             // Trazabilidad: agente pidió bonus pero no entró. Sirve para reportes
             // de discrepancias y para que el admin sepa que hubo intento fallido.
@@ -13633,6 +13738,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         ),
         timestamp: new Date()
       });
+      if (_dcDepAcct) _dniCbuUsageTouch(); // #244: la próxima decisión relee lo cargado (ya con esta carga)
       // #162 hgcash: si el agente NO eligió movimiento, buscar la transferencia por monto /
       // titular y vincularla en los DOS lados (movimiento.transactionId + Transaction.
       // metadata.movementId). Antes corría antes del Transaction.create y el vínculo del lado

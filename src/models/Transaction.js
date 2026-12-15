@@ -90,6 +90,9 @@ transactionSchema.index({ type: 1, timestamp: -1 });
 transactionSchema.index({ username: 1, timestamp: -1 });
 transactionSchema.index({ userId: 1, timestamp: -1 });
 transactionSchema.index({ timestamp: -1 });
+// #244 CBU por DNI: cuánto se cargó a mano por cada cuenta ESPECIAL hoy / en el mes (tope y rotación). Parcial: solo las cargas
+// que llevan `metadata.dniCbuAcct` (casi ninguna), así no pesa nada.
+transactionSchema.index({ 'metadata.dniCbuAcct': 1, timestamp: 1 }, { name: 'dniCbuAcct_ts', partialFilterExpression: { 'metadata.dniCbuAcct': { $exists: true } } });
 
 // Índice para consultas por fecha
 transactionSchema.index({ 

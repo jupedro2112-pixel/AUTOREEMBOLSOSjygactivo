@@ -891,10 +891,10 @@
                         </div>
                         <div class="cbu-form" id="dniCbuForm" style="display:none;">
                             <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
-                                A los clientes cuyo <b>DNI</b> cae en el rango de abajo (los dos extremos incluidos) la app y el botón CBU les muestran esta
-                                <b>cuenta especial</b> en vez de la de todos. El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del
+                                A los clientes cuyo <b>DNI</b> cae en el rango de abajo (los dos extremos incluidos) la app y el botón CBU les muestran una
+                                <b>cuenta especial</b> en vez de la de todos (hasta 3 cuentas que rotan por tope). El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del
                                 comprobante. Quien todavía no tiene DNI, o lo tiene fuera del rango (por ejemplo un 95.000.000), ve el CBU de siempre.
-                                Esta cuenta <b>NO tiene carga automática</b>: lo que entre ahí se acredita a mano, y el cajero ve el cartel
+                                Estas cuentas <b>NO tienen carga automática</b>: lo que entre ahí se acredita a mano, y el cajero ve el cartel
                                 <b>🏦 CBU ESPECIAL</b> en el chat. Desde ese cartel se puede forzar a un cliente a "especial" o "de todos".
                             </p>
                             <label style="margin:0 0 10px;display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px 10px;border:1px solid rgba(212,175,55,.35);border-radius:10px;background:rgba(212,175,55,.05);">
@@ -903,10 +903,22 @@
                             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">
                                 <div><label>DNI desde</label><input type="text" inputmode="numeric" id="dniCbuDesde" maxlength="10" placeholder="40000000" autocomplete="off"></div>
                                 <div><label>DNI hasta</label><input type="text" inputmode="numeric" id="dniCbuHasta" maxlength="10" placeholder="60000000" autocomplete="off"></div>
-                                <div><label>Banco</label><input type="text" id="dniCbuBanco" maxlength="60" autocomplete="off"></div>
-                                <div><label>Titular</label><input type="text" id="dniCbuTitular" maxlength="80" autocomplete="off"></div>
-                                <div><label>CBU / CVU (22 dígitos)</label><input type="text" inputmode="numeric" id="dniCbuNumber" maxlength="26" autocomplete="off"></div>
-                                <div><label>Alias (opcional)</label><input type="text" id="dniCbuAlias" maxlength="20" autocomplete="off"></div>
+                            </div>
+                            <!-- #244 hasta 3 cuentas especiales, cada una con su tope diario y/o mensual; las filas las arma admin.js -->
+                            <div style="margin-top:12px;font-size:12px;color:#aaa;line-height:1.5;">
+                                <b>Cuentas especiales (hasta 3)</b> — se muestra la primera sin pausar que todavía no llegó a su tope; cuando llega, los
+                                clientes que piden el CBU pasan a ver la siguiente. Lo que cuenta para el tope son las <b>cargas a mano</b> de esos clientes
+                                (no las que entran por un banco con carga automática). Los topes se reinician a las 00:00 (diario) y el día 1 (mensual), hora argentina.
+                                Tope vacío = sin tope. Para sacar una cuenta, borrá su CBU y su alias. Con "otra vuelta" se reinicia el tope DIARIO;
+                                el MENSUAL nunca se pasa.
+                            </div>
+                            <div id="dniCbuAccounts"></div>
+                            <div style="margin-top:10px;">
+                                <label>Cuando TODAS las cuentas especiales llegan a su tope</label>
+                                <select id="dniCbuOnAllFull" style="width:100%;">
+                                    <option value="normal">Esos clientes ven el CBU de TODOS hasta que haya lugar</option>
+                                    <option value="restart">Empieza otra vuelta desde la primera (cada cuenta recibe de nuevo hasta su tope DIARIO; el mensual no se pasa)</option>
+                                </select>
                             </div>
                             <div style="margin-top:10px;">
                                 <label>Documentos NUESTROS (CUIT/CUIL o DNI de los titulares de nuestras cuentas, uno por renglón) — nunca se toman como el DNI de un cliente</label>

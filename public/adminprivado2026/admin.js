@@ -17380,7 +17380,7 @@ function _dniCbuBannerHtml(c) {
     const why = c.why === 'manual' ? 'asignado A MANO' : 'su DNI entra en el rango';
     const head = c.special
         ? `<div data-dc-toggle="1" style="padding:10px 14px;background:linear-gradient(90deg,#d2691e 0%,#8a3d00 100%);color:#fff;font-size:13px;border-bottom:1px solid #6e3000;cursor:pointer;user-select:none;">`
-          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y cargá a mano con origen &quot;otro banco&quot; <span style="float:right">▸</span></div>`
+          + `<strong>🏦 CBU ESPECIAL</strong> — ${why}. Este cliente transfiere a la cuenta especial${c.shown ? ' ' + Number(c.shown.n) : ''}${c.specialLast4 ? ' (…' + escapeHtml(c.specialLast4) + ')' : ''}: buscá la plata AHÍ y cargá a mano con origen &quot;otro banco&quot; <span style="float:right">▸</span></div>`
         : `<div data-dc-toggle="1" style="padding:5px 14px;background:rgba(255,255,255,.04);color:#9ab;font-size:11.5px;border-bottom:1px solid rgba(255,255,255,.06);cursor:pointer;user-select:none;">`
           + `🏦 CBU de todos${c.mode === 'normal' ? ' (asignado a mano)' : ''} · DNI ${c.dni ? escapeHtml(_dniFmt(c.dni)) : 'todavía no identificado'} <span style="float:right">▸</span></div>`;
     const rows = [];
@@ -17388,6 +17388,7 @@ function _dniCbuBannerHtml(c) {
     if (c.range) rows.push(`<div style="margin-top:3px;opacity:.9;">Rango del CBU especial: ${escapeHtml(_dniFmt(c.range.desde))} a ${escapeHtml(_dniFmt(c.range.hasta))}${c.dni ? (c.inRange ? ' → <strong>entra</strong>' : ' → no entra') : ''}</div>`);
     if (c.other) rows.push(`<div style="margin-top:3px;color:#ffd27a;">⚠️ También llegó OTRO documento: ${escapeHtml(_dniFmt(c.other.dni))} (${escapeHtml(_dniSrcLabel(c.other.source))}${c.other.count > 1 ? ', ' + Number(c.other.count) + ' veces' : ''}${c.other.at ? ', último ' + escapeHtml(_dniDate(c.other.at)) : ''}). No se cambió solo.</div>`);
     if (c.prev) rows.push(`<div style="margin-top:3px;opacity:.8;">Antes tenía: ${escapeHtml(_dniFmt(c.prev.dni))} (${escapeHtml(_dniSrcLabel(c.prev.source))})</div>`);
+    if (c.shown) rows.push(`<div style="margin-top:3px;opacity:.9;">Última cuenta especial que se le mostró: <strong>cuenta ${Number(c.shown.n)} (…${escapeHtml(c.shown.last4)})</strong>${c.shown.at ? ' · ' + escapeHtml(_dniDate(c.shown.at)) : ''}. Si mandó comprobante, manda la cuenta del comprobante.</div>`); // #244
     if (c.mode !== 'auto') rows.push(`<div style="margin-top:3px;opacity:.9;">Modo puesto a mano${c.modeBy ? ' por ' + escapeHtml(c.modeBy) : ''}${c.modeAt ? ' · ' + escapeHtml(_dniDate(c.modeAt)) : ''}</div>`);
     let ctl = '';
     if (c.can && c.can.mode) {
@@ -17493,6 +17494,41 @@ function _dniCbuCardInfo(j) {
     }
     el.innerHTML = parts.join('<br>');
 }
+// #244 hasta 3 cuentas especiales (filas fijas: la fila 1 es la cuenta s1, aunque otra quede vacía).
+const _DNI_ACC_N = 3;
+function _dniMoney(n) { return '$' + Math.round(Number(n) || 0).toLocaleString('es-AR'); }
+function _dniCbuAccountsHtml() {
+    let h = '';
+    for (let i = 1; i <= _DNI_ACC_N; i++) {
+        h += `<div style="margin-top:10px;padding:10px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:rgba(255,255,255,.02);">`
+            + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;"><b>Cuenta especial ${i}</b>`
+            + `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;font-size:12px;"><input type="checkbox" id="dniCbuAcc${i}Paused" style="width:auto;"> Pausada (no se muestra)</label></div>`
+            + `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;">`
+            + `<div><label>Banco</label><input type="text" id="dniCbuAcc${i}Banco" maxlength="60" autocomplete="off"></div>`
+            + `<div><label>Titular</label><input type="text" id="dniCbuAcc${i}Titular" maxlength="80" autocomplete="off"></div>`
+            + `<div><label>CBU / CVU (22 dígitos)</label><input type="text" inputmode="numeric" id="dniCbuAcc${i}Number" maxlength="26" autocomplete="off"></div>`
+            + `<div><label>Alias (opcional)</label><input type="text" id="dniCbuAcc${i}Alias" maxlength="20" autocomplete="off"></div>`
+            + `<div><label>Tope DIARIO en $ (vacío = sin tope)</label><input type="text" inputmode="numeric" id="dniCbuAcc${i}LimitDay" maxlength="16" placeholder="3000000" autocomplete="off"></div>`
+            + `<div><label>Tope MENSUAL en $ (vacío = sin tope)</label><input type="text" inputmode="numeric" id="dniCbuAcc${i}LimitMonth" maxlength="16" placeholder="60000000" autocomplete="off"></div>`
+            + `</div><div id="dniCbuAcc${i}Usage" style="margin-top:6px;font-size:12px;color:#9ab;"></div></div>`;
+    }
+    return h;
+}
+function _dniCbuUsageLine(a, j) {
+    if (!a) return '';
+    const u = j.usage, iu = j.inUse || {};
+    const day = u && u.day ? Number(u.day[a.key]) || 0 : null, month = u && u.month ? Number(u.month[a.key]) || 0 : null, n = u && u.nDay ? Number(u.nDay[a.key]) || 0 : 0;
+    const parts = [];
+    if (a.key === iu.key) parts.push('<b style="color:#4caf50;">🟢 EN USO' + (iu.lap > 1 ? ' (vuelta ' + Number(iu.lap) + ')' : '') + '</b>');
+    else if (a.paused) parts.push('⏸️ pausada');
+    if (day == null) parts.push('no se pudo leer lo cargado');
+    else {
+        parts.push('Hoy: <b>' + _dniMoney(day) + '</b>' + (a.limitDay ? ' de ' + _dniMoney(a.limitDay) : '') + ' (' + n + ' cargas)');
+        parts.push('Mes: <b>' + _dniMoney(month) + '</b>' + (a.limitMonth ? ' de ' + _dniMoney(a.limitMonth) : ''));
+        if ((a.limitDay && day >= a.limitDay) || (a.limitMonth && month >= a.limitMonth)) parts.push('<span style="color:#ffb347;">llegó al tope</span>');
+    }
+    return parts.join(' · ');
+}
 async function loadDniCbuCard() {
     const form = document.getElementById('dniCbuForm'); const header = document.getElementById('dniCbuHeader');
     const hide = () => { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; };
@@ -17504,21 +17540,44 @@ async function loadDniCbuCard() {
         form.style.display = ''; if (header) header.style.display = '';
         const set = (id, v) => { const e = document.getElementById(id); if (e) e.value = v == null ? '' : String(v); };
         const chk = document.getElementById('dniCbuEnabled'); if (chk) chk.checked = c.enabled === true;
-        set('dniCbuDesde', c.desde); set('dniCbuHasta', c.hasta); set('dniCbuBanco', c.banco); set('dniCbuTitular', c.titular);
-        set('dniCbuNumber', c.cbu); set('dniCbuAlias', c.alias); set('dniCbuOwnDocs', (c.ownDocs || []).join('\n'));
+        set('dniCbuDesde', c.desde); set('dniCbuHasta', c.hasta); set('dniCbuOwnDocs', (c.ownDocs || []).join('\n'));
+        // #244: las filas se arman una vez y se llenan por la clave de la cuenta (s1 = fila 1)
+        const box = document.getElementById('dniCbuAccounts');
+        if (box && !box.dataset.built) { box.innerHTML = _dniCbuAccountsHtml(); box.dataset.built = '1'; }
+        const accs = Array.isArray(c.accounts) ? c.accounts : [];
+        for (let i = 1; i <= _DNI_ACC_N; i++) {
+            const a = accs.find((x) => x.key === 's' + i) || null;
+            set('dniCbuAcc' + i + 'Banco', a ? a.banco : ''); set('dniCbuAcc' + i + 'Titular', a ? a.titular : '');
+            set('dniCbuAcc' + i + 'Number', a ? a.cbu : ''); set('dniCbuAcc' + i + 'Alias', a ? a.alias : '');
+            set('dniCbuAcc' + i + 'LimitDay', a && a.limitDay ? a.limitDay : ''); set('dniCbuAcc' + i + 'LimitMonth', a && a.limitMonth ? a.limitMonth : '');
+            const p = document.getElementById('dniCbuAcc' + i + 'Paused'); if (p) p.checked = !!(a && a.paused);
+            const ue = document.getElementById('dniCbuAcc' + i + 'Usage'); if (ue) ue.innerHTML = _dniCbuUsageLine(a, j);
+        }
+        set('dniCbuOnAllFull', c.onAllFull === 'restart' ? 'restart' : 'normal');
         const st = document.getElementById('dniCbuState');
-        if (st) st.textContent = c.active ? ('Ahora: 🟢 ACTIVO — DNI de ' + _dniFmt(c.desde) + ' a ' + _dniFmt(c.hasta) + ' ven la cuenta …' + String(c.cbu || '').slice(-4)) : 'Ahora: ⚪ sin efecto (todos ven el CBU de siempre)';
+        const inUse = j.inUse && j.inUse.key ? accs.find((x) => x.key === j.inUse.key) : null;
+        if (st) st.textContent = c.active
+            ? ('Ahora: 🟢 ACTIVO — DNI de ' + _dniFmt(c.desde) + ' a ' + _dniFmt(c.hasta) + (inUse ? ' ven la cuenta ' + inUse.key.slice(1) + ' (…' + String(inUse.cbu || '').slice(-4) + ')' : (j.inUse && j.inUse.full ? ' ven el CBU de TODOS (todas las especiales llegaron al tope)' : '')))
+            : 'Ahora: ⚪ sin efecto (todos ven el CBU de siempre)';
         _dniCbuCardInfo(j);
     } catch (_) { hide(); }
 }
 async function saveDniCbuCard() {
     const val = (id) => { const e = document.getElementById(id); return e ? String(e.value || '').trim() : ''; };
     const chk = document.getElementById('dniCbuEnabled');
+    // #244: una fila por cuenta, en orden (la fila vacía se manda vacía: el server la ignora y la fila 2 sigue siendo la cuenta 2)
+    const accounts = [];
+    for (let i = 1; i <= _DNI_ACC_N; i++) {
+        const p = document.getElementById('dniCbuAcc' + i + 'Paused');
+        accounts.push({ banco: val('dniCbuAcc' + i + 'Banco'), titular: val('dniCbuAcc' + i + 'Titular'), cbu: val('dniCbuAcc' + i + 'Number'), alias: val('dniCbuAcc' + i + 'Alias'),
+            limitDay: val('dniCbuAcc' + i + 'LimitDay'), limitMonth: val('dniCbuAcc' + i + 'LimitMonth'), paused: !!(p && p.checked) });
+    }
     const body = {
-        enabled: !!(chk && chk.checked), desde: val('dniCbuDesde'), hasta: val('dniCbuHasta'), banco: val('dniCbuBanco'), titular: val('dniCbuTitular'),
-        cbu: val('dniCbuNumber'), alias: val('dniCbuAlias'), ownDocs: val('dniCbuOwnDocs').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)
+        enabled: !!(chk && chk.checked), desde: val('dniCbuDesde'), hasta: val('dniCbuHasta'), accounts,
+        onAllFull: val('dniCbuOnAllFull') === 'restart' ? 'restart' : 'normal', ownDocs: val('dniCbuOwnDocs').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean)
     };
-    if (body.enabled && !confirm('Vas a ACTIVAR el CBU por DNI.\n\nLos clientes con DNI de ' + body.desde + ' a ' + body.hasta + ' van a ver la cuenta ' + body.cbu + ' (' + body.titular + ') en vez de la de todos. Esa cuenta no tiene carga automática.\n\n¿Confirmás?')) return;
+    const listed = accounts.map((a, i) => a.cbu ? ('  ' + (i + 1) + ') ' + a.cbu + ' (' + a.titular + ')' + (a.paused ? ' — PAUSADA' : '') + ' · tope diario ' + (a.limitDay || 'sin tope') + ' · mensual ' + (a.limitMonth || 'sin tope')) : '').filter(Boolean).join('\n');
+    if (body.enabled && !confirm('Vas a ACTIVAR el CBU por DNI.\n\nLos clientes con DNI de ' + body.desde + ' a ' + body.hasta + ' van a ver estas cuentas (rotan por tope) en vez de la de todos:\n' + listed + '\n\nCuando todas lleguen al tope: ' + (body.onAllFull === 'restart' ? 'empieza otra vuelta desde la primera.' : 'ven el CBU de todos.') + '\nEstas cuentas no tienen carga automática.\n\n¿Confirmás?')) return;
     const btn = document.getElementById('dniCbuSaveBtn'); if (btn) btn.disabled = true;
     try {
         const send = (b) => authFetch('/api/admin/dni-cbu/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });

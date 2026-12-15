@@ -106,7 +106,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   Sin la lista automática de documentos NUESTROS (`own.autoOk === false`) ninguna fuente automática aprende (`own_unknown`, #242c/d).
   Aprender el DNI va SIN `await` en los flujos de carga. Los campos `dni*` / `cbuMode*` son `select:false`: no mandarlos a la app, a
   publicistas ni a un log en claro (`maskDni`); las notas internas del chat no llevan el DNI (las ve `comunidad`). No renombrar
-  `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====`. Detalle en `docs/ARCHITECTURE.md` §17. Test: `node scripts/test-dni-cbu.js`.
+  `// ===== #242 CBU POR DNI` / `// ===== fin #242 CBU POR DNI =====`. **#244:** hasta 3 cuentas especiales con tope diario / mensual que
+  rotan (`dniCbu.pickAccount`, sin estado); lo cargado sale de las cargas MANUALES marcadas con `_dniCbuDepositAcct`
+  (`metadata.dniCbuAcct`): un flujo nuevo de carga manual tiene que marcarlas. Detalle en `docs/ARCHITECTURE.md` §17. Test: `node scripts/test-dni-cbu.js`.
 
 - **Página del casino (#193):** se cambia en COMANDOS → `/sys_casino_url` (solo admin general; vacío = jugaygana44.bet). La PWA la pide en
   `GET /api/config/casino-url`. JUGAYGANA no tiene login automático al casino: solo cambia el link. Usar `getCasinoPlayUrl()`, nunca el

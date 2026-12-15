@@ -34,6 +34,21 @@ const OWN_DOCS_MAX = 30;
 // Si a un cliente le llega este número de veces el MISMO documento distinto del guardado, se avisa al admin general: lo más
 // probable es que el guardado sea el equivocado (el de un tercero que le cargó una vez).
 const OTHER_ALERT_AT = 3;
+// #244 hasta 3 CBU especiales con tope diario / mensual y rotación. Claves fijas por posición ('s1' = el primero).
+const ACCOUNTS_MAX = 3;
+const ACCOUNT_KEYS = Object.freeze(['s1', 's2', 's3']);
+// Qué hacer cuando TODAS las cuentas especiales llegaron a su tope: 'normal' = esos clientes ven el CBU de todos hasta que haya
+// lugar (mañana / el mes que viene); 'restart' = la rotación arranca otra vez desde la primera (otra "vuelta": cada cuenta recibe
+// de nuevo hasta su tope, es decir el tope × número de vuelta).
+const ON_ALL_FULL = Object.freeze(['normal', 'restart']);
+const LIMIT_MAX = 10000000000; // $10.000 millones: más que esto es un error de tipeo
+const LAPS_MAX = 50;
+// Orígenes de una carga manual que NO cuentan para el tope de un CBU especial: la plata entró por un banco con API ('hgcash' =
+// cualquier transferencia elegida de la bandeja). 'sin_movimiento' SÍ cuenta (auditoría #244): es el origen que el modal de carga
+// trae elegido de fábrica, así que no prueba que no hubo transferencia; contar de más solo hace rotar antes (lado seguro).
+const NOT_SPECIAL_ORIGINS = Object.freeze(['hgcash']);
+// Un comprobante al CBU especial sirve para saber a QUÉ cuenta fue la carga durante este tiempo.
+const ATTR_COMP_MS = 24 * 3600 * 1000;
 
 // ───────────────────────────── CUIT / DNI ─────────────────────────────
 /** Dígito verificador de un CUIT/CUIL de 11 dígitos (módulo 11). */
@@ -143,20 +158,51 @@ function _intOrNull(v) {
 }
 
 /**
+ * Tope en pesos de una cuenta especial: '' / null / 0 = sin tope (null). Entero positivo (se acepta "3.000.000"). Inválido ⇒ NaN.
+ */
+function parseLimit(v) {
+  if (v === undefined || v === null || v === '' || v === 0 || v === '0') return null;
+  let n;
+  if (typeof v === 'number') n = v;
+  else if (typeof v === 'string') {
+    // Solo dígitos, o puntos de miles en grupos de 3 ("3.000.000"). "3000000.00" o "1.5" ⇒ inválido (no adivinar: 100× más).
+    const t = v.trim().replace(/^\$\s*/, '');
+    if (!/^\d{1,11}$/.test(t) && !/^\d{1,3}(\.\d{3}){1,3}$/.test(t)) return NaN;
+    n = parseInt(t.replace(/\./g, ''), 10);
+  }
+  else return NaN;
+  if (!Number.isInteger(n) || n < 0 || n > LIMIT_MAX) return NaN;
+  return n === 0 ? null : n;
+}
+
+/** Una fila de cuenta tal como llega del panel (o la forma vieja de una sola cuenta). */
+function _rowOf(x) {
+  const r = (x && typeof x === 'object' && !Array.isArray(x)) ? x : {};
+  return {
+    cbuRaw: typeof r.cbu === 'string' ? r.cbu.trim() : '',
+    aliasRaw: typeof r.alias === 'string' ? r.alias.trim() : '',
+    titular: _cleanText(r.titular, 80), banco: _cleanText(r.banco, 60),
+    limitDay: r.limitDay, limitMonth: r.limitMonth, paused: r.paused
+  };
+}
+// Una fila sin CBU ni alias es una fila VACÍA (así se saca una cuenta: se borra su CBU y su alias; titular, banco o topes sueltos se ignoran).
+function _rowEmpty(r) { return !r.cbuRaw && !r.aliasRaw; }
+
+/**
  * Valida lo que manda el panel. Devuelve { ok:true, value, warnings } o { ok:false, error }.
  * `opts.taken` = CBU/CVU (solo dígitos) y `opts.takenAliases` = alias de las cuentas CON carga automática y del CBU de todos:
- * el CBU especial no puede ser ninguno de esos (tiene que ser OTRA cuenta).
+ * ninguna cuenta especial puede ser una de esas (tiene que ser OTRA cuenta).
+ * #244: hasta 3 cuentas en `body.accounts` (lista, en orden de rotación); sin `accounts` vale la forma vieja de una sola cuenta
+ * (`cbu`, `alias`, `titular`, `banco`). El valor guardado lleva `accounts` + `onAllFull` y, por compatibilidad, la PRIMERA cuenta
+ * repetida arriba (`cbu`, `alias`, `titular`, `banco`).
  */
 function parseConfig(body, opts) {
   const b = (body && typeof body === 'object' && !Array.isArray(body)) ? body : {};
   const o = opts || {};
   if (typeof b.enabled !== 'boolean') return { ok: false, error: 'Falta indicar si está activado (sí / no).' };
   const desde = _intOrNull(b.desde), hasta = _intOrNull(b.hasta);
-  const cbuRaw = typeof b.cbu === 'string' ? b.cbu.trim() : '';
-  const aliasRaw = typeof b.alias === 'string' ? b.alias.trim() : '';
-  const titular = _cleanText(b.titular, 80), banco = _cleanText(b.banco, 60);
   const warnings = [];
-  const value = { enabled: b.enabled, desde: null, hasta: null, cbu: '', alias: '', titular, banco, ownDocs: [] };
+  const value = { enabled: b.enabled, desde: null, hasta: null, cbu: '', alias: '', titular: '', banco: '', ownDocs: [], accounts: [], onAllFull: 'normal' };
 
   // Documentos NUESTROS (titulares de nuestras cuentas): nunca son el DNI de un cliente.
   if (b.ownDocs !== undefined) {
@@ -181,46 +227,200 @@ function parseConfig(body, opts) {
     if (desde > hasta) return { ok: false, error: '"Desde" no puede ser mayor que "hasta".' };
     value.desde = desde; value.hasta = hasta;
   }
-  if (cbuRaw || b.enabled) {
-    const c = validateCbu(cbuRaw);
-    if (!c.ok) return { ok: false, error: 'El CBU/CVU especial tiene que tener 22 dígitos.' };
-    if (!c.checksum && b.confirmChecksum !== true) return { ok: false, needsConfirm: 'checksum', error: 'Los dígitos verificadores de ese CBU/CVU no cierran: puede estar mal tipeado. Revisalo; si estás seguro de que es así, confirmá.' };
-    if (!c.checksum) warnings.push('Se guardó un CBU/CVU cuyos dígitos verificadores no cierran (confirmado a mano).');
-    if ((o.taken || []).some((t) => String(t || '').replace(/\D/g, '') === c.digits)) return { ok: false, error: 'Ese CBU/CVU ya es el de todos o el de una cuenta con carga automática (hgcash / Finpro). El CBU especial tiene que ser OTRA cuenta.' };
-    value.cbu = c.digits;
+
+  if (b.onAllFull !== undefined) {
+    if (!ON_ALL_FULL.includes(b.onAllFull)) return { ok: false, error: 'Elegí qué pasa cuando todas las cuentas especiales llegan al tope (CBU de todos / empezar otra vuelta).' };
+    value.onAllFull = b.onAllFull;
   }
-  if (aliasRaw) {
-    const a = normAlias(aliasRaw);
-    if (!a) return { ok: false, error: 'El alias no es válido: de 6 a 20 caracteres, solo letras, números, puntos y guiones.' };
-    if ((o.takenAliases || []).some((t) => String(t || '').trim().toLowerCase() === a)) return { ok: false, error: 'Ese alias ya es el de todos o el de una cuenta con carga automática. El CBU especial tiene que ser OTRA cuenta.' };
-    value.alias = a;
+
+  // Filas: la lista nueva o la forma vieja (una sola cuenta arriba). Las filas vacías se ignoran.
+  let rows;
+  const legacy = b.accounts === undefined;
+  if (!legacy) {
+    if (!Array.isArray(b.accounts)) return { ok: false, error: 'La lista de cuentas especiales no es válida.' };
+    rows = b.accounts.map(_rowOf);
+  } else rows = [_rowOf(b)];
+  // Forma vieja, apagada y sin CBU: como antes, se puede guardar (no hay cuenta que validar).
+  // La clave de cada cuenta es la de su FILA en el panel (s1 = la primera fila), aunque otra fila quede vacía: así una cuenta
+  // no hereda lo cargado en otra al borrar la de arriba.
+  const filled = rows.map((r, i) => Object.assign({ i }, r)).filter((r) => !_rowEmpty(r) && !(legacy && !b.enabled && !r.cbuRaw));
+  if (filled.length > ACCOUNTS_MAX || filled.some((r) => r.i >= ACCOUNTS_MAX)) return { ok: false, error: 'Máximo ' + ACCOUNTS_MAX + ' cuentas especiales.' };
+  const many = filled.length > 1 || !legacy;
+  const seenCbu = new Set(), seenAlias = new Set();
+  for (const r of filled) {
+    const tag = many ? 'Cuenta especial ' + (r.i + 1) + ': ' : '';
+    const c = validateCbu(r.cbuRaw);
+    if (!c.ok) return { ok: false, error: tag + 'El CBU/CVU especial tiene que tener 22 dígitos.' };
+    if (!c.checksum && b.confirmChecksum !== true) return { ok: false, needsConfirm: 'checksum', error: tag + 'Los dígitos verificadores de ese CBU/CVU no cierran: puede estar mal tipeado. Revisalo; si estás seguro de que es así, confirmá.' };
+    if (!c.checksum) warnings.push(tag + 'Se guardó un CBU/CVU cuyos dígitos verificadores no cierran (confirmado a mano).');
+    if ((o.taken || []).some((t) => String(t || '').replace(/\D/g, '') === c.digits)) return { ok: false, error: tag + 'Ese CBU/CVU ya es el de todos o el de una cuenta con carga automática (hgcash / Finpro). El CBU especial tiene que ser OTRA cuenta.' };
+    if (seenCbu.has(c.digits)) return { ok: false, error: tag + 'ese CBU/CVU ya está en otra cuenta especial de la lista.' };
+    seenCbu.add(c.digits);
+    let alias = '';
+    if (r.aliasRaw) {
+      alias = normAlias(r.aliasRaw);
+      if (!alias) return { ok: false, error: tag + 'El alias no es válido: de 6 a 20 caracteres, solo letras, números, puntos y guiones.' };
+      if ((o.takenAliases || []).some((t) => String(t || '').trim().toLowerCase() === alias)) return { ok: false, error: tag + 'Ese alias ya es el de todos o el de una cuenta con carga automática. El CBU especial tiene que ser OTRA cuenta.' };
+      if (seenAlias.has(alias)) return { ok: false, error: tag + 'ese alias ya está en otra cuenta especial de la lista.' };
+      seenAlias.add(alias);
+    }
+    if (b.enabled || many) {
+      if (!r.titular) return { ok: false, error: tag + 'Falta el titular de la cuenta especial.' };
+      if (!r.banco) return { ok: false, error: tag + 'Falta el banco de la cuenta especial.' };
+    }
+    const limitDay = parseLimit(r.limitDay), limitMonth = parseLimit(r.limitMonth);
+    if (Number.isNaN(limitDay)) return { ok: false, error: tag + 'El tope diario tiene que ser un monto en pesos (sin centavos), o vacío para no ponerle tope.' };
+    if (Number.isNaN(limitMonth)) return { ok: false, error: tag + 'El tope mensual tiene que ser un monto en pesos (sin centavos), o vacío para no ponerle tope.' };
+    if (limitDay != null && limitMonth != null && limitMonth < limitDay) warnings.push(tag + 'el tope mensual es menor que el diario: manda el mensual.');
+    if (r.paused !== undefined && typeof r.paused !== 'boolean') return { ok: false, error: tag + 'El dato "pausada" no es válido.' };
+    value.accounts.push({ key: ACCOUNT_KEYS[r.i], cbu: c.digits, alias, titular: r.titular, banco: r.banco, limitDay, limitMonth, paused: r.paused === true });
   }
   if (b.enabled) {
-    if (!titular) return { ok: false, error: 'Falta el titular de la cuenta especial.' };
-    if (!banco) return { ok: false, error: 'Falta el banco de la cuenta especial.' };
+    if (!value.accounts.length) return { ok: false, error: 'El CBU/CVU especial tiene que tener 22 dígitos.' };
+    if (!value.accounts.some((a) => !a.paused)) return { ok: false, error: 'Todas las cuentas especiales están pausadas: dejá al menos una sin pausar, o desactivá la función.' };
   }
+  // Arriba va la 1ª SIN pausar (es lo que lee un server viejo durante un despliegue por tandas: nunca una pausada).
+  const first = value.accounts.find((a) => !a.paused) || value.accounts[0];
+  if (first) { value.cbu = first.cbu; value.alias = first.alias; value.titular = first.titular; value.banco = first.banco; }
   return { ok: true, value, warnings };
 }
+
+function _limitOf(v) { return (Number.isInteger(v) && v > 0 && v <= LIMIT_MAX) ? v : null; }
 
 /**
  * Lee lo guardado en Config['dniCbu'] y devuelve la config LIMPIA + `complete` (todo lo necesario para mostrar el CBU especial).
  * Lo que no pasa la validación se trata como "no configurado": nunca se muestra un CBU a medias.
+ * #244: `accounts` = las cuentas especiales válidas (CBU de 22 + titular + banco), en orden, con su clave fija (s1..s3); una cuenta
+ * rota se descarta. Lo guardado con la forma vieja (una sola cuenta arriba) se lee como la cuenta `s1`. `cbu`, `alias`, `titular`
+ * y `banco` de arriba = la primera cuenta SIN pausar (compatibilidad). `complete` = rango válido + al menos una cuenta sin pausar.
  */
 function normalizeConfig(raw) {
   const r = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-  const c = validateCbu(typeof r.cbu === 'string' ? r.cbu : '');
   const desde = Number.isInteger(r.desde) ? r.desde : null, hasta = Number.isInteger(r.hasta) ? r.hasta : null;
   const rangeOk = desde != null && hasta != null && desde >= DNI_MIN && hasta <= DNI_MAX && desde <= hasta;
+  const src = Array.isArray(r.accounts) ? r.accounts.slice(0, ACCOUNTS_MAX) : [{ key: 's1', cbu: r.cbu, alias: r.alias, titular: r.titular, banco: r.banco }];
+  const accounts = [], seen = new Set();
+  src.forEach((x, i) => {
+    if (!x || typeof x !== 'object') return;
+    const key = ACCOUNT_KEYS.includes(x.key) ? x.key : ACCOUNT_KEYS[i];
+    const c = validateCbu(typeof x.cbu === 'string' ? x.cbu : '');
+    const a = { key, cbu: c.ok ? c.digits : '', alias: normAlias(x.alias), titular: _cleanText(x.titular, 80), banco: _cleanText(x.banco, 60), limitDay: _limitOf(x.limitDay), limitMonth: _limitOf(x.limitMonth), paused: x.paused === true };
+    if (!a.cbu || !a.titular || !a.banco || seen.has(key) || seen.has('c' + a.cbu)) return;
+    seen.add(key); seen.add('c' + a.cbu);
+    accounts.push(a);
+  });
+  const usable = accounts.filter((a) => !a.paused);
+  const first = usable[0] || null;
   const out = {
     enabled: r.enabled === true,
     desde: rangeOk ? desde : null, hasta: rangeOk ? hasta : null,
-    cbu: c.ok ? c.digits : '', alias: normAlias(r.alias), titular: _cleanText(r.titular, 80), banco: _cleanText(r.banco, 60),
+    cbu: first ? first.cbu : '', alias: first ? first.alias : '', titular: first ? first.titular : '', banco: first ? first.banco : '',
+    accounts, onAllFull: ON_ALL_FULL.includes(r.onAllFull) ? r.onAllFull : 'normal',
     ownDocs: Array.isArray(r.ownDocs) ? r.ownDocs.filter((x) => typeof x === 'string' && /^\d{7,11}$/.test(x)).slice(0, OWN_DOCS_MAX) : [],
     updatedBy: typeof r.updatedBy === 'string' ? r.updatedBy : null, updatedAt: r.updatedAt || null
   };
-  out.complete = !!(rangeOk && out.cbu && out.titular && out.banco);
+  out.complete = !!(rangeOk && first);
   out.active = out.enabled && out.complete;
   return out;
+}
+
+// ───────────────────────────── #244 rotación por tope ─────────────────────────────
+/** ¿La cuenta `a` llegó a su tope MENSUAL? El mensual es DURO: ninguna vuelta lo agranda (auditoría #244). */
+function monthFull(a, usage) {
+  const month = Number((usage && usage.month && usage.month[a.key]) || 0);
+  return a.limitMonth != null && month >= a.limitMonth;
+}
+/**
+ * ¿La cuenta `a` llegó a su tope en la vuelta `lap`? `usage` = { day:{key:$}, month:{key:$} }. Sin tope = nunca se llena.
+ * El diario se multiplica por la vuelta ("otra vuelta" = cada cuenta recibe otra vez su tope del día); el mensual NO.
+ */
+function accountFull(a, usage, lap) {
+  const L = Number.isInteger(lap) && lap > 0 ? lap : 1;
+  const day = Number((usage && usage.day && usage.day[a.key]) || 0);
+  return (a.limitDay != null && day >= a.limitDay * L) || monthFull(a, usage);
+}
+
+/**
+ * ¿Qué cuenta especial se le muestra AHORA a un cliente que va al CBU especial? Sin estado (lo mismo en todas las instancias):
+ * la PRIMERA cuenta sin pausar, en el orden de la lista, que todavía no llegó a su tope. Devuelve
+ *   { acct, lap }                  — la cuenta y la vuelta (1 = normal; 2+ = "otra vuelta" con onAllFull 'restart')
+ *   { acct:null, full:true }       — todas llenas y onAllFull 'normal' ⇒ ese cliente ve el CBU de todos
+ *   { acct, lap:1, unknown:true }  — no se pudo leer cuánto entró (`usage` null) ⇒ la primera sin pausar (no se deja de segregar)
+ */
+function pickAccount(cfg, usage) {
+  const usable = (cfg && Array.isArray(cfg.accounts) ? cfg.accounts : []).filter((a) => a && a.cbu && !a.paused);
+  if (!usable.length) return { acct: null, none: true };
+  if (!usage) return { acct: usable[0], lap: 1, unknown: true };
+  for (const a of usable) if (!accountFull(a, usage, 1)) return { acct: a, lap: 1 };
+  if (!cfg || cfg.onAllFull !== 'restart') return { acct: null, full: true };
+  // Otra vuelta: solo entre las que NO llenaron su tope mensual (ese no se reinicia). Si todas lo llenaron ⇒ como 'normal'.
+  const cand = usable.filter((a) => !monthFull(a, usage));
+  if (!cand.length) return { acct: null, full: true, monthFull: true };
+  for (let L = 2; L <= LAPS_MAX; L++) for (const a of cand) if (!accountFull(a, usage, L)) return { acct: a, lap: L };
+  return { acct: cand[0], lap: LAPS_MAX + 1 };
+}
+
+/**
+ * Lo cargado leído de la base viene por cuenta Y por CBU (`'<clave>|<cbu>'`): una fila a la que se le cambió el CBU arranca de
+ * cero (no hereda lo de la cuenta anterior). Devuelve { day:{clave:$}, month:{clave:$}, nDay:{clave:n} } para la config actual,
+ * o null si `raw` es null (no se pudo leer). Cargas viejas sin CBU anotado (`'<clave>|'`) cuentan para esa clave.
+ */
+function usageForCfg(raw, cfg) {
+  if (!raw) return null;
+  const out = { day: {}, month: {}, nDay: {} };
+  // Por CBU (auditoría #244): lo cargado sigue a la CUENTA aunque se mueva de fila; un CBU nuevo en una fila arranca de cero.
+  // Solo las marcas sin CBU (`'<clave>|'`) se asignan por la clave.
+  for (const a of ((cfg && cfg.accounts) || [])) {
+    for (const f of ['day', 'month', 'nDay']) {
+      const src = raw[f] || {};
+      let v = Number(src[a.key + '|']) || 0;
+      for (const id of Object.keys(src)) { const c = id.slice(id.indexOf('|') + 1); if (c && c === a.cbu) v += Number(src[id]) || 0; }
+      out[f][a.key] = v;
+    }
+  }
+  return out;
+}
+
+/** Cuenta especial configurada (pausadas incluidas) con ese CBU, o null. */
+function accountByCbu(cfg, cbu) {
+  const d = String(cbu == null ? '' : cbu).replace(/\D/g, '');
+  if (d.length !== 22) return null;
+  return (cfg && Array.isArray(cfg.accounts) ? cfg.accounts : []).find((a) => a.cbu === d) || null;
+}
+
+/** Cuenta especial (de las configuradas, pausadas incluidas) por su clave, o null. */
+function accountByKey(cfg, key) {
+  return (cfg && Array.isArray(cfg.accounts) ? cfg.accounts : []).find((a) => a.key === key) || null;
+}
+
+/**
+ * ¿A qué cuenta especial va una carga MANUAL ya acreditada? Devuelve la clave ('s1'…) o null (no cuenta para ningún tope).
+ *  · Elegida desde la bandeja (`movementId`) u origen 'hgcash' ⇒ null (la plata entró por un banco con API).
+ *  · Comprobante reciente del cliente hacia una cuenta especial ⇒ esa cuenta (lo que transfirió de verdad). Se busca por el CBU
+ *    del comprobante (`compCbu`), así no importa si después se reordenaron las filas; sin CBU anotado, por la clave (`compKey`).
+ *  · Si no, solo si al cliente le corresponde el CBU especial: la última cuenta que se le mostró (por CBU `shownCbu`, si no por
+ *    clave `shownKey`) o, si no hay registro o esa cuenta ya no está, la primera de la lista.
+ */
+function attributeDeposit(p) {
+  const x = p || {};
+  const cfg = x.cfg;
+  if (!cfg || cfg.active !== true) return null;
+  if (x.movementId) return null;
+  if (NOT_SPECIAL_ORIGINS.includes(x.origin)) return null;
+  const comp = x.compCbu ? accountByCbu(cfg, x.compCbu) : (x.compKey ? accountByKey(cfg, x.compKey) : null);
+  if (comp) return comp.key;
+  if (!x.special) return null;
+  const shown = x.shownCbu ? accountByCbu(cfg, x.shownCbu) : (x.shownKey ? accountByKey(cfg, x.shownKey) : null);
+  if (shown) return shown.key;
+  return cfg.accounts && cfg.accounts[0] ? cfg.accounts[0].key : null;
+}
+
+/** Inicio del día y del mes ARGENTINO (UTC−3 fijo) del instante `now` (ms). */
+function artBounds(now) {
+  const t = Number.isFinite(now) ? now : Date.now();
+  const a = new Date(t - 3 * 3600 * 1000);
+  const y = a.getUTCFullYear(), m = a.getUTCMonth(), d = a.getUTCDate();
+  return { dayStart: new Date(Date.UTC(y, m, d, 3)), monthStart: new Date(Date.UTC(y, m, 1, 3)), dayKey: y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0') };
 }
 
 // ───────────────────────────── decisión: ¿qué CBU ve? ─────────────────────────────
@@ -457,16 +657,30 @@ function docFromComprobante(r, own) {
 }
 
 // ───────────────────────────── comprobante: ¿a qué cuenta va? ─────────────────────────────
-/** ¿El destino que muestra el comprobante (CBU/CVU recortado o alias) es el CBU ESPECIAL? Devuelve '…1234' / 'alias x' o null. */
-function destIsSpecial(destCbu, cfg) {
-  if (!cfg || !cfg.cbu) return null;
+/**
+ * ¿El destino que muestra el comprobante (CBU/CVU recortado o alias) es una de las cuentas ESPECIALES (también una pausada:
+ * sigue siendo nuestra)? Devuelve { key, label } ('…1234' / 'alias x') o null. #244: mira todas las cuentas.
+ */
+function destSpecialAccount(destCbu, cfg) {
+  const list = (cfg && Array.isArray(cfg.accounts) && cfg.accounts.length) ? cfg.accounts : ((cfg && cfg.cbu) ? [{ key: 's1', cbu: cfg.cbu, alias: cfg.alias }] : []);
   const d = String(destCbu == null ? '' : destCbu).replace(/\D/g, '');
   if (d.length >= 6) {
-    const n = Math.min(d.length, cfg.cbu.length);
-    return d.slice(-n) === cfg.cbu.slice(-n) ? '…' + cfg.cbu.slice(-4) : null;
+    for (const a of list) {
+      if (!a.cbu) continue;
+      const n = Math.min(d.length, a.cbu.length);
+      if (d.slice(-n) === a.cbu.slice(-n)) return { key: a.key, label: '…' + a.cbu.slice(-4) };
+    }
+    return null;
   }
-  const a = normAlias(destCbu);
-  return (a && cfg.alias && a === cfg.alias) ? 'alias ' + cfg.alias : null;
+  const al = normAlias(destCbu);
+  if (!al) return null;
+  const hit = list.find((a) => a.alias && a.alias === al);
+  return hit ? { key: hit.key, label: 'alias ' + hit.alias } : null;
+}
+/** Igual que `destSpecialAccount`, devolviendo solo el texto ('…1234' / 'alias x') o null. */
+function destIsSpecial(destCbu, cfg) {
+  const r = destSpecialAccount(destCbu, cfg);
+  return r ? r.label : null;
 }
 
 // ───────────────────────────── roles (lista de PERMITIDOS, #236) ─────────────────────────────
@@ -482,5 +696,8 @@ module.exports = {
   FP_ORIGIN_KEYS, FP_GENERIC_KEYS, LINK_SOURCES, LINK_STATES, ROLES_VIEW, ROLES_MODE, ROLES_ADMIN,
   cuitCheckOk, dniFromIdDoc, maskDni, inRange, validateCbu, normAlias, parseConfig, normalizeConfig,
   decide, planApply, ownDocSet, isOwnDoc, rawDocFromMovement, docFromMovement, docFromComprobante, destIsSpecial,
-  canView, canSetMode, canAdmin
+  canView, canSetMode, canAdmin,
+  // #244 varias cuentas especiales con tope y rotación
+  ACCOUNTS_MAX, ACCOUNT_KEYS, ON_ALL_FULL, LIMIT_MAX, LAPS_MAX, NOT_SPECIAL_ORIGINS, ATTR_COMP_MS,
+  parseLimit, accountFull, monthFull, pickAccount, accountByKey, accountByCbu, attributeDeposit, artBounds, destSpecialAccount, usageForCfg
 };

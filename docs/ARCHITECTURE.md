@@ -1735,6 +1735,16 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - **Rutas (`/api/admin/dni-cbu/*`, 404 `FEATURE_OFF` con la llave apagada):** `GET|POST config` (admin), `GET user/:userId` (admin, depositor,
   withdrawer), `POST user/:userId/mode` (admin, depositor), `POST user/:userId/dni` (admin), `POST backfill` (admin).
 - **Notas internas del chat:** las reciben todos los roles del panel (incluida `comunidad`) ⇒ no llevan el DNI, ni enmascarado.
+- **Varias cuentas especiales con tope y rotación (#244):** `Config['dniCbu'].accounts[]` (hasta 3, clave fija por fila `s1`–`s3`,
+  `limitDay` / `limitMonth` en pesos o null, `paused`) + `onAllFull` (`normal` = todas llenas ⇒ el CBU de todos; `restart` = otra
+  vuelta: tope DIARIO × vuelta, el MENSUAL es duro). Forma vieja de una cuenta ⇒ `s1`. `dniCbu.pickAccount(cfg, usage)` elige SIN
+  estado la primera sin pausar que no llegó al tope; `_cbuForUser` la muestra y la anota en `User.cbuShownKey` / `cbuShownCbu` /
+  `cbuShownAt`. Lo cargado: `_dniCbuDepositAcct` (en la carga manual, antes del `Transaction.create`) marca `metadata.dniCbuAcct` +
+  `dniCbuCbu` según el comprobante especial reciente (`Comprobante.dniCbuAcct` / `dniCbuCbu`) o la cuenta mostrada, SIEMPRE por CBU
+  (las filas se pueden reordenar); no marca las elegidas de la bandeja ni origen `hgcash`. Después del create, `_dniCbuUsageTouch()`.
+  `_dniCbuUsage` agrega hoy / mes argentino (`dniCbu.artBounds`) las marcadas sin `metadata.movementId` (índice parcial
+  `dniCbuAcct_ts`); `usageForCfg` las asigna a cada cuenta por su CBU. Memoria 20 s (con generación), 5 s sin reintentar tras un
+  fallo; sin lectura ⇒ la primera cuenta. Despliegue por tandas: no tocar la tarjeta mientras convivan instancias viejas.
 
 **Trampas:**
 - Todo lugar NUEVO que muestre o valide el CBU frente al cliente pasa por `_cbuForUser`; no leer `Config['cbu']` directo.
@@ -1748,6 +1758,9 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
 - `special_cbu` es un valor nuevo de `Comprobante.bankMatchStatus`: quien liste comprobantes "sin matchear" tiene que saber que existe.
 - El DNI no va en claro a logs, notas, webhooks, exports ni respuestas a la app. Nunca escribir `dni: null` (usar `$unset`).
 - Límite: el DNI "por el banco" es el de quien pagó (ver WORKLOG #242, límites conocidos).
+- #244: un flujo NUEVO de carga manual que pueda recibir plata de una cuenta especial tiene que marcar la Transaction con
+  `_dniCbuDepositAcct` (si no, esa plata no cuenta para el tope y la rotación se queda corta). La marca solo sirve SIN
+  `metadata.movementId`. La clave de cuenta es la fila del panel: no reordenar las filas en el código.
 - Test: `node scripts/test-dni-cbu.js` (con control de mutación).
 
 ## 18. PEPEPAY: tercer banco con API (#243) — APAGADO de fábrica, ETAPA 1 (solo cargas entrantes)

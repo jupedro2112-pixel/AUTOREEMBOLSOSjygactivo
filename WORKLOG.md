@@ -4,7 +4,52 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-11**
+> **Última actualización: 2026-12-15**
+
+## Sesión 2026-12-15
+
+### 244. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (APAGADO de fábrica, dentro de #242) — admin-sw v112
+
+**Pedido del owner (2026-12-15):** que el CBU especial pueda tener hasta 3 cuentas "como en todos", que roten según lo que entra
+por día, con el tope en la configuración; como la cuenta (YPF) no tiene API, que mida lo que entra por lo que se CARGÓ. Decisiones
+del owner: (1) cuando todas llegan al tope se ELIGE en la tarjeta: ver el CBU de todos o arrancar otra vuelta; (2) tope diario y/o
+mensual; (3) cada cuenta con su propio tope; (4) sin aviso por Telegram por ahora.
+
+- **Config** (`Config['dniCbu']`, misma tarjeta 🪪 de COMANDOS, solo admin general): `accounts[]` hasta 3 — `{ key 's1'|'s2'|'s3',
+  cbu, alias, titular, banco, limitDay, limitMonth, paused }` — + `onAllFull: 'normal' | 'restart'`. La clave es la FILA del panel
+  (fila vacía en el medio no corre a la de abajo). Lo guardado con la forma vieja (una sola cuenta arriba) se lee como `s1` sin
+  topes; el valor nuevo repite la 1ª cuenta arriba (`cbu`, `alias`, …) por compatibilidad. Tope vacío / 0 = sin tope.
+- **Qué cuenta ve el cliente** (`dniCbu.pickAccount`, sin estado ⇒ igual en todas las instancias): la PRIMERA sin pausar, en orden,
+  que no llegó a su tope (diario o mensual). Todas llenas: `normal` ⇒ `_cbuForUser` devuelve el CBU de todos (`why:'full'`);
+  `restart` ⇒ "otra vuelta": cada cuenta recibe de nuevo hasta su tope DIARIO (tope × vuelta); el MENSUAL no se pasa nunca. Sin poder leer lo cargado ⇒ la primera sin
+  pausar (sigue separando a esos clientes). `_cbuForUser` anota en el usuario la cuenta mostrada (`User.cbuShownKey/At`, select:false,
+  y su CBU `cbuShownCbu`, sin esperar, condicional).
+- **Cómo se mide lo que entró** (`_dniCbuDepositAcct`, en `/api/admin/deposit` ANTES de crear la Transaction, nunca frena la carga):
+  una carga MANUAL cuenta para una cuenta especial si NO fue elegida de la bandeja (`movementId`) y su origen no es `hgcash`; la cuenta sale del comprobante reciente (24 h) del cliente al especial (`Comprobante.dniCbuAcct`) o, si al cliente
+  le corresponde el especial, de la última que se le mostró (sin registro: la primera), siempre por CBU. Va en `Transaction.metadata.dniCbuAcct` +
+  `dniCbuCbu`. `_dniCbuUsage` suma (hoy / mes ARGENTINO) las cargas marcadas SIN `metadata.movementId` (si `hgcashConsumeOnManualDeposit`
+  la vincula después a un banco con API, sale sola), por cuenta Y CBU (`dniCbu.usageForCfg`: cambiar el CBU de una fila arranca de cero).
+  Memoria 20 s por instancia, una lectura a la vez; índice parcial `dniCbuAcct_ts` en Transaction.
+- **Panel:** 3 filas (banco, titular, CBU, alias, tope diario, tope mensual, pausada) con "Hoy $X de $Y (n cargas) · Mes … · 🟢 EN USO
+  (vuelta N)", selector "Cuando TODAS llegan al tope", aviso si todas están llenas. Cartel del chat: qué cuenta se le mostró al cliente.
+- **Lo NUESTRO / PEPEPAY / IA:** todas las cuentas especiales (pausadas incluidas) cuentan como CBU / titular nuestros; el comprobante
+  a cualquiera de ellas nace `special_cbu` con su cuenta.
+- **Límites conocidos:** mide lo CARGADO, no lo que llegó a la cuenta (una transferencia sin cargar todavía no suma); un cliente que
+  transfiere a un CBU viejo después de rotar suma en ese viejo; con la memoria de 20 s y varias instancias una cuenta puede pasarse
+  del tope por las cargas de esos segundos; una carga "sin transferencia" de un cliente del especial (p. ej. una corrección) también
+  suma (lado seguro: rota antes).
+- **Auditoría independiente (2026-12-15, sin hallazgos altos) — corregido:** (M1) lo cargado se suma por el CBU de la cuenta, no
+  por la fila: reordenar / reemplazar filas no pierde ni mezcla lo cargado; el usuario guarda además `cbuShownCbu` y el comprobante
+  `dniCbuCbu`, y la carga se asigna por CBU (la clave solo para marcas viejas sin CBU). (M2) con "otra vuelta" solo se reinicia el
+  tope DIARIO: el MENSUAL es duro (todas con el mes lleno ⇒ CBU de todos + aviso en la tarjeta). (M3) el origen `sin_movimiento`
+  (el que el modal de carga trae de fábrica) SÍ cuenta; solo excluyen `movementId` / origen `hgcash`. (L1) el tope acepta puntos solo de
+  miles ("3000000.00" se rechaza). (L2) arriba se guarda la 1ª cuenta SIN pausar. (L4/L5) la memoria se invalida DESPUÉS de crear la
+  Transaction (`_dniCbuUsageTouch`, con generación) y tras un fallo no se reconsulta por 5 s. (L6) el número de cuenta del cartel = su
+  fila. (L7) fila sin CBU ni alias = vacía (así se saca una cuenta). (L8) a la IA de auditoría no se le pasan las pausadas.
+  **Despliegue por tandas (L3, sin código):** mientras convivan instancias viejas no tocar la tarjeta 🪪 (una vieja guardaría la forma
+  de una sola cuenta) y las cargas de esas instancias no se marcan.
+- Tests: `node scripts/test-dni-cbu.js` → 403 (57 nuevos, con mutaciones). Preexistentes que fallan SIN este cambio:
+  `test-sorteos-server.js` (B3, depende del reloj) y `test-credit-no-blind-resend.js` (una mutación de tiempo, a veces sí a veces no).
 
 ## Sesión 2026-12-11
 

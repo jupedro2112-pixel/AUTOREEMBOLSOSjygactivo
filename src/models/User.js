@@ -449,6 +449,9 @@ const userSchema = new mongoose.Schema({
   cbuMode: { type: String, select: false },       // 'special' | 'normal' | (ausente / 'auto' = según el DNI)
   cbuModeBy: { type: String, select: false },
   cbuModeAt: { type: Date, select: false },
+  cbuShownKey: { type: String, select: false },   // #244: última cuenta especial ('s1'…'s3') que se le mostró (para saber a cuál cargó)
+  cbuShownCbu: { type: String, select: false },   // #244: el CBU de esa cuenta (manda: las filas del panel se pueden reordenar)
+  cbuShownAt: { type: Date, select: false },
 
   // Bono one-time por instalar la app (PWA). Se reclama una sola vez desde la
   // app instalada (standalone). Hasta 2026-07-28 acreditaba $5.000; ahora el

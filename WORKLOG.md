@@ -18,7 +18,12 @@ que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo se
   son de banco; el GET las devuelve como `bankKeys` y COMANDOS → 🧩 Funciones nuevas ya no las lista. Bancos guarda SOLO esas dos
   (el server mezcla: no toca las demás). Los mensajes "está apagado" de las dos funciones apuntan a Bancos.
 - Regla para adelante: toda función NUEVA de banco / CBU se prende desde Bancos — Configuración (sumarla a `BANK_KEYS`).
+- **Auditoría independiente (sin hallazgos altos) — corregido:** (M) guardar en 🔌 manda SOLO las llaves que el admin cambió respecto de
+  lo dibujado y redibuja con la respuesta del POST, sin releer (con varias instancias una relectura podía volver con el valor viejo y el
+  siguiente guardado apagaba una llave recién prendida); (B) recarga solo la tarjeta cuya llave cambió (no borra lo que se estaba
+  escribiendo en la otra); COMANDOS ya no nombra las llaves de banco en "Prendidas" ni pide la tarjeta 🪪.
 - Tests: `test-dni-cbu.js` 406 OK (3 nuevos), `test-pepepay.js` OK.
+- Réplica (owner, 2026-12-15: "si replica en todos"): el cambio de lugar se replica a los 7 repos (sin #244 ni PEPEPAY, que siguen en prueba acá).
 
 
 ### 244. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (APAGADO de fábrica, dentro de #242) — admin-sw v112

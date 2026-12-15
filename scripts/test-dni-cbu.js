@@ -1238,11 +1238,11 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const iDup = dep.indexOf('const _dupBankManual =');
     const iClaim = dep.indexOf('const _consumeP = !_bankClaimed ? hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId).catch(() => false) : null;');
     const iBonus = dep.indexOf('plat.creditUserBalance(');
-    const iCreate = dep.indexOf('await Transaction.create(', iClaim);
-    const iWait = dep.indexOf('await _consumeP;');
+    const iCreate = dep.indexOf("id: _depositTxId,\n        type: 'deposit',"); // la Transaction de la CARGA (no la del bono de lote)
+    const iWait = dep.indexOf('await _consumeP');
     t('#246: el reclamo sale después de acreditar y de decidir la multicuenta, ANTES de los bonos y del create', iCredit > 0 && iDup > iCredit && iClaim > iDup && iClaim < iBonus && iClaim < iCreate);
-    t('#246: después del create se espera y el vínculo se busca por transactionId sin mirar lo que devolvió', iWait > iCreate && /await _consumeP;\n\s+const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
-    t('#246: hgcashConsumeOnManualDeposit se llama UNA sola vez en la carga manual (no quedó el reclamo tardío)', (dep.match(/hgcashConsumeOnManualDeposit\(/g) || []).length === 1);
+    t('#246: después del create se espera y el vínculo se busca por transactionId sin mirar lo que devolvió', iWait > iCreate && /if \(!\(await _consumeP\)\) await hgcashConsumeOnManualDeposit\(user\.id, user\.username, parseFloat\(amount\), _depositTxId\)\.catch\(\(\) => false\);\n\s+const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
+    t('#246: el reclamo temprano es el único ANTES del create; después solo hay un segundo intento si el primero no encontró nada', (dep.slice(0, iCreate).match(/hgcashConsumeOnManualDeposit\(/g) || []).length === 1 && (dep.match(/hgcashConsumeOnManualDeposit\(/g) || []).length === 2);
   }
 
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };

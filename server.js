@@ -13755,7 +13755,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // carga. Se busca por `transactionId` SIN mirar lo que devolvió (puede haber reclamado y fallado en un paso posterior).
       if (_consumeP) {
         try {
-          await _consumeP;
+          // Si al acreditar no había transferencia que reclamar, se busca UNA vez más: pudo llegar mientras corría la carga
+          // (antes el reclamo tardío la agarraba; auditoría #246, B1).
+          if (!(await _consumeP)) await hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId).catch(() => false);
           const _cm = await BankMovement.findOne({ transactionId: _depositTxId }).select('movementId').lean();
           if (_cm && _cm.movementId) {
             await Transaction.updateOne({ id: _depositTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });

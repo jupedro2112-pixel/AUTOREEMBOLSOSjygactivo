@@ -24,12 +24,20 @@ seguridad de `hgcashAutoCarga` (busca una Transaction del mismo usuario y monto)
 banco `_dupBankManual`, para no cambiar esa decisión; antes de los bonos). Después del `Transaction.create` se espera esa promesa y se
 anota `metadata.movementId` buscando el movimiento por `transactionId` (sin mirar lo que devolvió: puede haber reclamado y fallado en un
 paso posterior). Nada de plata cambia de lugar; el reclamo nunca tira. Con eso el vínculo queda en los dos lados (lo que buscaba el #162)
-y la ventana baja a lo que tarda `delayClockResolve`.
+y la ventana baja a milisegundos (`delayClockResolve`, la consulta de multicuenta y las lecturas internas del reclamo).
 - Los otros 7 repos NO tenían el reclamo tardío (lo lanzan temprano) ni el reintento de 90 s. CARGASGIROXactivo, BUFFALOGIROX y
   SANTINOGANAMOS recibieron hoy el arreglo del vínculo con este mismo patrón.
 - Pendiente para decidir con el owner (no hecho): cerrar la ventana del todo reclamando la transferencia ANTES de `plat.depositToUser`
   (como el camino con movimiento elegido) o una marca de "carga manual en curso" que vea la red de seguridad.
-- Test: `test-dni-cbu.js` §13 (orden acreditar → multicuenta → reclamo → bonos → create → esperar → vincular; una sola llamada).
+- **Auditoría independiente del arreglo (2026-12-15): se puede desplegar**, sin hallazgos altos ni medios del cambio (ninguna decisión
+  de plata ni de bono lee BankMovement entre el reclamo y el create; alcance de variables verificado). Aplicado: si el reclamo temprano
+  no encontró transferencia, se intenta UNA vez más después del create (pudo llegar durante la carga); el test §13 se ancla en la
+  Transaction de la carga (no la del bono de lote). Si algo tira entre acreditar y el create, la transferencia queda `manual_charged`
+  sin Transaction (antes quedaba `pending` y se podía acreditar dos veces): estrictamente mejor.
+- **Riesgo que YA existía y sigue (decisión del owner):** mientras corre `plat.depositToUser` (segundos, más con Cloudflare) la
+  transferencia todavía está `pending` y la red de seguridad de la auto-carga sigue ciega hasta el create. Cierre completo: reclamarla
+  como `claiming` ANTES de acreditar (como el camino con movimiento elegido) o una marca de "carga manual en curso".
+- Test: `test-dni-cbu.js` §13 (orden acreditar → multicuenta → reclamo → bonos → create → esperar → vincular).
 - **Despliegue:** toca la carga manual. Probar en Render una carga a mano sin elegir transferencia con una transferencia pendiente
   del mismo monto: tiene que quedar `manual_charged` con el `transactionId` de la carga y la carga con `metadata.movementId`.
 

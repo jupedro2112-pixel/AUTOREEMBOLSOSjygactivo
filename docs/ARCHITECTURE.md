@@ -347,9 +347,11 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
 - **Carga manual**: `POST /api/admin/deposit` → `jugaygana.depositToUser` (+bonus
   separado tras pausa 700ms; el mensaje al cliente refleja el resultado REAL; si el
   bonus falla → alerta adminOnly). Consume PromoBonus vigente y movimiento hgcash
-  pendiente del mismo monto (`hgcashConsumeOnManualDeposit`: se RECLAMA apenas entra la plata — justo después de
-  decidir la multicuenta por banco, antes de los bonos — y el vínculo `metadata.movementId` se anota después del
-  `Transaction.create`; #246, cierra una ventana de doble carga del #162). Mensajes `/sys_deposit*`,
+  pendiente del mismo monto: sin transferencia elegida, se RESERVA (`claiming`, `_hgManualPreClaim`) ANTES de
+  `plat.depositToUser` (#246b); confirmada ⇒ `manual_charged` (`_hgManualMarkCharged`); ambigua o excepción después de
+  llamar a la plataforma ⇒ `needs_review`; solo vuelve a la bandeja si la carga seguro no salió (`platformNotSent`).
+  Sin candidato ⇒ `hgcashConsumeOnManualDeposit` apenas entra la plata + un 2º intento tras el create (#246). El vínculo
+  `metadata.movementId` se anota después del `Transaction.create`. Mensajes `/sys_deposit*`,
   `/sys_reminder`, `/sys_install_app`, `/sys_recover_100`.
 - **AUTO-CARGA hgcash** (`POST /api/hgcash/webhook`, firma HMAC sobre rawBody,
   fail-closed en prod; **#181: la firma se acepta con el secreto del PANEL o el de SSM**,

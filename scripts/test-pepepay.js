@@ -193,7 +193,7 @@ const CVU_PAYER = '0000003100000000000022';
     assert.ok(/movement\.provider === 'pepepay'\) return _ppCfgMerge/.test(src), '_bankCfgForMovement');
     assert.ok(/m\.provider === 'pepepay' \? _ppCfgMerge\(cfg, ppCfg\)/.test(src), '_cfgOf del matcheo por comprobante');
     assert.ok(/m\.provider === 'pepepay'\) return _ppMovementAutoOff\(m\)/.test(src), '_hgMovementAutoOff');
-    assert.ok(/!\(await getPepepayConfig\(\)\)\.enabled\) return false/.test(src), 'consumo en carga manual');
+    assert.ok(/!\(await getPepepayConfig\(\)\)\.enabled\) return (false|null)/.test(src), 'consumo en carga manual');
     assert.ok(/for \(const a of _ppAccounts\) \{ if \(a\.cvu\) own\.push/.test(src), 'CBUs propios');
     assert.ok(/movement\.provider === 'pepepay'\) \{\n      const acct = _ppAccountOfMovement/.test(src), '_destConsistentOk');
     assert.ok(/m\.provider === 'pepepay' \? _ppAccountLabelFor\(m\)/.test(src), 'bandeja');

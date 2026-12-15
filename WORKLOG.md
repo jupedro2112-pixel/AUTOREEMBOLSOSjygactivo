@@ -8,6 +8,25 @@
 
 ## Sesión 2026-12-15
 
+### 246b. 🔒 Carga manual: la transferencia se RESERVA antes de acreditar (cierra del todo la ventana de doble carga)
+
+Pedido del owner (2026-12-15, "si cerralo también") sobre el riesgo que había quedado en el #246.
+- **Antes de `plat.depositToUser`**, si el cajero no eligió transferencia, `_hgManualPreClaim` busca la del mismo monto / titular
+  (mismo criterio de siempre, ahora en `_hgManualCandidate`) y la pasa a `claiming` en forma atómica (como el camino con
+  transferencia elegida). La auto-carga solo toma `pending`: mientras la plataforma acredita, ningún aviso del banco, comprobante
+  ni reintento de 90 s la puede tomar. No toca `matchedUserId`.
+- La multicuenta por banco se decide ANTES de reservar (`_genPreDup` se calcula siempre antes): un `needs_review` del cliente que
+  pasa a `claiming` dejaría de contar como identidad. Es el mismo valor que antes se leía después de acreditar.
+- Resultado: confirmada ⇒ se marca CARGADA MANUAL desde `claiming` (`_hgManualMarkCharged`, en el mismo punto que el #246);
+  ambigua ⇒ `needs_review` "AMBIGUO"; rechazo limpio ⇒ vuelve a su estado. Excepción (regla #226): vuelve a la bandeja SOLO si
+  todavía no se llamó a la plataforma o la fachada marcó `platformNotSent`; si la plataforma confirmó ⇒ CARGADA MANUAL; si no ⇒
+  `needs_review` con nota "verificar si entró". **Lo mismo se aplicó al camino con transferencia elegida**, que antes la devolvía
+  a la bandeja ante cualquier excepción (aunque la plata pudiera haber entrado).
+- Sin candidato, o si la reserva falla, la carga sigue como en el #246 (marca apenas entra la plata + un segundo intento tras el create).
+- Límite conocido (igual que el camino con transferencia elegida): si la instancia se cae en medio de la carga, la transferencia
+  queda en `claiming` en la bandeja (lado seguro: no se acredita sola). Hay que resolverla a mano.
+- Tests: `test-dni-cbu.js` §13 (+5 chequeos #246b); `test-pepepay.js` ajustado a la función separada.
+
 ### 246. 💸 Carga manual: la transferencia se reclama APENAS entra la plata (cerraba una ventana de DOBLE CARGA del #162)
 
 **Hallazgo de una auditoría independiente (2026-12-15), plata real.** Desde el #162, cuando el cajero carga a mano SIN elegir

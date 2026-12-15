@@ -2175,11 +2175,12 @@ async function hgcashHandleChargeFailure(movement, comprobante, errMsg, dataDesc
 // matcheado a ese usuario por el MISMO monto (que no se pudo auto-cargar), lo
 // marcamos como `manual_charged` y consumimos el comprobante. Así esa transferencia
 // /foto NO vuelve a auto-cargar cuando JUGAYGANA se recupere (evita doble carga).
-async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = null) {
-  try {
+// #246b: candidato de una carga manual SIN transferencia elegida (por monto o por titular del comprobante). Lo usan el
+// reclamo ANTES de acreditar (`_hgManualPreClaim`) y el consumo de siempre. Null = ninguno.
+async function _hgManualCandidate(userId, amount) {
     const cfg = await getHgcashConfig();
-    if (!cfg.enabled && !(await getFinproConfig()).enabled && !(await getPepepayConfig()).enabled) return false; // #202 / #243: cualquiera de los tres bancos
-    if (!userId || !(Number(amount) > 0)) return false;
+    if (!cfg.enabled && !(await getFinproConfig()).enabled && !(await getPepepayConfig()).enabled) return null; // #202 / #243: cualquiera de los tres bancos
+    if (!userId || !(Number(amount) > 0)) return null;
 
     // Candidatos: movimientos matcheados a ese usuario, todavía no cargados.
     // Incluye 'needs_review' (frenados por la red de seguridad) para que, si el
@@ -2210,11 +2211,13 @@ async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = nul
         }
       } catch (_) {}
     }
-    if (!target) return false;
+    return target ? { target, source } : null;
+}
 
-    // Claim atómico (evita choque con un reintento automático).
+// Marca la transferencia como CARGADA MANUAL (desde `fromStates`) + comprobante + nota interna. true = quedó marcada.
+async function _hgManualMarkCharged(target, source, userId, username, txId, fromStates) {
     const claimed = await BankMovement.findOneAndUpdate(
-      { movementId: target.movementId, matchStatus: { $in: ['pending', 'error', 'needs_review'] } },
+      { movementId: target.movementId, matchStatus: { $in: fromStates } },
       { $set: { matchStatus: 'manual_charged', chargedAt: new Date(), matchedUserId: userId, matchedUsername: username, transactionId: txId, chargeSource: source, chargeError: null } },
       { new: true }
     );
@@ -2230,6 +2233,35 @@ async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = nul
       `🏦 Transferencia hgcash marcada como CARGADA MANUAL ($${Number(target.amount).toLocaleString('es-AR')}). Ese comprobante no se va a auto-cargar de nuevo.`);
     logger.info(`[hgcash] movimiento ${target.movementId} → manual_charged (carga manual de ${username})`);
     return true;
+}
+
+// #246b: RESERVA la transferencia de una carga manual sin transferencia elegida ANTES de acreditar (pasa a 'claiming',
+// como el camino con transferencia elegida): mientras la plataforma acredita, ninguna auto-carga (aviso del banco,
+// comprobante, reintento de 90 s) la puede tomar. Devuelve { target (estado PREVIO), source } o null (no hay / falló:
+// la carga sigue igual y el consumo de siempre corre después). No cambia matchedUserId (la multicuenta no se mueve).
+async function _hgManualPreClaim(userId, amount) {
+  try {
+    const c = await _hgManualCandidate(userId, amount);
+    if (!c) return null;
+    const prev = await BankMovement.findOneAndUpdate(
+      { movementId: c.target.movementId, matchStatus: { $in: ['pending', 'error', 'needs_review'] } },
+      { $set: { matchStatus: 'claiming' } }, { new: false }
+    );
+    if (!prev) return null;
+    _emitHgcashUpdate('tomando', prev.movementId);
+    return { target: prev.toObject ? prev.toObject() : prev, source: c.source };
+  } catch (e) {
+    logger.warn(`[hgcash] reserva previa de la carga manual falló (sigue sin reserva): ${e.message}`);
+    return null;
+  }
+}
+
+async function hgcashConsumeOnManualDeposit(userId, username, amount, txId = null) {
+  try {
+    const c = await _hgManualCandidate(userId, amount);
+    if (!c) return false;
+    // Claim atómico (evita choque con un reintento automático).
+    return await _hgManualMarkCharged(c.target, c.source, userId, username, txId, ['pending', 'error', 'needs_review']);
   } catch (e) {
     logger.warn(`[hgcash] consume on manual deposit falló: ${e.message}`);
     return false;
@@ -13130,6 +13162,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   // (Fuera del try: el catch tiene que poder liberar el movimiento reclamado.)
   let _bankMovementId = null;
   let _bankClaimed = null; // movimiento reclamado (estado previo) para liberarlo si la carga falla
+  // #246b: transferencia reservada ANTES de acreditar sin que el agente la eligiera (por monto / titular). `_platSent` = ya se
+  // llamó a la plataforma; `_credited` = la plataforma confirmó. Fuera del try: el catch decide qué hacer con la reserva.
+  let _preClaim = null, _platSent = false, _credited = false;
   try {
     let { userId, username, amount, bonus = 0, description } = req.body; // `bonus` puede pisarse con el bono de LOTE automático (#149)
     let _loteClaim = null; // #149: % de lote aplicado solo en esta carga (null = no hubo)
@@ -13196,17 +13231,30 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       }
     } catch (e) { logger.warn(`[bono-general] carga manual: no evaluado (${e.message})`); _genDec = null; }
 
+    // #246b: sin transferencia elegida, se RESERVA la del mismo monto / titular ANTES de acreditar (pasa a 'claiming'): mientras
+    // la plataforma acredita, ninguna auto-carga la puede tomar (antes quedaba 'pending' y un aviso del banco, un comprobante o el
+    // reintento de 90 s la acreditaban otra vez). Si no hay o falla la reserva, la carga sigue igual (consumo de siempre después).
+    // La multicuenta por banco se decide ANTES de reservar (un movimiento 'needs_review' de este cliente que pasa a 'claiming'
+    // dejaría de contar como identidad). Es el mismo valor que antes se leía después de acreditar.
+    if (_genPreDup === undefined) _genPreDup = await _bankMultiAccountForUser(user.id);
+    if (!_bankMovementId) _preClaim = await _hgManualPreClaim(user.id, parseFloat(amount));
+    if (_preClaim) { _preClaim.userId = user.id; _preClaim.username = user.username; }
+    const _preRelease = (toStatus, extra) => _preClaim ? _bankReleaseClaim(_preClaim.target.movementId, _preClaim.target, toStatus, extra) : Promise.resolve();
+
+    _platSent = true;
     const result = await plat.depositToUser(user.username, parseFloat(amount), description, user.jugayganaUserId || null);
 
     if (!result.success && result.ambiguous) {
       const _pfAmb = result.platform === 'partner' ? 'jugaygana.io' : 'JUGAYGANA'; // #226 (B9): la plataforma DEL CLIENTE
       await _bankRelease('needs_review', { matchedUserId: user.id, matchedUsername: user.username, chargeError: `AMBIGUO: verificar en ${_pfAmb} si la carga manual entró` });
+      await _preRelease('needs_review', { matchedUserId: user.id, matchedUsername: user.username, chargeError: `AMBIGUO: verificar en ${_pfAmb} si la carga manual entró` }); // #246b
       // #151: la carga puede haber entrado. El agente NO debe repetirla sin mirar el saldo.
       await _alertMoneyAmbiguous('Carga manual', user.id, user.username, amount, result.error, result.platform === 'partner' ? 'partner' : undefined);
       return res.status(502).json({ error: `⚠️ ${_pfAmb} no confirmó la carga de $${Number(amount).toLocaleString('es-AR')} y no se pudo verificar por saldo. NO la repitas todavía: mirá el saldo/historial del cliente en ${_pfAmb} y cargá de nuevo solo si NO entró.`, ambiguous: true });
     }
 
     if (result.success) {
+      _credited = true; // #246b
       // SLA: atender al cliente con una carga cuenta como respuesta (resuelve el reloj).
       await delayClockResolve(user.id, { responded: true, agentId: req.user.userId, agentUsername: req.user.username, via: 'operation', queueHint: 'cargas' });
       // Si hay bonus, acreditarlo en JUGAYGANA como individual_bonus en operación separada.
@@ -13232,7 +13280,10 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // un aviso del banco o un comprobante la acreditaban OTRA VEZ (la red de seguridad de la auto-carga solo mira Transaction,
       // que todavía no existía), y si algo tiraba antes del create no se reclamaba nunca. El vínculo del lado de la carga
       // (metadata.movementId) se anota después del create (más abajo). Nunca tira: `.catch(() => false)`.
-      const _consumeP = !_bankClaimed ? hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId).catch(() => false) : null;
+      // #246b: si la transferencia ya quedó RESERVADA antes de acreditar, se marca desde 'claiming'; si no, el consumo de siempre.
+      const _consumeP = !_bankClaimed ? (_preClaim
+        ? _hgManualMarkCharged(_preClaim.target, _preClaim.source, user.id, user.username, _depositTxId, ['claiming'])
+        : hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId)).catch(() => false) : null;
       let _appFirst = null; // { branch, expected, agentBonus }
       // #224: el BONO GENERAL es el mayor → va SOLO él (reemplaza al bono del cajero, que era menor o no había). No corre el
       // bono app de 1ª carga (el cupón no se consume), ni el lote, ni se marcan usados la promo / el fueguito / el cupón.
@@ -13757,7 +13808,11 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         try {
           // Si al acreditar no había transferencia que reclamar, se busca UNA vez más: pudo llegar mientras corría la carga
           // (antes el reclamo tardío la agarraba; auditoría #246, B1).
-          if (!(await _consumeP)) await hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId).catch(() => false);
+          if (!(await _consumeP)) {
+            await (_preClaim
+              ? _hgManualMarkCharged(_preClaim.target, _preClaim.source, user.id, user.username, _depositTxId, ['claiming']) // #246b: si quedó reservada, reintentar la marca
+              : hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId)).catch(() => false);
+          }
           const _cm = await BankMovement.findOne({ transactionId: _depositTxId }).select('movementId').lean();
           if (_cm && _cm.movementId) {
             await Transaction.updateOne({ id: _depositTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
@@ -13835,11 +13890,27 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       });
     } else {
       await _bankRelease(); // #155: la transferencia vuelve a la bandeja
+      await _preRelease(); // #246b: la reservada antes de acreditar vuelve a su estado (la carga NO entró)
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${bonus || 0} error=${result.error || 'sin error'}`);
       res.status(400).json({ error: result.error });
     }
   } catch (error) {
-    if (_bankClaimed) _bankReleaseClaim(_bankMovementId, _bankClaimed).catch(() => {}); // #155
+    // #155 / #246b (regla #226 de las excepciones de plata): la reserva vuelve a la bandeja SOLO si la carga seguro no salió
+    // (todavía no se llamó a la plataforma, o la fachada marcó `platformNotSent`). Si la plataforma confirmó, la reservada sin
+    // elegir se marca CARGADA MANUAL (es la verdad); en cualquier otro caso queda para REVISIÓN (nunca vuelve a 'pending': un
+    // aviso del banco la acreditaría otra vez).
+    const _notSent = !_platSent || (error && error.platformNotSent === true);
+    const _reviewNote = { chargeError: _credited
+      ? 'carga manual ACREDITADA pero falló un paso posterior: NO volver a cargar sin mirar el saldo'
+      : 'carga manual con error: verificar en la plataforma si entró antes de volver a cargar' };
+    if (_bankClaimed) _bankReleaseClaim(_bankMovementId, _bankClaimed, _notSent ? undefined : 'needs_review', _notSent ? undefined : _reviewNote).catch(() => {});
+    if (_preClaim) {
+      if (_credited) {
+        _hgManualMarkCharged(_preClaim.target, _preClaim.source, _preClaim.userId, _preClaim.username, null, ['claiming']).catch(() => {});
+      } else {
+        _bankReleaseClaim(_preClaim.target.movementId, _preClaim.target, _notSent ? undefined : 'needs_review', _notSent ? undefined : _reviewNote).catch(() => {});
+      }
+    }
     console.error('Error realizando depósito:', error);
     res.status(500).json({ error: 'Error del servidor' });
   }

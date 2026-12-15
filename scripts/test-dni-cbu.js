@@ -1236,13 +1236,24 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const dep = between(srv, "app.post('/api/admin/deposit'", "\n});\n");
     const iCredit = dep.indexOf('const result = await plat.depositToUser(');
     const iDup = dep.indexOf('const _dupBankManual =');
-    const iClaim = dep.indexOf('const _consumeP = !_bankClaimed ? hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId).catch(() => false) : null;');
+    const iClaim = dep.indexOf('const _consumeP = !_bankClaimed ? (_preClaim');
     const iBonus = dep.indexOf('plat.creditUserBalance(');
     const iCreate = dep.indexOf("id: _depositTxId,\n        type: 'deposit',"); // la Transaction de la CARGA (no la del bono de lote)
     const iWait = dep.indexOf('await _consumeP');
-    t('#246: el reclamo sale después de acreditar y de decidir la multicuenta, ANTES de los bonos y del create', iCredit > 0 && iDup > iCredit && iClaim > iDup && iClaim < iBonus && iClaim < iCreate);
-    t('#246: después del create se espera y el vínculo se busca por transactionId sin mirar lo que devolvió', iWait > iCreate && /if \(!\(await _consumeP\)\) await hgcashConsumeOnManualDeposit\(user\.id, user\.username, parseFloat\(amount\), _depositTxId\)\.catch\(\(\) => false\);\n\s+const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
-    t('#246: el reclamo temprano es el único ANTES del create; después solo hay un segundo intento si el primero no encontró nada', (dep.slice(0, iCreate).match(/hgcashConsumeOnManualDeposit\(/g) || []).length === 1 && (dep.match(/hgcashConsumeOnManualDeposit\(/g) || []).length === 2);
+    t('#246: la marca de la transferencia sale después de acreditar y de decidir la multicuenta, ANTES de los bonos y del create', iCredit > 0 && iDup > iCredit && iClaim > iDup && iClaim < iBonus && iClaim < iCreate);
+    t('#246: después del create se espera, se reintenta si no quedó marcada y el vínculo se busca por transactionId', iWait > iCreate && /if \(!\(await _consumeP\)\) \{[\s\S]{0,400}?const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
+    // #246b: reserva ANTES de acreditar
+    const iMulti = dep.indexOf('if (_genPreDup === undefined) _genPreDup = await _bankMultiAccountForUser(user.id);');
+    const iPre = dep.indexOf('if (!_bankMovementId) _preClaim = await _hgManualPreClaim(user.id, parseFloat(amount));');
+    const iSent = dep.indexOf('_platSent = true;');
+    t('#246b: sin transferencia elegida se RESERVA antes de acreditar (multicuenta decidida antes de reservar)', iMulti > 0 && iPre > iMulti && iSent > iPre && iCredit > iSent);
+    t('#246b: carga ambigua ⇒ la reservada va a revisión; fallo limpio ⇒ vuelve a su estado', /await _preRelease\('needs_review', \{[^\n]*AMBIGUO/.test(dep) && /await _bankRelease\(\);[^\n]*\n\s+await _preRelease\(\);/.test(dep));
+    const cat = dep.slice(dep.lastIndexOf('} catch (error) {'));
+    t('#246b: excepción ⇒ solo vuelve a la bandeja si la carga seguro no salió; acreditada ⇒ CARGADA MANUAL; si no ⇒ revisión',
+      /const _notSent = !_platSent \|\| \(error && error\.platformNotSent === true\);/.test(cat) && /if \(_credited\) \{\s*_hgManualMarkCharged\(/.test(cat) && /_bankReleaseClaim\(_preClaim\.target\.movementId, _preClaim\.target, _notSent \? undefined : 'needs_review'/.test(cat) && /_bankReleaseClaim\(_bankMovementId, _bankClaimed, _notSent \? undefined : 'needs_review'/.test(cat));
+    const pre = between(srv, 'async function _hgManualPreClaim(', '\n}\n');
+    t('#246b: la reserva solo pasa a claiming (no toca matchedUserId) y nunca tira', /\{ \$set: \{ matchStatus: 'claiming' \} \}, \{ new: false \}/.test(pre) && !/matchedUserId/.test(pre.replace(/\/\/[^\n]*/g, '')) && /catch \(e\)/.test(pre));
+    t('#246b: la auto-carga solo toma transferencias pending (una reservada no la puede tomar)', /matchStatus: \{ \$in: assign \? \['pending', 'no_match', 'needs_review', 'error'\] : \['pending'\] \}/.test(srv));
   }
 
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };

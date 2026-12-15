@@ -67,6 +67,10 @@ cargas" en SOMBRA → transferir poco y mirar la bandeja / 🩺 Diagnóstico. Re
 - Quedan sin tocar (heredados de Finpro/hgcash, anotados): emparejar por titular entre bancos, guardado de cuentas sin control de
   concurrencia, últimos 4 de la frase visibles para depositor/withdrawer.
 
+**Réplica (decisión del owner, 2026-12-15):** PEPEPAY NO se replica todavía. Primero se prueba a fondo acá (Render → EB) y recién
+con la etapa terminada se lleva a BUFFALOGIROX, VIPCARGASANTINOagostonuevo, SANTINOGANAMOS, CARGASGIROXactivo, giroxNARDOnuevoo,
+PAUTANUEVAsantino y PICAROJAoficial (en esa fecha ninguno lo tenía; el #242 CBU por DNI ya estaba replicado en los 7, con #242d).
+
 **DECISIONES tomadas sin doc clara (revisar con datos reales):** `transaction_id` se toma como COELSA solo si tiene forma de COELSA;
 `records` del whoami como CUIT solo si son 11 dígitos; el monto se acepta también en formato AR.
 

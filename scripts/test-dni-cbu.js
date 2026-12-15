@@ -1222,6 +1222,15 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('#244 panel: 3 filas por cuenta, topes y "cuando todas llegan al tope"', /id="dniCbuAccounts"/.test(html) && /id="dniCbuOnAllFull"/.test(html) && /value="restart"/.test(html) && /dniCbuAcc\$\{i\}LimitDay/.test(admBlock) && /dniCbuAcc\$\{i\}LimitMonth/.test(admBlock) && /dniCbuAcc\$\{i\}Paused/.test(admBlock));
   }
 
+  // ===== 12) #245 — la tarjeta y la llave viven en 🏛️ Bancos — Configuración (no en COMANDOS)
+  {
+    const secOf = (id) => { const i = html.indexOf('id="' + id + '"'); const k = html.lastIndexOf('<section id="', i); return html.slice(k + 13, html.indexOf('"', k + 13)); };
+    t('#245: la tarjeta 🪪 y el bloque 🔌 Funciones de banco están en Bancos — Configuración', secOf('dniCbuForm') === 'banksConfigSection' && secOf('dniCbuHeader') === 'banksConfigSection' && secOf('bankFeaturesForm') === 'banksConfigSection' && secOf('dniCbuAccounts') === 'banksConfigSection');
+    t('#245: COMANDOS ya no lista las llaves de banco y Bancos guarda SOLO esas', /\.filter\(\(k\) => !bankKeys\.includes\(k\)\)/.test(adm) && /const _BANK_FEATURE_KEYS = \['dniCbu', 'pepepay'\];/.test(adm) && /if \(_BANK_FEATURE_KEYS\.includes\(c\.dataset\.key\)\) features\[c\.dataset\.key\]/.test(adm) && /loadBankFeatures\(\); \/\/ #245/.test(adm) && /window\.saveBankFeatures = saveBankFeatures/.test(adm) && /onclick="saveBankFeatures\(\)"/.test(html));
+    const ffSrc = read('src/services/featureFlags.js');
+    t('#245: el server dice cuáles son las llaves de banco', /const BANK_KEYS = Object\.freeze\(\['dniCbu', 'pepepay'\]\);/.test(ffSrc) && /module\.exports = \{ BANK_KEYS,/.test(ffSrc) && /bankKeys: featureFlags\.BANK_KEYS/.test(srv) && !/dniCbu: 'CBU por DNI \(tarjeta 🪪 en COMANDOS/.test(read('src/services/featureFlags.js')));
+  }
+
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };
   t('sin funciones duplicadas en server.js ni en admin.js', dupS(srv).length === 0 && dupS(adm).length === 0);
 

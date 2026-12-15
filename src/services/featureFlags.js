@@ -1,6 +1,7 @@
 // #225 INTERRUPTORES de funciones nuevas (modelo: `featureFlags.js` de BUFFALOGIROX #208).
 // Cada función nueva arranca APAGADA y se prende/apaga desde el panel → COMANDOS → "🧩 Funciones nuevas —
-// prender / apagar" (solo admin general). Viven en Config['features'] = { sorteos, legacyNotifs, fraudRadar, datosIa, accessLinkStaff, stories, notifCenter, autopilot, dniCbu, pepepay }.
+// prender / apagar" (solo admin general). #245 (owner): las de BANCO (`BANK_KEYS`: dniCbu, pepepay) se prenden en
+// 🏛️ Bancos — Configuración → "🔌 Funciones de banco", no en COMANDOS (misma llave y misma ruta; solo cambia dónde se ve). Viven en Config['features'] = { sorteos, legacyNotifs, fraudRadar, datosIa, accessLinkStaff, stories, notifCenter, autopilot, dniCbu, pepepay }.
 // Cache de 30 s por proceso: en AWS EB cada instancia refresca sola leyendo la base (apagar algo tarda como
 // mucho 30 s en todas). Sin base ⇒ todo apagado (el lado seguro).
 // Para sumar una función: agregarla a DEFAULTS (false) y a LABELS; sus rutas/motores consultan `isOn(nombre)`.
@@ -43,9 +44,12 @@ const LABELS = Object.freeze({
   stories: 'Historias (secciones 📽️ Historias y 📖 Cronograma historias del panel, solo admin general): lo que publiques lo ve el cliente en la app como historias a pantalla completa (botón Historias y anillo en el ingreso). Una historia puede llevar un BONO: quien toca "Reclamar" recibe un % extra (máximo 30%) en su PRÓXIMA carga, una sola vez, con las mismas reglas que un lote con regalo (va el mayor, nunca se suma a otro bono). Las 5 historias automáticas por día tienen su PROPIA llave dentro de Cronograma historias y también nacen apagadas. Apagado: la app no muestra ni pide nada y los bonos de historia sin usar se dan de baja',
   notifCenter: 'Centro de avisos (secciones 🧭 Centro de avisos y 📏 Revisión semanal del panel, solo admin general): muestra en qué momento está cada cliente (nuevo, activo, enfriando, inactivo, perdido) y a quiénes les tocaría un aviso hoy; y arma cada lunes un informe de la semana con una recomendación. NO regala nada solo: para los pasos con regalo solo te muestra la lista y vos armás el lote a mano. Lo único que puede mandar solo son avisos SIN regalo a quien se registró y todavía no cargó, y recién cuando prendés su tilde propio adentro de la sección',
   autopilot: 'Piloto automático (tarjeta 🤖 en Cronograma, solo admin general): manda SOLO un aviso de servicio por día, SIN regalo, a las 19 h (hora argentina; nunca después de las 21) a un grupo de clientes con la app instalada que va rotando. Cada cliente recibe a lo sumo 1 por día y el tope por mes que elijas (cuenta también los lotes hechos a mano). No crea bonos ni regala nada. Apagarlo corta al instante, también lo que estuviera saliendo',
-  dniCbu: 'CBU por DNI (tarjeta 🪪 en COMANDOS, solo admin general): a los clientes cuyo DNI cae en el rango que elijas (o a los que el equipo marque a mano) la app y el chat les muestran un CBU ESPECIAL, distinto del de todos. El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del comprobante. Esa cuenta especial NO tiene carga automática: se acredita a mano, y el cajero ve un cartel "🏦 CBU ESPECIAL" en el chat. Además de esta llave hay que cargar el rango y la cuenta en la tarjeta. Apagado: todos ven el CBU de siempre y no se guarda ni se pide ningún dato nuevo',
+  dniCbu: 'CBU por DNI (tarjeta 🪪 en 🏛️ Bancos — Configuración, solo admin general): a los clientes cuyo DNI cae en el rango que elijas (o a los que el equipo marque a mano) la app y el chat les muestran un CBU ESPECIAL, distinto del de todos. El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del comprobante. Esa cuenta especial NO tiene carga automática: se acredita a mano, y el cajero ve un cartel "🏦 CBU ESPECIAL" en el chat. Además de esta llave hay que cargar el rango y la cuenta en la tarjeta. Apagado: todos ven el CBU de siempre y no se guarda ni se pide ningún dato nuevo',
   pepepay: 'PEPEPAY — tercer banco con API (bloque 🟢 PEPEPAY en 🏛️ Bancos — Configuración, solo admin general): se cargan hasta 3 cuentas PEPEPAY y sus avisos de transferencias entran a la bandeja del 🏦 Banco, con el MISMO matcheo, candados y bonos que hgcash y Finpro. Las cargas automáticas tienen además su propio interruptor y arrancan en modo SOMBRA (avisan el match pero no acreditan). Todavía NO paga retiros ni entra en la rotación de cuentas. Apagado: los avisos de PEPEPAY se rechazan y nada de PEPEPAY se guarda ni se procesa'
 });
+
+// #245: llaves que se prenden desde 🏛️ Bancos — Configuración (el panel las saca de la lista de COMANDOS).
+const BANK_KEYS = Object.freeze(['dniCbu', 'pepepay']);
 
 let _cache = { at: 0, v: null };
 
@@ -105,4 +109,4 @@ async function set(patch, updatedBy) {
 
 function invalidate() { _cache = { at: 0, v: null }; }
 
-module.exports = { KEY, DEFAULTS, LABELS, getAll, isOn, isOnFresh, set, invalidate };
+module.exports = { BANK_KEYS, KEY, DEFAULTS, LABELS, getAll, isOn, isOnFresh, set, invalidate };

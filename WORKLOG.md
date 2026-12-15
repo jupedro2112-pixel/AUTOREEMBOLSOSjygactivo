@@ -8,6 +8,19 @@
 
 ## Sesión 2026-12-15
 
+### 245. 🔌 CBU por DNI y PEPEPAY se prenden en 🏛️ Bancos — Configuración (no en COMANDOS) — admin-sw v113
+
+**Pedido del owner (2026-12-15):** "que lo del CBU POR DNI se active en BANCOS CONFIGURACION y no desde COMANDOS, quiero que todo lo
+que sea BANCO, CBU, etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente."
+- La tarjeta 🪪 CBU por DNI se movió de COMANDOS a 🏛️ Bancos — Configuración (debajo de "💳 Datos de pago"). Arriba de ella, un bloque
+  nuevo **🔌 Funciones de banco — prender / apagar** (solo admin general) con las llaves `dniCbu` y `pepepay`.
+- Misma llave (`Config['features']`) y misma ruta (`/api/admin/features`): solo cambia DÓNDE se ve. `featureFlags.BANK_KEYS` dice cuáles
+  son de banco; el GET las devuelve como `bankKeys` y COMANDOS → 🧩 Funciones nuevas ya no las lista. Bancos guarda SOLO esas dos
+  (el server mezcla: no toca las demás). Los mensajes "está apagado" de las dos funciones apuntan a Bancos.
+- Regla para adelante: toda función NUEVA de banco / CBU se prende desde Bancos — Configuración (sumarla a `BANK_KEYS`).
+- Tests: `test-dni-cbu.js` 406 OK (3 nuevos), `test-pepepay.js` OK.
+
+
 ### 244. 🪪 CBU por DNI — hasta 3 CUENTAS ESPECIALES con tope diario / mensual y rotación (APAGADO de fábrica, dentro de #242) — admin-sw v112
 
 **Pedido del owner (2026-12-15):** que el CBU especial pueda tener hasta 3 cuentas "como en todos", que roten según lo que entra

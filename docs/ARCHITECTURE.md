@@ -1253,7 +1253,7 @@ Rutas: `GET /api/admin/features` (todo el staff; el panel esconde del menú los 
 `POST /api/admin/features` (solo `_isGeneralAdminReq` = rol `admin`; al cambiar algo llama a los hooks de `onFeaturesChanged(fn)`, solo
 en la instancia que guardó — hoy sin usos), `GET /api/config/access` (público, sin caché:
 `{registrationMode, registerInviteText, features:{sorteos}}`; la PWA lo pide al arrancar desde `auth.js`).
-Panel: COMANDOS → "🧩 Funciones nuevas — prender / apagar" (`loadFeaturesCard` / `saveFeatures`; `_featureOnOrToast` frena la entrada a
+Panel: COMANDOS → "🧩 Funciones nuevas — prender / apagar" (salvo las de BANCO, `featureFlags.BANK_KEYS`: esas en 🏛️ Bancos — Configuración → 🔌, #245) (`loadFeaturesCard` / `saveFeatures`; `_featureOnOrToast` frena la entrada a
 una sección apagada). Para sumar una función: `DEFAULTS` + `LABELS`, y que sus rutas/motores consulten `isOn`.
 
 ### 12.2 Piezas
@@ -1695,6 +1695,10 @@ limita lo que puede salir después de apagar al lote en curso (≤ 1.000). El pa
 
 A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuenta sin carga automática); al resto, el de siempre.
 
+- **Dónde (#245, pedido del owner: "todo lo de BANCO / CBU se activa desde Bancos — Configuración"):** la llave y la tarjeta 🪪 viven en
+  🏛️ Bancos — Configuración (bloque "🔌 Funciones de banco", `loadBankFeatures` / `saveBankFeatures`, debajo de "Datos de pago"), NO en
+  COMANDOS. Misma llave `Config['features']` y misma ruta `/api/admin/features` (manda solo `featureFlags.BANK_KEYS` = dniCbu, pepepay;
+  el server mezcla). COMANDOS → 🧩 Funciones nuevas las filtra con `bankKeys`. Una llave NUEVA de banco se suma a `BANK_KEYS`.
 - **Llaves:** `featureFlags.dniCbu` + `Config['dniCbu']` (`enabled, desde, hasta, cbu, alias, titular, banco, ownDocs`). `dniCbu.normalizeConfig`
   solo da `active:true` con todo completo y válido. `_dniCbuActive()` devuelve la config activa o `null`.
 - **Archivos:** `src/services/dniCbu.js` (reglas puras), bloque `// ===== #242 CBU POR DNI` de `server.js`, bloque `#242` de `admin.js`.

@@ -6646,7 +6646,7 @@ async function loadBanksConfigSection() {
     loadBanks();       // #202 bancos automáticos (cargas / retiros / cuenta que ve el cliente)
     loadHgcashConfig();
     loadFinproCard();  // #202 Finpro (modo + cuentas)
-    loadPepepayCard(); // #243 PEPEPAY (se esconde con la llave apagada)
+    loadBankFeatures(); // #245 🔌 llaves de CBU por DNI y PEPEPAY (y después sus tarjetas: se esconden con la llave apagada)
     loadBankRotation(); // #207 rotación automática
 }
 async function loadCBUConfigOnly() {
@@ -16847,7 +16847,9 @@ async function loadFeaturesCard() {
         if (!j.canEdit) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; return; }
         if (form) form.style.display = ''; if (header) header.style.display = '';
         const list = document.getElementById('featuresList');
-        if (list) list.innerHTML = Object.keys(j.defaults || f).map((k) => `
+        // #245 (owner): las funciones de BANCO (CBU por DNI, PEPEPAY) se prenden en 🏛️ Bancos — Configuración, no acá.
+        const bankKeys = Array.isArray(j.bankKeys) ? j.bankKeys : _BANK_FEATURE_KEYS;
+        if (list) list.innerHTML = Object.keys(j.defaults || f).filter((k) => !bankKeys.includes(k)).map((k) => `
             <label style="margin:0;display:flex;align-items:flex-start;gap:8px;cursor:pointer;padding:8px 10px;border:1px solid ${f[k] ? 'rgba(76,175,80,.45)' : 'rgba(255,255,255,.08)'};border-radius:10px;background:${f[k] ? 'rgba(76,175,80,.07)' : 'rgba(255,255,255,.02)'};">
                 <input type="checkbox" class="featureChk" data-key="${escapeHtml(k)}" ${f[k] ? 'checked' : ''} style="width:auto;margin-top:2px;">
                 <span style="font-size:12.5px;line-height:1.4;"><b>${f[k] ? '🟢 ON' : '⚪ OFF'}</b> · ${escapeHtml(labels[k] || k)}</span>
@@ -16878,6 +16880,49 @@ function _featureOnOrToast(name, label) {
     return false;
 }
 window.saveFeatures = saveFeatures; window.loadFeaturesCard = loadFeaturesCard;
+
+// ====== #245 (owner) 🔌 Funciones de banco: CBU por DNI y PEPEPAY se prenden en 🏛️ Bancos — Configuración ======
+// Misma llave (Config['features']) y misma ruta que COMANDOS; solo se manda la parte de los bancos (el server mezcla, no pisa las demás).
+const _BANK_FEATURE_KEYS = ['dniCbu', 'pepepay'];
+async function loadBankFeatures() {
+    const form = document.getElementById('bankFeaturesForm'), header = document.getElementById('bankFeaturesHeader');
+    const hide = () => { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; };
+    try {
+        const r = await authFetch('/api/admin/features');
+        if (!r.ok) { hide(); return; }
+        const j = await r.json(); const f = j.features || {}; const labels = j.labels || {};
+        applyFeatureNav(f);
+        const keys = (Array.isArray(j.bankKeys) ? j.bankKeys : _BANK_FEATURE_KEYS).filter((k) => Object.prototype.hasOwnProperty.call(j.defaults || f, k));
+        if (!j.canEdit || !keys.length) hide();
+        else {
+            if (form) form.style.display = ''; if (header) header.style.display = '';
+            const list = document.getElementById('bankFeaturesList');
+            if (list) list.innerHTML = keys.map((k) => `
+            <label style="margin:0;display:flex;align-items:flex-start;gap:8px;cursor:pointer;padding:8px 10px;border:1px solid ${f[k] ? 'rgba(76,175,80,.45)' : 'rgba(255,255,255,.08)'};border-radius:10px;background:${f[k] ? 'rgba(76,175,80,.07)' : 'rgba(255,255,255,.02)'};">
+                <input type="checkbox" class="bankFeatureChk" data-key="${escapeHtml(k)}" ${f[k] ? 'checked' : ''} style="width:auto;margin-top:2px;">
+                <span style="font-size:12.5px;line-height:1.4;"><b>${f[k] ? '🟢 ON' : '⚪ OFF'}</b> · ${escapeHtml(labels[k] || k)}</span>
+            </label>`).join('');
+        }
+    } catch (_) { hide(); }
+    // Las tarjetas aparecen / desaparecen según la llave (cada una vuelve a preguntarle al server).
+    try { loadDniCbuCard(); } catch (_) {}
+    try { loadPepepayCard(); } catch (_) {}
+}
+async function saveBankFeatures() {
+    const features = {};
+    document.querySelectorAll('#bankFeaturesList .bankFeatureChk').forEach((c) => { if (_BANK_FEATURE_KEYS.includes(c.dataset.key)) features[c.dataset.key] = !!c.checked; });
+    if (!Object.keys(features).length) return;
+    const btn = document.getElementById('bankFeaturesSaveBtn'); if (btn) btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/features', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ features }) });
+        const j = await r.json().catch(() => ({})); if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
+        showToast(j.changed && j.changed.length ? ('Guardado: ' + j.changed.map((k) => (k === 'dniCbu' ? 'CBU por DNI' : (k === 'pepepay' ? 'PEPEPAY' : k)) + ' ' + ((j.features || {})[k] ? 'prendido' : 'apagado')).join(', ')) : 'Sin cambios', 'success');
+        if (j.features) applyFeatureNav(j.features);
+        loadBankFeatures();
+    } catch (_) { showToast('Error de conexión', 'error'); }
+    finally { if (btn) btn.disabled = false; }
+}
+window.loadBankFeatures = loadBankFeatures; window.saveBankFeatures = saveBankFeatures;
 
 // ====== #233 🧠 DATOS IA: clave propia (réplica del #116 de VIPCARGAS, adaptada). Solo admin general. ======
 // La clave se pide una vez por pestaña (sessionStorage `datos_pin`) y viaja en el header `x-datos-pin` (lo agrega authFetch).
@@ -17358,7 +17403,7 @@ async function saveRegistrationMode() {
 window.saveRegistrationMode = saveRegistrationMode; window.loadRegistrationMode = loadRegistrationMode;
 
 // ====== #242 CBU por DNI (server: bloque `#242 CBU POR DNI` + src/services/dniCbu.js). Solo con la función prendida. ======
-// Tarjeta en COMANDOS (admin general) + cartel "🏦 CBU ESPECIAL" en el chat y distintivo en Usuarios (admin, cargas, retiros).
+// Tarjeta en 🏛️ Bancos — Configuración (admin general; #245, antes en COMANDOS) + cartel "🏦 CBU ESPECIAL" en el chat y distintivo en Usuarios (admin, cargas, retiros).
 // Nada del cliente va dentro de un onclick: los botones llevan data-* y el DNI se pinta con escapeHtml.
 function _dniCbuUi() { try { return !!(_featuresCache && _featuresCache.dniCbu === true); } catch (_) { return false; } }
 function _dniCbuCanView() { return ['admin', 'depositor', 'withdrawer'].includes(currentAdmin && currentAdmin.role); }

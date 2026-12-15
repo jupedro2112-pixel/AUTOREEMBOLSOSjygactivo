@@ -397,6 +397,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU,
+  etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una llave o tarjeta nueva de banco / CBU va en esa
+  sección (llaves: sumar a `featureFlags.BANK_KEYS`, bloque "🔌 Funciones de banco"), nunca en COMANDOS. Hoy: CBU por DNI y PEPEPAY (#245).
 - **Tope del bono de historia (owner, 2026-12-06):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero de base q este tope 30%". El % máximo del bono de una historia es configurable desde el panel (solo admin general), de fábrica 30, entre 1 y 100 — nunca más de 100. Vale SOLO para el bono de historia: el tope de 30% del resto de lo automático no se toca. No cambiar el valor de fábrica ni el máximo sin que lo pida.
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial

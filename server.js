@@ -13225,6 +13225,14 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // usado y explica en una nota interna. Mismas reglas que la auto-carga hgcash:
       // no se da con multicuenta confirmada por banco (#152).
       const _dupBankManual = _genPreDup !== undefined ? _genPreDup : await _bankMultiAccountForUser(user.id);
+      // #246 (auditoría 2026-12-15, plata): sin movimiento elegido, la transferencia de esta carga se RECLAMA ACÁ — apenas la
+      // plata entró en la plataforma (y después de decidir la multicuenta por banco, para no cambiar esa decisión) —, no
+      // después del Transaction.create. Con el reclamo tardío (#162) la transferencia seguía 'pending' durante los bonos, la
+      // lectura de saldo y los mensajes (decenas de segundos con JUGAYGANA lenta): un reintento de la auto-carga (#162, 90 s),
+      // un aviso del banco o un comprobante la acreditaban OTRA VEZ (la red de seguridad de la auto-carga solo mira Transaction,
+      // que todavía no existía), y si algo tiraba antes del create no se reclamaba nunca. El vínculo del lado de la carga
+      // (metadata.movementId) se anota después del create (más abajo). Nunca tira: `.catch(() => false)`.
+      const _consumeP = !_bankClaimed ? hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId).catch(() => false) : null;
       let _appFirst = null; // { branch, expected, agentBonus }
       // #224: el BONO GENERAL es el mayor → va SOLO él (reemplaza al bono del cajero, que era menor o no había). No corre el
       // bono app de 1ª carga (el cupón no se consume), ni el lote, ni se marcan usados la promo / el fueguito / el cupón.
@@ -13406,8 +13414,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         } catch (linkErr) { logger.warn(`[bank] no se pudo vincular la carga manual al movimiento ${_bankMovementId}: ${linkErr.message}`); }
         _emitHgcashUpdate('cargado', _bankMovementId);
       }
-      // (#162: sin movimiento elegido, el consumo por monto/titular corre DESPUÉS de crear la
-      // Transaction — ver más abajo — para que el vínculo quede en los dos lados.)
+      // (#246: sin movimiento elegido, el reclamo por monto/titular se hizo ARRIBA, apenas entró la plata;
+      // el vínculo del lado de la carga se anota después del Transaction.create — ver más abajo.)
 
       // ROI de las estrategias: si el depósito incluyó bono, marcamos el
       // PromoBonus vigente del usuario como usado y guardamos el monto de
@@ -13743,8 +13751,17 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       // titular y vincularla en los DOS lados (movimiento.transactionId + Transaction.
       // metadata.movementId). Antes corría antes del Transaction.create y el vínculo del lado
       // de la carga se perdía → el cierre la marcaba "sin transferencia vinculada".
-      if (!_bankClaimed) {
-        try { await hgcashConsumeOnManualDeposit(user.id, user.username, parseFloat(amount), _depositTxId); } catch (_) {}
+      // #246: el reclamo ya se hizo arriba (apenas entró la plata); acá solo se espera y se anota el vínculo del lado de la
+      // carga. Se busca por `transactionId` SIN mirar lo que devolvió (puede haber reclamado y fallado en un paso posterior).
+      if (_consumeP) {
+        try {
+          await _consumeP;
+          const _cm = await BankMovement.findOne({ transactionId: _depositTxId }).select('movementId').lean();
+          if (_cm && _cm.movementId) {
+            await Transaction.updateOne({ id: _depositTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
+            if (_dcDepAcct) _dniCbuUsageTouch(); // #244: vinculada a un banco con API ⇒ deja de contar para el tope del especial
+          }
+        } catch (_) {}
       }
 
       // Registrar bonificación como transacción separada solo si fue acreditada correctamente en JUGAYGANA

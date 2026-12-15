@@ -8,6 +8,32 @@
 
 ## Sesión 2026-12-15
 
+### 246. 💸 Carga manual: la transferencia se reclama APENAS entra la plata (cerraba una ventana de DOBLE CARGA del #162)
+
+**Hallazgo de una auditoría independiente (2026-12-15), plata real.** Desde el #162, cuando el cajero carga a mano SIN elegir
+la transferencia, `hgcashConsumeOnManualDeposit` (que la marca `manual_charged` y le pone `transactionId`) corría DESPUÉS del
+`Transaction.create`. Entre `plat.depositToUser` y ese punto quedan los bonos (700 ms + hasta ~45 s), la lectura de saldo (hasta
+~40 s) y los mensajes. Todo ese tiempo la transferencia seguía `pending` y la carga manual no existía como Transaction ⇒ la red de
+seguridad de `hgcashAutoCarga` (busca una Transaction del mismo usuario y monto) estaba ciega. Así podían acreditarla OTRA VEZ:
+- el reintento automático del #162 (90 s después de un 502 verificado — justo cuando la nota le dice al cajero "cargá MANUAL");
+- un aviso del banco (hgcash / Finpro / PEPEPAY) o un comprobante que llegaba en esa ventana;
+- y si algo tiraba entre la acreditación y el create (500), la transferencia NO se reclamaba nunca y cualquier aviso posterior la
+  volvía a acreditar.
+
+**Arreglo:** el reclamo se lanza apenas la plata entró (dentro de `if (result.success)`, justo después de decidir la multicuenta por
+banco `_dupBankManual`, para no cambiar esa decisión; antes de los bonos). Después del `Transaction.create` se espera esa promesa y se
+anota `metadata.movementId` buscando el movimiento por `transactionId` (sin mirar lo que devolvió: puede haber reclamado y fallado en un
+paso posterior). Nada de plata cambia de lugar; el reclamo nunca tira. Con eso el vínculo queda en los dos lados (lo que buscaba el #162)
+y la ventana baja a lo que tarda `delayClockResolve`.
+- Los otros 7 repos NO tenían el reclamo tardío (lo lanzan temprano) ni el reintento de 90 s. CARGASGIROXactivo, BUFFALOGIROX y
+  SANTINOGANAMOS recibieron hoy el arreglo del vínculo con este mismo patrón.
+- Pendiente para decidir con el owner (no hecho): cerrar la ventana del todo reclamando la transferencia ANTES de `plat.depositToUser`
+  (como el camino con movimiento elegido) o una marca de "carga manual en curso" que vea la red de seguridad.
+- Test: `test-dni-cbu.js` §13 (orden acreditar → multicuenta → reclamo → bonos → create → esperar → vincular; una sola llamada).
+- **Despliegue:** toca la carga manual. Probar en Render una carga a mano sin elegir transferencia con una transferencia pendiente
+  del mismo monto: tiene que quedar `manual_charged` con el `transactionId` de la carga y la carga con `metadata.movementId`.
+
+
 ### 245. 🔌 CBU por DNI y PEPEPAY se prenden en 🏛️ Bancos — Configuración (no en COMANDOS) — admin-sw v113
 
 **Pedido del owner (2026-12-15):** "que lo del CBU POR DNI se active en BANCOS CONFIGURACION y no desde COMANDOS, quiero que todo lo

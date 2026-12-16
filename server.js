@@ -12147,7 +12147,7 @@ app.get('/api/refunds/status', authMiddleware, async (req, res) => {
     const username = req.user.username;
 
     const _cachedStatus = _refundsStatusCache.get(userId);
-    if (_cachedStatus && Date.now() - _cachedStatus.ts < REFUNDS_STATUS_CACHE_MS) {
+    if (_cachedStatus && Date.now() - _cachedStatus.ts < (_cachedStatus.partial ? 45000 : REFUNDS_STATUS_CACHE_MS)) { // #247 (auditoría): uno con lectura fallida dura 45 s
       return res.json(_cachedStatus.data);
     }
     // Capturar la respuesta para cachearla sin reescribir el resto del handler.
@@ -12155,8 +12155,8 @@ app.get('/api/refunds/status', authMiddleware, async (req, res) => {
     const _origJson = res.json.bind(res);
     res.json = (body) => {
       try {
-        if (res.statusCode === 200 && body && !body.error && !_rsReadFailed) { // #247: un status con alguna lectura fallida ($0) no se guarda
-          _refundsStatusCache.set(userId, { data: body, ts: Date.now() });
+        if (res.statusCode === 200 && body && !body.error) { // #247: un status con alguna lectura fallida ($0) se guarda solo 45 s (no 3 min)
+          _refundsStatusCache.set(userId, { data: body, ts: Date.now(), partial: !!_rsReadFailed });
         }
       } catch (_) {}
       return _origJson(body);

@@ -38,6 +38,11 @@
 
 ## Sesión 2026-12-15
 
+- **Auditoría independiente (2026-12-16): se puede desplegar**, sin ALTA ni MEDIA (motor de mudanza intacto; ningún valor guardado
+  llega a un pago; corte #204 igual). Aplicado: un status con alguna lectura fallida se guarda 45 s (no 0): con la JUGAYGANA vieja
+  caída cada apertura volvía a pedir todo. Límite conocido: para usuarios que siguen en la vieja, sin lectura buena previa la pantalla
+  todavía espera hasta 30 s y muestra $0 (no tiene la lectura larga de fondo de jugaygana.io).
+
 ### 246c. 🧹 Auditoría del #246b: reservas colgadas, excepción con plata adentro
 
 Auditoría independiente del #246b (2026-12-16): **se puede desplegar**, sin hallazgos ALTA. Corregido lo MEDIA y una BAJA:

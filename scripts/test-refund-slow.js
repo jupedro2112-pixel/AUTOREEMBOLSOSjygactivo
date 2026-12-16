@@ -237,7 +237,7 @@ const _origLoad = Module._load, _origResolve = Module._resolveFilename;
   await t('C1 la pantalla usa _refundScreenReadOpts (staleOk) en las 4 lecturas, y no guarda un status con lecturas fallidas', async () => {
     for (const k of ['daily', 'weekly', 'monthly', 'tier']) assert.ok(new RegExp(`'refund-${k}', _refundScreenReadOpts\\)`).test(srv), k);
     assert.ok(/const _refundScreenReadOpts = Object\.freeze\(\{ staleOk: true \}\)/.test(srv));
-    assert.ok(/!_rsReadFailed\)/.test(srv) && /_rsReadFailed = !\(dN\.success && wN\.success && mN\.success && curN\.success\)/.test(srv));
+    assert.ok(/partial: !!_rsReadFailed \}\);/.test(srv) && /_cachedStatus\.partial \? 45000 : REFUNDS_STATUS_CACHE_MS/.test(srv) && /_rsReadFailed = !\(dN\.success && wN\.success && mN\.success && curN\.success\)/.test(srv));
   });
   await t('C2 los reclamos leen con _refundClaimReadOpts (sin staleOk) y el diario/semanal leen el mes del rango en paralelo', async () => {
     assert.ok(/const _refundClaimReadOpts = Object\.freeze\(\{ retryable: false, timeoutMs: _REFUND_CLAIM_STATS_TIMEOUT_MS, maxQueueWaitMs: 5000 \}\)/.test(srv));

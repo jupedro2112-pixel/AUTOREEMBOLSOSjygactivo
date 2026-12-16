@@ -285,6 +285,9 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
     username es la única prueba de identidad, así que vincular permitiría quedarse con
     la cuenta y el saldo de otro. Las altas por admin (`POST /api/users` y
     `POST /api/admin/users`) SÍ vinculan — ya validan que el username no exista local.
+    **#248 (réplica #279c de BUFFALOGIROX):** vale para las dos plataformas (en jugaygana.io, `createPlatformUser` con
+    `alreadyExists` cae en el mismo rechazo) y el rechazo va ANTES de crear User/ChatStatus/ReferralEvent. El login es el único
+    camino público que importa un jugador existente, y solo tras validar su clave en JUGAYGANA. Test: `node scripts/test-signup-no-link.js`.
 - **Link de autologin** (alta por agente / migración): `POST /api/admin/users/:id/autologin-link`
   (admin general, nunca sobre staff) genera un token de **un solo uso** con TTL
   `AUTOLOGIN_TTL_HOURS` (72 h) y devuelve `<PUBLIC_BASE_URL>/?al=<token>`.

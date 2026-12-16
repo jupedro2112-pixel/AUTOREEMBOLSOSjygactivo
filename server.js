@@ -7194,6 +7194,9 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
       // Vincular es una operación de confianza y queda reservada a la creación
       // por ADMIN (POST /api/admin/users y POST /api/users), que ya valida que
       // el username no exista localmente antes de vincular.
+      // #248 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular un jugador que ya existe en la plataforma (JUGAYGANA vieja
+      // o jugaygana.io: `girox.createPlatformUser` con alreadyExists cae acá también), y ANTES de crear User/ChatStatus/ReferralEvent.
+      // Ese jugador entra por el login (valida su clave en la plataforma) o lo vincula un admin desde el panel.
       if (jgResult.alreadyExists) {
         logger.warn(`[Register] ${username} ya existe en JUGAYGANA — registro público rechazado (vincular es solo por admin)`);
         return res.status(400).json({
@@ -7437,6 +7440,7 @@ app.post('/api/auth/register-quick', authLimiter, registerIpLimiter, async (req,
       }
       // Mismo criterio que /api/auth/register: el registro público no vincula
       // cuentas preexistentes de JUGAYGANA (ver comentario allá).
+      // #248 (réplica #279c de BUFFALOGIROX): alta pública ⇒ nunca vincular (ruta cerrada con 410; por si se reabre).
       if (jgResult.alreadyExists) {
         logger.warn(`[register-quick] ${username} ya existe en JUGAYGANA — registro público rechazado`);
         return res.status(400).json({

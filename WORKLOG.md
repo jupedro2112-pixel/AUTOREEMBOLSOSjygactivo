@@ -8,6 +8,19 @@
 
 ## Sesión 2026-12-16
 
+### 248. 🔒 Alta pública ⇒ nunca vincular un jugador que ya existe en la plataforma (réplica #279c de BUFFALOGIROX)
+
+- **El bug (en BUFFALOGIROX):** el registro público, cuando el usuario ya existía en la plataforma y no en nuestra base, lo VINCULABA
+  a una cuenta local nueva con la clave de quien se registraba, sin probar la clave del jugador real ⇒ cualquiera con un SMS propio
+  se quedaba con la cuenta (y el saldo) de un jugador que nunca había entrado a la app.
+- **Acá ya estaba cubierto:** `/api/auth/register` y `register-quick` (cerrado con 410) rechazan con 400 `USERNAME_TAKEN` cuando
+  el alta devuelve `alreadyExists`, ANTES de crear User / ChatStatus / ReferralEvent. Vale para las dos plataformas: la JUGAYGANA
+  vieja (`jugaygana.syncUserToPlatform`) y jugaygana.io (`girox.createPlatformUser` → `jgResult.alreadyExists`). No hay
+  `/api/landing/signup` en esta app. Se agregó la marca `#248` en las dos rutas y el test `scripts/test-signup-no-link.js`
+  (rechazo antes de cualquier alta local; el login sigue vinculando, pero recién después de validar la clave en JUGAYGANA).
+- **Sin tocar:** login, altas del panel / publicistas (`POST /api/users`, `/api/admin/users`, `publisher-admin/create-user`),
+  `platform.js` (motor de mudanza) y los clientes de plataforma.
+
 ### 247. ⏱️ Reembolsos: la pantalla muestra la última lectura buena (no $0) y el cobro, UN intento que entra en los 60 s (réplica #278 de BUFFALOGIROX)
 
 - **Problema (visto en BUFFALOGIROX):** para los jugadores que más juegan, la lectura de stats del mes entero de jugaygana.io pasaba

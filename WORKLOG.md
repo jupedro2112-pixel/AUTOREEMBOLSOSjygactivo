@@ -14,7 +14,9 @@ El auditor aprobó #251d para apagado, aviso y (tras unos días en aviso) frenar
 Detalles chicos corregidos después (probados, no re-auditados): una duda PROPIA ("AMBIGUO…", "reserva colgada…") ya no se pisa ni se cierra
 callada cuando otra app tiene la transferencia (queda en revisión y alerta una vez); "Soltar" solo libera reclamos de OTRAS apps, limpia el
 cartel viejo y dice el motivo real; el mismo comprobante mandado dos veces cuenta como uno. Panel v118.
-- **Réplicas:** VIPCARGAS, NARDO, PAUTANUEVA, BUFFALO y SANTINOGANAMOS subidas y aprobadas; CARGASGIROX y PICAROJA en segunda revisión. Ver el WORKLOG de cada repo.
+- **Réplicas:** VIPCARGAS, NARDO, PAUTANUEVA, BUFFALO y SANTINOGANAMOS, CARGASGIROX y PICAROJA subidas y aprobadas para desplegar (2026-12-16). Falta que el owner
+  cargue `BANK_SHARED_URI` y lo prenda; ninguna se probó contra un Mongo real: empezar en modo aviso.
+- **Revisar nombres:** la documentación de CARGASGIROX cita `vipcargas.com`; cada app necesita un nombre distinto (`BANK_SHARED_APP`). Ver el WORKLOG de cada repo.
 - **No cubierto:** forzar "es otra transferencia" no anota el COELSA del comprobante (solo queda el aviso de carga a mano en la otra app).
 
 ### 251d. 🔗 Registro compartido: réplica en las 7 apps y correcciones de sus auditorías

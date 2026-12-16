@@ -72,7 +72,7 @@ function mkApp(name, over) {
     _comprobanteMatchesMovement: (c, m) => c.amount === m.amount && env._nameMatch0(c.originHolder, m.fromName), _nameMatch0: (a, b) => String(a || '').toUpperCase() === String(b || '').toUpperCase(),
     plat: { depositToUser: async (u, a) => { const r = await W.plat(u, a); if (r && r.success) W.paid.push([u, a]); return r; }, getUserBalanceWithRetry: async () => ({ success: false }) },
     hgcashHandleChargeFailure: async (m) => { W.retry = (W.retry || 0) + 1; await W.mov.updateOne({ movementId: m.movementId }, { $set: { matchStatus: 'pending' } }); }, hgcashHandleMigratingWait: async () => false,
-    uuidv4: () => 'tx' + Math.random(), jugaygana: { errToString: (e) => String(e) }, setInterval() {}, setTimeout: () => ({ unref() {} }), io: { to: () => ({ emit() {} }) }, connectedUsers: new Map(), metaCapi: { track: async () => {}, valueCategory: () => null }, resolveSysContent: () => null,
+    uuidv4: () => 'tx' + Math.random(), jugaygana: { errToString: (e) => String(e) }, setInterval() {}, setTimeout: () => ({ unref() {} }), io: { to: () => ({ emit() {} }) }, connectedUsers: new Map(), fbAdsWebhook: { notify: async () => {} }, metaCapi: { track: async () => {}, valueCategory: () => null }, resolveSysContent: () => null,
     getGeneralDepositBonusConfig: async () => ({ active: false }), _rouletteHasAppInstalled: () => false, HGCASH_APP_BONUS_20_UNTIL: new Date(0), getHgcashAppBonusConfig: async () => ({}), claimAutoPromoPercent: async () => ({}), getBankShown: async () => 'manual',
     _isGeneralAdminReq: (r) => r.user.role === 'admin', adminMiddleware: 0, authMiddleware: 0, depositorMiddleware: 0, _bankMultiAccountForUser: async () => null, _findBankMultiAccount: async () => null, _hgcashApplyAppBonus: async () => ({ applied: false }),
     _dniCbuLearnFromMovement: async () => { W.learned = true; }, _alertMoneyAmbiguous: async () => { W.amb = (W.amb || 0) + 1; },
@@ -269,7 +269,7 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   [a, b] = pair('block'); for (const m of two()) await a.ledger.markCharged('a.com', a.ledger.transferKeys(m), {}); b.mov.rows.push(...two()); await b.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); await tick();
   t('#251d forzada con las DOS en otra app ⇒ no consume ninguna y deja nota de las dos', b.paid.length === 1 && ['m1', 'm2'].every((x) => b.m(x).matchStatus === 'duplicate') && b.notes.filter((n) => /YA SE CARGÓ/.test(n)).length === 2, b.mov.rows);
   const cz = 'XJ8G7V957G41YMXDNEMPYR';
-  [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }); await a.call(D, { userId: 'u1', amount: 5000 }); await tick(); r = await b.load(mk('m1'), null);
+  [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }); const ra = await a.call(D, { userId: 'u1', amount: 5000 }); t('la carga a mano termina bien hasta el final (200)', ra.code === 200, ra); await tick(); r = await b.load(mk('m1'), null);
   t('#251d a mano ANTES del aviso del banco ⇒ la otra app ya no la carga', a.paid.length === 1 && b.paid.length === 0 && r.reason === 'shared_taken', [a.notes, r]);
   r = await a.load(mk('m1'), null); t('#251d …y en la misma app el registro no la frena (deciden sus candados)', r.reason !== 'shared_taken', r);
   [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }); await a.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); await tick();

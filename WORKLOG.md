@@ -15,6 +15,14 @@ devolvía la transferencia a `pending` y reintentaba a los 90 s, aunque la carga
 - **Falló antes de la plataforma o `platformNotSent`:** se suelta y reintenta, como siempre.
 - **Se cortó después de llamarla:** como un resultado ambiguo: candado conservado, a revisión, nota + Telegram. No reintenta.
 - **La plataforma confirmó y falló la base al anotarlo:** queda cargada (sin Transaction) con nota + Telegram. Antes también reintentaba.
+- **#253b (auditado, aprobado para desplegar; después se sumó):** asignar una transferencia con una carga EN DUDA ya no contesta "ya fue
+  acreditada": pide mirar el saldo y confirmar con forzar (`reason:'doubt'`). Si la carga entró y falló el historial, se reintenta anotarla
+  y siempre avisa. Un rechazo limpio nunca queda en duda. #251: solo un reclamo lento pausa el registro; el historial va de a 200.
+- **Aclaración del owner (2026-12-16):** "nadie sigue en la jugyganga vieja". En jugaygana.io la reference fija `vip-hg-…` ya evita la
+  doble carga, así que replicar #253 a las otras apps NO es urgente.
+- **Sin tocar:** `jugaygana.js` toma una respuesta vacía como rechazo limpio en las cargas (solo plataforma vieja).
+- **Test intermitente (ya existía):** `test-credit-no-blind-resend.js` a veces da "la espera de la verificación ignora el presupuesto NO fue
+  detectada" (control por tiempos reales; `jugaygana.js` no cambió). Pasa al repetirlo. `test-sorteos-server.js` falla desde antes.
 Vale para automática, asignada y sin comprobante, en los tres bancos. NO se tocó la carga manual. Solo en AUTOREEMBOLSOS: falta replicar.
 
 ### 251c / 252c. Segunda vuelta de la auditoría

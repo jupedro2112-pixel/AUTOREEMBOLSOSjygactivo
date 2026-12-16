@@ -144,6 +144,18 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   r = await one((x) => { const u = x.mov.updateOne; let n = 0; x.mov.updateOne = async (q, z) => { if (x.paid.length && !n++) throw new Error('base'); return u(q, z); }; });
   t('#253: la plataforma confirmó y falló al anotarla ⇒ queda CARGADA, sin reintento y con nota', r.ok && a.paid.length === 1 && a.m('m1').matchStatus === 'auto_charged' && !a.retry && a.charge.rows.length === 1 && /se ACREDITÓ/.test(a.notes.join()), [r, a.m('m1')]);
 
+  await one((x) => { x.plat = async () => { throw new Error('corte'); }; }); a.plat = async () => ({ success: true, data: {} });
+  const asg = (force) => a.F.hgcashAutoCarga({ movement: { ...a.m('m1') }, comprobante: null, mode: 'auto', assign: { user: a.user.rows[0], agent: 'x', force } });
+  r = await asg(false); t('H1: asignar una carga en duda ⇒ pide confirmar, sigue en revisión y NO dice "ya acreditada"', r.reason === 'doubt' && a.paid.length === 0 && a.m('m1').matchStatus === 'needs_review' && /AMBIGUO/.test(a.m('m1').chargeError), [r, a.m('m1')]);
+  a.m('m1').chargeError = null; r = await asg(false); t('H1: …también si se perdió el texto (el candado es propio)', r.reason === 'doubt' && a.paid.length === 0);
+  r = await asg(true); t('H1: …confirmada ⇒ carga una vez y queda con candado', r.ok && a.paid.length === 1 && a.m('m1').matchStatus === 'manual_charged' && a.charge.rows.length === 1, r);
+  r = await a.load(mk('reenvio', { matchStatus: 'pending' }), null); t('la misma transferencia con otro id sigue siendo duplicada', r.reason === 'duplicate' && a.paid.length === 1);
+  await one((x) => { x.plat = async () => { throw new Error('corte'); }; }); a.m('m1').coelsaCode = null; a.charge.rows.length = 0; r = await asg(false); t('E2: en duda y sin COELSA (sin candado) ⇒ también pide confirmar', r.reason === 'doubt');
+  r = await one((x) => { x.plat = async () => ({ success: false, error: 'no' }); const d = x.charge.deleteOne; let n = 0; x.env.hgcashHandleChargeFailure = async () => { x.retry = (x.retry || 0) + 1; if (!n++) throw new Error('base'); }; });
+  t('H3: rechazo limpio y después falla la base ⇒ reintenta, no queda en duda', r.reason === 'exception' && !a.amb && a.charge.rows.length === 0);
+  r = await one((x) => { const c = x.tx.create; let n = 0; x.tx.create = async (d) => { if (!n++) throw new Error('base'); return c(d); }; });
+  t('E1/H4: entró y falló el historial ⇒ se anota en el segundo intento, con aviso', r.ok && a.paid.length === 1 && a.tx.rows.length === 1 && a.m('m1').transactionId === a.tx.rows[0].id && /se ACREDITÓ/.test(a.notes.join()) && a.tg.length === 1, [r, a.notes]);
+
   // ── sincronización ──
   [a, b] = pair('block'); await a.load(mk('m1'), null); await a.F._sharedSyncTick(); b.mov.rows.push(mk('m1'), mk('m9', { coelsaCode: 'AAAAAAAAAAAAAAAAAAAAA9', matchStatus: 'needs_review', chargeError: 'AMBIGUO: verificar en JUGAYGANA' }));
   await a.ledger.markCharged('a.com', ['m:hgcash:m9'], {}); await b.F._sharedSyncTick();
@@ -230,6 +242,10 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   [a, b] = pair('block'); shared.collection('transfers'); const col = shared.cs.transfers, ins = col.insertOne; col.insertOne = async (d) => { await new Promise((z) => setTimeout(z, 3300)); return ins(d); };
   r = await a.ledger.claim('a.com', ['c:L1', 'm:L1'], {}); col.insertOne = ins; await new Promise((z) => setTimeout(z, 600)); t('M3: un reclamo que se inserta tarde no queda colgado', r.unavailable && col.rows.length === 0, col.rows);
   const t0 = Date.now(); r = await a.ledger.claim('a.com', ['c:L2'], {}); t('N5: tras una espera agotada hay pausa: la carga siguiente no demora', r.unavailable && Date.now() - t0 < 200);
+  [a, b] = pair('block'); shared.collection('people').bulkWrite = () => new Promise(() => {}); a.ledger.touchPeople('a.com', ['h']); shared.collection('events').insertOne = () => new Promise(() => {}); await a.ledger.event('a.com', 'x', {}); r = await a.ledger.claim('a.com', ['c:H5'], {});
+  t('H5: una tarea de fondo lenta no frena las cargas', r.ok === true, r);
+  [a, b] = pair('block'); for (let z = 0; z < 450; z++) a.mov.rows.push(mk('h' + z, { matchStatus: 'auto_charged', sharedSync: 'ok', fromName: 'PERSONA NUMERO ' + z, createdAt: new Date(Date.now() - 90 * 86400000 + z) })); await a.F._sharedSyncTick();
+  t('H5: el historial se lee entero, de a tandas', a.cfg.sharedledgerpeople.done === true && shared.cs.people.rows.length === 450, shared.cs.people.rows.length);
   [a, b] = pair('block'); a.plat = async () => ({ success: false, error: 'no' }); shared.collection('transfers'); const del = shared.cs.transfers.deleteMany; shared.cs.transfers.deleteMany = async (q) => { await new Promise((z) => setTimeout(z, 200)); return del(q); };
   a.mov.rows.push(mk('m1')); await a.call(D, { userId: 'u1', amount: 5000, movementId: 'm1' }); a.plat = async () => ({ success: true, data: {} }); await a.call(D, { userId: 'u1', amount: 5000, movementId: 'm1' }); await new Promise((z) => setTimeout(z, 300)); r = await b.load(mk('m1'), null);
   t('N3: reintento inmediato con la base lenta ⇒ sigue registrada y la otra app no carga', a.paid.length === 1 && b.paid.length === 0 && r.reason === 'shared_taken', [a.paid, b.paid]);

@@ -60,11 +60,13 @@ async function _get() {
   }
   return _connecting;
 }
-async function _run(fn, always) { // always: se intenta aunque esté en pausa (soltar un reclamo)
+// o.always: se intenta aunque esté en pausa (soltar un reclamo). o.pause: si no contesta, pausa 30 s — SOLO los reclamos: una tarea de
+// fondo lenta no puede mandar las cargas a revisión. o.ms: espera propia.
+async function _run(fn, o = {}) {
   try {
-    if (!always && Date.now() < _slowUntil) throw new Error('la base compartida no contesta (en pausa)');
-    const db = await _get(); return await _timeout(fn(db), OP_TIMEOUT_MS);
-  } catch (e) { if (e && e.slow) _slowUntil = Date.now() + COOLDOWN_MS; _lastError = _clean(e); return { unavailable: true, error: _lastError }; }
+    if (!o.always && Date.now() < _slowUntil) throw new Error('la base compartida no contesta (en pausa)');
+    const db = await _get(); return await _timeout(fn(db), o.ms || OP_TIMEOUT_MS);
+  } catch (e) { if (e && e.slow && o.pause) _slowUntil = Date.now() + COOLDOWN_MS; _lastError = _clean(e); return { unavailable: true, error: _lastError }; }
 }
 const _dup = (e) => !!(e && e.code === 11000);
 
@@ -107,13 +109,13 @@ async function claim(app, keys, meta) {
       if (!done) throw new Error('no se pudo reclamar la transferencia');
     }
     return { ok: true, token };
-  });
+  }, { pause: true });
   if (!r.ok) { st.dead = true; const p = release(app, keys, token); if (r.taken) await p; }
   return r;
 }
 /** Suelta un reclamo propio que NO terminó en carga. Nunca borra algo ya cargado ni de otra app. */
 function release(app, keys, token) {
-  return _run(async (db) => { await db.collection('transfers').deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { ok: true }; }, true);
+  return _run(async (db) => { await db.collection('transfers').deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { ok: true }; }, { always: true });
 }
 /** Anota una carga HECHA (si otra app solo la tenía tomada, pasa a nombre de quien la cargó). { ok } | { conflict:{ app, … } } si la transferencia ya era de otra app (posible carga doble). */
 function markCharged(app, keys, meta) {
@@ -182,7 +184,7 @@ function touchPeople(app, hashes) {
   return _run(async (db) => {
     await db.collection('people').bulkWrite(list.map((h) => ({ updateOne: { filter: { _id: h }, update: { $set: { ['apps.' + _slug(app)]: new Date() } }, upsert: true } })), { ordered: false });
     return { ok: true };
-  });
+  }, { ms: 15000 });
 }
 /** ¿Alguno de estos titulares cargó en OTRA app? { apps:[...] }. */
 function peopleElsewhere(app, hashes) {

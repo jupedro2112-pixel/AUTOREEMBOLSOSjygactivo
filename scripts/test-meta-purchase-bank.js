@@ -112,11 +112,11 @@ const START = '// #228 (réplica #119 de VIPCARGAS): la carga que entra por el B
   // ---------- 3) ubicación en hgcashAutoCarga ----------
   const f0 = src.indexOf('async function hgcashAutoCarga('), f1 = src.indexOf('async function hgcashMatchFromMovement(');
   const fn = f0 > 0 && f1 > f0 ? src.slice(f0, f1) : '';
-  const pBlock = fn.indexOf(START), pCharged = fn.indexOf('charged = true;'), pDeposit = fn.indexOf('await plat.depositToUser('), pReturn = fn.indexOf('return { ok: true, txId };'), pCatch = fn.indexOf('if (charged) {');
+  const pBlock = fn.indexOf(START), pCharged = fn.indexOf('charged = true;'), pDeposit = fn.indexOf('await plat.depositToUser('), pReturn = fn.indexOf('return { ok: true, txId };'), pCatch = fn.indexOf('if (charged && _txSaved) {');
   t('el bloque está dentro de hgcashAutoCarga', pBlock > 0);
   t('va DESPUÉS de acreditar (plat.depositToUser + charged = true)', pDeposit > 0 && pCharged > pDeposit && pBlock > pCharged);
   t('va ANTES del return de éxito y fuera del catch', pReturn > pBlock && pCatch > pReturn);
-  t('va apenas se anota la Transaction, antes de los bonos y mensajes (un error posterior no pierde la venta)', pBlock < fn.indexOf('// Bono automático por app + notificaciones') && pBlock > fn.indexOf("metadata: { source: assign ? 'hgcash_assigned' : 'auto_hgcash'"));
+  t('va apenas se anota la Transaction, antes de los bonos y mensajes (un error posterior no pierde la venta)', pBlock < fn.indexOf('// Bono automático por app + notificaciones') && fn.indexOf('await Transaction.create(_txDoc); _txSaved = true;') > 0 && pBlock > fn.indexOf('await Transaction.create(_txDoc); _txSaved = true;'));
   t('no hay ningún return de fallo entre "charged = true" y el bloque', !/return \{ ok: false/.test(fn.slice(pCharged, pBlock)));
   t('"deposit_hgcash" aparece una sola vez en server.js', src.split("content_name: 'deposit_hgcash'").length === 2);
   t('las cargas manual y autogestionada siguen mandando su Purchase', src.includes("content_name: 'deposit_admin'") && src.includes("content_name: 'deposit_self_service'"));

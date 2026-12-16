@@ -3313,6 +3313,12 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     { $set: { matchStatus: 'claiming', claimingAt: new Date() } }, { new: true }
   );
   if (!movClaim) return { ok: false, reason: 'claimed' }; // ya lo tomó otro proceso / ya no está pendiente
+  // #253b: asignar una transferencia con una carga EN DUDA (pudo haber entrado) exige confirmar: vuelve como estaba y se contesta 'doubt'.
+  const _doubtBack = async () => {
+    await BankMovement.updateOne({ movementId: movement.movementId, matchStatus: 'claiming' }, { $set: { matchStatus: 'needs_review', claimingAt: null, chargeError: /AMBIGUO|reserva colgada/i.test(String(movement.chargeError || '')) ? movement.chargeError : 'AMBIGUO: hubo un intento de carga sin confirmar, verificar en la plataforma si entró' } });
+    return { ok: false, reason: 'doubt', error: 'Esta transferencia tuvo una carga que quedó EN DUDA: pudo haber entrado. Mirá el saldo del cliente en la plataforma y, solo si NO entró, confirmá con "forzar".' };
+  };
+  if (assign && !assign.force && /AMBIGUO|reserva colgada/i.test(String(movement.chargeError || ''))) return _doubtBack();
 
   // 2) Reclamar el comprobante (no cargado/tomado todavía).
   if (compId) {
@@ -3394,7 +3400,13 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       });
       chargeLocked = true;
     } catch (lockErr) {
-      if (lockErr && lockErr.code === 11000) {
+      const _own = (assign && lockErr && lockErr.code === 11000) ? await HgcashCharge.findOne({ chargeKey }).lean() : null;
+      if (_own && _own.movementId === movement.movementId) {
+        // #253b: el candado es de un intento anterior de ESTA transferencia que nunca se confirmó (si hubiera quedado cargada no se
+        // podría reclamar). No es "ya acreditada": sin confirmar vuelve a revisión; forzada (el cajero ya miró el saldo) sigue con él.
+        if (!assign.force) return _doubtBack();
+        chargeLocked = true;
+      } else if (lockErr && lockErr.code === 11000) {
         // Esta transferencia YA fue acreditada → NO recargar (duplicado real).
         await BankMovement.updateOne({ movementId: movement.movementId },
           { $set: { matchStatus: 'duplicate', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargeError: `duplicado: coelsa ${chargeKey} ya acreditada` } });
@@ -3405,7 +3417,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
         return { ok: false, reason: 'duplicate', error: `Esta transferencia (coelsa ${chargeKey}) YA fue acreditada antes.` };
       }
       // Otro error de DB: no bloqueamos la carga por eso (la red de seguridad de abajo igual protege).
-      logger.warn(`[hgcash] no se pudo crear el candado de carga (coelsa=${chargeKey}): ${lockErr.message}`);
+      if (!chargeLocked) logger.warn(`[hgcash] no se pudo crear el candado de carga (coelsa=${chargeKey}): ${lockErr.message}`);
     }
   }
 
@@ -3469,7 +3481,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
   // Modo auto: cargar de verdad en JUGAYGANA.
   let charged = false; // true una vez que la acreditación se confirmó (evita reintentos que dupliquen)
   let _sh = null; // #251: reclamo en el registro compartido
-  let _sent = false, _entered = false; // #253: ya se llamó a la plataforma / la plataforma confirmó
+  let _sent = false, _entered = false, _txDoc = null, _txSaved = false; // #253: se llamó a la plataforma / confirmó / su renglón del historial
   try {
     // Saldo PREVIO a la carga (decisión owner 2026-08-19): con más de $500 en la
     // cuenta, la carga entra igual pero SIN el bono del 20%. Se lee ANTES de
@@ -3548,6 +3560,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       return { ok: false, reason: 'ambiguous', error: result.error };
     }
     if (!result.success) {
+      _sent = false; // #253b: rechazo limpio ⇒ si algo falla de acá en más, se reintenta
       await _sharedRelease(_sh); // #251: seguro no entró
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       // #201: cuenta mudándose → no se movió nada; esperar a la mudanza sin gastar intentos.
@@ -3560,6 +3573,16 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
 
     _entered = true;
     const txId = uuidv4();
+    _txDoc = {
+      id: txId, type: 'deposit', amount: Number(amount),
+      username: user.username, userId: user.id,
+      description: assign ? `Carga asignada desde bandeja ${_bk} (${opDesc})` : `Carga automática ${_bk} (${opDesc})`,
+      adminUsername: agentLabel, adminRole: assign ? (assign.agentRole || 'depositor') : 'system',
+      adminId: assign ? (assign.agentId || null) : null,
+      transactionId: result.data?.transfer_id || result.data?.transferId,
+      metadata: Object.assign({ source: assign ? 'hgcash_assigned' : 'auto_hgcash', movementId: movement.movementId, comprobanteId: compId, bank: movement.provider || 'hgcash' }, known ? { noReceipt: true } : {}),
+      timestamp: new Date()
+    };
     await BankMovement.updateOne({ movementId: movement.movementId }, {
       $set: Object.assign(
         { matchStatus: assign ? 'manual_charged' : 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargedAt: new Date(), transactionId: txId, chargeSource: assign ? 'assigned' : (known ? 'auto_known' : 'auto'), chargeError: null },
@@ -3571,16 +3594,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     charged = true; // ya acreditó: cualquier error posterior NO debe disparar reintento
 
     try { await recordUserActivity(user.id, 'deposit', Number(amount)); } catch (_) {}
-    await Transaction.create({
-      id: txId, type: 'deposit', amount: Number(amount),
-      username: user.username, userId: user.id,
-      description: assign ? `Carga asignada desde bandeja ${_bk} (${opDesc})` : `Carga automática ${_bk} (${opDesc})`,
-      adminUsername: agentLabel, adminRole: assign ? (assign.agentRole || 'depositor') : 'system',
-      adminId: assign ? (assign.agentId || null) : null,
-      transactionId: result.data?.transfer_id || result.data?.transferId,
-      metadata: Object.assign({ source: assign ? 'hgcash_assigned' : 'auto_hgcash', movementId: movement.movementId, comprobanteId: compId, bank: movement.provider || 'hgcash' }, known ? { noReceipt: true } : {}),
-      timestamp: new Date()
-    });
+    await Transaction.create(_txDoc); _txSaved = true;
 
     // #228 (réplica #119 de VIPCARGAS): la carga que entra por el BANCO (automática o asignada desde la bandeja) no mandaba el
     // Purchase a Meta ni el aviso a fb-ads: solo lo hacían la carga manual del agente y la autogestionada, así que el píxel veía
@@ -3787,20 +3801,22 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     logger.info(`[hgcash] ${assign ? 'carga asignada por ' + agentLabel : 'auto-carga'} OK user=${user.username} amount=$${amount} movement=${movement.movementId}`);
     return { ok: true, txId };
   } catch (e) {
-    if (charged) {
-      // La carga YA se acreditó; el error fue en un paso posterior (mensaje/transacción).
-      // NO reintentar (sería doble carga). Solo dejamos constancia.
+    if (charged && _txSaved) {
+      // La carga YA se acreditó y está en el historial; falló un paso posterior (bono / mensaje). NO reintentar (sería doble carga).
       logger.error(`[hgcash] carga OK pero falló paso posterior user=${user.username}: ${e.message}`);
-      return { ok: true, txId: null, warning: e.message };
+      await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⚠️ La carga de $${Number(amount).toLocaleString('es-AR')} ENTRÓ, pero falló un paso posterior: puede faltar el bono automático o el mensaje al cliente. NO la repitas.`).catch(() => {});
+      return { ok: true, txId: _txDoc.id, warning: e.message };
     } else if (_entered) {
       // #253: la plataforma CONFIRMÓ y falló la base al anotarlo. La plata entró: queda CARGADA (nunca reintentable) y con aviso.
-      const why = 'ACREDITADA, pero falló al anotarla: NO volver a cargar (puede faltar en el historial)';
+      const why = 'ACREDITADA, pero falló al anotarla: NO volver a cargar';
+      if (!_txSaved && _txDoc) { try { await Transaction.create(_txDoc); _txSaved = true; } catch (x) { if (x && x.code === 11000) _txSaved = true; } }
+      const hist = _txSaved ? '' : ' No quedó en el historial.';
       logger.error(`[hgcash] carga ACREDITADA sin anotar user=${user.username} $${amount} mov=${movement.movementId}: ${e.message}`);
-      await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: assign ? 'manual_charged' : 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargedAt: new Date(), chargeSource: assign ? 'assigned' : (known ? 'auto_known' : 'auto'), chargeError: why } }).catch(() => {}); // si tampoco se puede, la toma el barrido #246c → revisión
+      await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: assign ? 'manual_charged' : 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargedAt: new Date(), transactionId: _txSaved ? _txDoc.id : null, chargeSource: assign ? 'assigned' : (known ? 'auto_known' : 'auto'), chargeError: why } }).catch(() => {}); // si tampoco se puede, la toma el barrido #246c → revisión
       if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true } }).catch(() => {});
-      await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⚠️ La transferencia de $${Number(amount).toLocaleString('es-AR')} se ACREDITÓ, pero falló al anotarla (puede faltar en el historial). NO la cargues de nuevo: mirá el saldo.`).catch(() => {});
+      await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⚠️ La transferencia de $${Number(amount).toLocaleString('es-AR')} se ACREDITÓ, pero la base falló al anotarla.${hist} NO la cargues de nuevo. Salió sin bonos automáticos ni mensaje al cliente: revisalo a mano.`).catch(() => {});
       try { if (telegramAlert.isEnabled()) { const x = telegramAlert.esc; await telegramAlert.send(`⚠️ <b>${x(_projectLabel())}</b> — carga ACREDITADA sin anotar\n$${Number(amount).toLocaleString('es-AR')} a @${x(user.username)} · NO volver a cargar`); } } catch (_) {}
-      return { ok: true, txId: null, warning: e.message };
+      return { ok: true, txId: _txSaved ? _txDoc.id : null, warning: e.message };
     } else if (_sent && !(e && e.platformNotSent === true)) {
       // #253 (regla #226): excepción DESPUÉS de llamar a la plataforma ⇒ la carga pudo haber entrado. Igual que un resultado ambiguo:
       // candado y reclamo compartido conservados, a REVISIÓN con aviso. Nunca se reintenta sola (la JUGAYGANA vieja no deduplica).
@@ -3809,7 +3825,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'needs_review', matchedMovementId: movement.movementId } }).catch(() => {});
       await _alertMoneyAmbiguous(assign ? 'Carga asignada (bandeja)' : `Carga automática ${_bk}`, user.id, user.username, amount, e.message);
       _emitHgcashUpdate('ambiguo', movement.movementId);
-      return { ok: false, reason: 'ambiguous', error: e.message };
+      return { ok: false, reason: 'ambiguous', error: 'La plataforma no confirmó la carga: quedó en VERIFICAR. NO la repitas sin mirar antes el saldo del cliente.' };
     } else {
       // La carga SEGURO no salió (falló antes de la plataforma, o `platformNotSent`) → liberar y dejarla reintentable.
       await _sharedRelease(_sh); // #251
@@ -22150,7 +22166,7 @@ app.post('/api/admin/bank/movements/:movementId/assign', authMiddleware, adminMi
     if (!r || !r.ok) {
       const reason = (r && r.reason) || 'error';
       const msg = (r && r.error) || ({ claimed: 'Otro proceso tomó esta transferencia. Refrescá la bandeja.', ambiguous: 'JUGAYGANA no confirmó la carga: quedó en VERIFICAR (no la repitas).', deposit_failed: 'JUGAYGANA rechazó la carga.' })[reason] || 'No se pudo acreditar.';
-      return res.status(['possible_duplicate', 'shared_taken', 'shared_unavailable'].includes(reason) ? 409 : (reason === 'ambiguous' ? 502 : 400)).json({ error: msg, reason, canForce: ['possible_duplicate', 'shared_unavailable'].includes(reason) }); // #251
+      return res.status(['possible_duplicate', 'doubt', 'shared_taken', 'shared_unavailable'].includes(reason) ? 409 : (reason === 'ambiguous' ? 502 : 400)).json({ error: msg, reason, canForce: ['possible_duplicate', 'doubt', 'shared_unavailable'].includes(reason) }); // #251
     }
     logger.info(`[bank] ${req.user.username} asignó movimiento ${movementId} ($${movement.amount}) a ${user.username}`);
     res.json({ success: true, txId: r.txId || null, username: user.username });
@@ -29245,16 +29261,19 @@ async function _sharedAlertDouble(app, m, c) {
 }
 const SHARED_BACKFILL_KEY = 'sharedledgerpeople';
 async function _sharedBackfillPeople(app) {
+  for (let i = 0; i < 10; i++) if (!(await _sharedBackfillStep(app))) return; // hasta 2.000 por minuto, de a tandas chicas
+}
+async function _sharedBackfillStep(app) { // true = queda más
   const cur = (await getConfig(SHARED_BACKFILL_KEY, null)) || {};
-  if (cur.done) return;
+  if (cur.done) return false;
   const q = { direction: 'Inbound', matchStatus: { $in: ['auto_charged', 'manual_charged'] } };
   if (cur.after) q.createdAt = { $gt: new Date(cur.after) };
-  const rows = await BankMovement.find(q).sort({ createdAt: 1 }).limit(1000).select('fromName fromCBU fromCUIT createdAt').lean();
-  const r = await sharedLedger.touchPeople(app, rows.flatMap(_sharedPeople)); if (r.unavailable) return;
+  const rows = await BankMovement.find(q).sort({ createdAt: 1 }).limit(200).select('fromName fromCBU fromCUIT createdAt').lean();
+  const r = await sharedLedger.touchPeople(app, rows.flatMap(_sharedPeople)); if (r.unavailable) return false;
   // Se retoma 1 ms antes del último: con dos del mismo instante en el corte, repetir no molesta y saltear sí.
   const last = rows.length ? new Date(rows[rows.length - 1].createdAt).getTime() : null;
-  const next = rows.length < 1000 ? { done: true, at: new Date() } : { after: new Date(Math.max(last - 1, cur.after ? new Date(cur.after).getTime() + 1 : 0)) };
-  await setConfig(SHARED_BACKFILL_KEY, next);
+  const next = rows.length < 200 ? { done: true, at: new Date() } : { after: new Date(Math.max(last - 1, cur.after ? new Date(cur.after).getTime() + 1 : 0)) };
+  return (await setConfig(SHARED_BACKFILL_KEY, next)) && !next.done;
 }
 setInterval(() => { _sharedSyncTick(); }, 60 * 1000);
 // Al prender la función se vuelve a leer el historial: lo cargado mientras estuvo apagada no quedó en la base común.

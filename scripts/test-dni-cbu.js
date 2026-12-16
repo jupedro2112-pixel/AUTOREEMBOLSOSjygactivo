@@ -1241,7 +1241,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     const iCreate = dep.indexOf("id: _depositTxId,\n        type: 'deposit',"); // la Transaction de la CARGA (no la del bono de lote)
     const iWait = dep.indexOf('await _consumeP');
     t('#246: la marca de la transferencia sale después de acreditar y de decidir la multicuenta, ANTES de los bonos y del create', iCredit > 0 && iDup > iCredit && iClaim > iDup && iClaim < iBonus && iClaim < iCreate);
-    t('#246: después del create se espera, se reintenta si no quedó marcada y el vínculo se busca por transactionId', iWait > iCreate && /if \(!\(await _consumeP\)\) \{[\s\S]{0,400}?const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
+    t('#246: después del create se espera, se reintenta si no quedó marcada y el vínculo se busca por transactionId', iWait > iCreate && /if \(!\(await _consumeP\)\) \{[\s\S]{0,1200}?const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
     // #246b: reserva ANTES de acreditar
     const iMulti = dep.indexOf('if (_genPreDup === undefined) _genPreDup = await _bankMultiAccountForUser(user.id);');
     const iPre = dep.indexOf('if (!_bankMovementId) _preClaim = await _hgManualPreClaim(user.id, parseFloat(amount));');
@@ -1252,8 +1252,24 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('#246b: excepción ⇒ solo vuelve a la bandeja si la carga seguro no salió; acreditada ⇒ CARGADA MANUAL; si no ⇒ revisión',
       /const _notSent = !_platSent \|\| \(error && error\.platformNotSent === true\);/.test(cat) && /if \(_credited\) \{\s*_hgManualMarkCharged\(/.test(cat) && /_bankReleaseClaim\(_preClaim\.target\.movementId, _preClaim\.target, _notSent \? undefined : 'needs_review'/.test(cat) && /_bankReleaseClaim\(_bankMovementId, _bankClaimed, _notSent \? undefined : 'needs_review'/.test(cat));
     const pre = between(srv, 'async function _hgManualPreClaim(', '\n}\n');
-    t('#246b: la reserva solo pasa a claiming (no toca matchedUserId) y nunca tira', /\{ \$set: \{ matchStatus: 'claiming' \} \}, \{ new: false \}/.test(pre) && !/matchedUserId/.test(pre.replace(/\/\/[^\n]*/g, '')) && /catch \(e\)/.test(pre));
+    t('#246b: la reserva solo pasa a claiming (no toca matchedUserId) y nunca tira', /\{ \$set: \{ matchStatus: 'claiming', claimingAt: new Date\(\) \} \}, \{ new: false \}/.test(pre) && !/matchedUserId/.test(pre.replace(/\/\/[^\n]*/g, '')) && /catch \(e\)/.test(pre));
     t('#246b: la auto-carga solo toma transferencias pending (una reservada no la puede tomar)', /matchStatus: \{ \$in: assign \? \['pending', 'no_match', 'needs_review', 'error'\] : \['pending'\] \}/.test(srv));
+  }
+
+  // ===== 14) #246c — reservas colgadas + excepción después de llamar a la plataforma
+  {
+    const sw = between(srv, '// ===== #246c RESERVAS COLGADAS', '// ===== fin #246c RESERVAS COLGADAS =====');
+    t('#246c: toda reserva guarda claimingAt (los 3 reclamos)', (srv.match(/matchStatus: 'claiming', claimingAt: new Date\(\)/g) || []).length === 3 && !/\{ \$set: \{ matchStatus: 'claiming' \} \}/.test(srv));
+    t('#246c: el barrido manda a REVISIÓN (nunca a pending), condicional, 30 min, y nunca acredita',
+      /BANK_STALE_CLAIM_MS = 30 \* 60 \* 1000/.test(sw) && /updateOne\(\{ movementId: m\.movementId, matchStatus: 'claiming', claimingAt: m\.claimingAt \|\| null \}, \{ \$set: \{\s*matchStatus: 'needs_review'/.test(sw)
+      && !/'pending'/.test(sw.replace(/\/\/[^\n]*/g, '')) && !/plat\.|hgcashAutoCarga|depositToUser|creditUserBalance/.test(sw) && /setInterval\(\(\) => \{ _bankStaleClaimSweep\(\); \}/.test(sw));
+    t('#246c: el modelo tiene claimingAt', /claimingAt: \{ type: Date, default: null \}/.test(read('src/models/BankMovement.js')));
+    const dep = between(srv, "app.post('/api/admin/deposit'", "\n});\n");
+    const cat = dep.slice(dep.lastIndexOf('} catch (error) {'));
+    t('#246c: excepción con la carga ACREDITADA ⇒ "ENTRÓ, NO la repitas" (no "Error del servidor") y transferencia elegida CARGADA MANUAL',
+      /if \(_credited\) \{\s*logger\.error[\s\S]{0,600}?credited: true \}\);/.test(cat) && /matchStatus: 'manual_charged', chargedAt: new Date\(\), transactionId: _depTxIdOut, chargeSource: 'manual_link'/.test(cat));
+    t('#246c: excepción después de llamar a la plataforma sin confirmación ⇒ _alertMoneyAmbiguous + 502 ambiguous',
+      /if \(!_notSent\) \{\s*_alertMoneyAmbiguous\(/.test(cat) && /ambiguous: true \}\);/.test(cat) && /if \(res\.headersSent\) return;/.test(cat));
   }
 
   const dupS = (txt) => { const m = txt.match(/^(async )?function [A-Za-z0-9_$]+/gm) || []; const n = m.map((x) => x.split(' ').pop()); return n.filter((x, i) => n.indexOf(x) !== i); };

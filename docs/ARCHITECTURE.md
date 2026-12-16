@@ -351,7 +351,10 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   `plat.depositToUser` (#246b); confirmada ⇒ `manual_charged` (`_hgManualMarkCharged`); ambigua o excepción después de
   llamar a la plataforma ⇒ `needs_review`; solo vuelve a la bandeja si la carga seguro no salió (`platformNotSent`).
   Sin candidato ⇒ `hgcashConsumeOnManualDeposit` apenas entra la plata + un 2º intento tras el create (#246). El vínculo
-  `metadata.movementId` se anota después del `Transaction.create`. Mensajes `/sys_deposit*`,
+  `metadata.movementId` se anota después del `Transaction.create`. Excepción con la carga acreditada ⇒ "ENTRÓ, no la
+  repitas"; sin confirmación ⇒ `_alertMoneyAmbiguous` + 502 (#246c). Toda reserva `claiming` guarda `claimingAt`; el
+  barrido `_bankStaleClaimSweep` (5 min) pasa a `needs_review` las de más de 30 min (nunca a `pending`, nunca acredita).
+  Mensajes `/sys_deposit*`,
   `/sys_reminder`, `/sys_install_app`, `/sys_recover_100`.
 - **AUTO-CARGA hgcash** (`POST /api/hgcash/webhook`, firma HMAC sobre rawBody,
   fail-closed en prod; **#181: la firma se acepta con el secreto del PANEL o el de SSM**,

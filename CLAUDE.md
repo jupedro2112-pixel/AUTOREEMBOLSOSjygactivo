@@ -282,6 +282,12 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   identificada no carga solo (`_ppMovementAutoOff`). Todavía NO paga retiros, no es "la cuenta que ve el cliente", no rota y no enseña
   DNIs al #242: abrir cualquiera de esas cosas es una etapa nueva con el owner. Credenciales solo desde el panel. Detalle en
   `docs/ARCHITECTURE.md` §18. Test: `node scripts/test-pepepay.js`.
+- **Reservas de transferencias (`matchStatus:'claiming'`) — #246b/#246c:** la carga manual sin transferencia elegida la RESERVA
+  antes de `plat.depositToUser` (`_hgManualPreClaim`). Todo reclamo NUEVO a `claiming` guarda `claimingAt: new Date()` (sin eso el
+  barrido `_bankStaleClaimSweep` no lo ve). El barrido manda a `needs_review` (nunca a `pending`, nunca acredita) a los 30 min:
+  no acortar `BANK_STALE_CLAIM_MS`. En el catch de una carga: solo se devuelve a la bandeja si la carga seguro no salió
+  (`!_platSent` o `platformNotSent`). No renombrar `// ===== #246c RESERVAS COLGADAS` / `// ===== fin #246c RESERVAS COLGADAS =====`.
+  Test: `node scripts/test-dni-cbu.js` (§13–§14).
 - **Retiro "VERIFICANDO" (#221):** un envío a hgcash sin respuesta clara deja el retiro `failed` + `hgSendUnknown` + `verifyUntil` (3 min):
   el pago pudo haber salido. Toda ruta que pague, marque pagado, rechace o descarte un `PendingPayout` llama a `_payoutVerifyBlock(payout)`
   primero. El cartel del chat (`?status=chat`) muestra también EN PROCESO y FALLADO: no volver a esconderlos.

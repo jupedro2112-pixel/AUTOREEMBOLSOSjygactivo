@@ -8,6 +8,26 @@
 
 ## Sesión 2026-12-15
 
+### 246c. 🧹 Auditoría del #246b: reservas colgadas, excepción con plata adentro
+
+Auditoría independiente del #246b (2026-12-16): **se puede desplegar**, sin hallazgos ALTA. Corregido lo MEDIA y una BAJA:
+- **Reservas colgadas (M1):** toda reserva (`matchStatus:'claiming'`) guarda ahora `claimingAt` (los 3 reclamos: carga manual con
+  transferencia elegida, reserva previa `_hgManualPreClaim` y `hgcashAutoCarga`). Nuevo barrido `_bankStaleClaimSweep` (cada 5 min,
+  bloque `// ===== #246c RESERVAS COLGADAS` en server.js): una reserva de más de 30 min (`BANK_STALE_CLAIM_MS`) pasa a
+  `needs_review` — NUNCA a `pending`, la carga pudo haber entrado — con nota interna y Telegram. Condicional (no pisa si el dueño ya
+  la movió), nunca acredita. Las de antes del #246c (sin `claimingAt`) se barren solo si llevan 6 h sin cambios. Si la segunda marca
+  de una carga manual reservada falla, queda un `logger.error`.
+- **Excepción después de llamar a la plataforma (M2, regla #226):** antes contestaba "Error del servidor" (500) aunque la plata
+  hubiera entrado ⇒ el cajero repetía. Ahora: acreditada ⇒ "ENTRÓ, NO la repitas" + nota interna; sin confirmación ⇒
+  `_alertMoneyAmbiguous` + 502 `ambiguous`; solo "Error del servidor" si la carga seguro no salió.
+- **B4:** transferencia ELEGIDA + carga acreditada + error después ⇒ queda CARGADA MANUAL con el id de la carga (antes `needs_review`,
+  que otra carga manual del mismo monto podía consumir). `_depositTxId` se copia fuera del try (`_depTxIdOut`) para el catch.
+- Pendientes BAJA que ya existían (no hechos): los manejadores de fallo de la auto-carga escriben `pending` sin condición de estado
+  (carrera muy improbable con un error de base); una reserva saca la transferencia de la identidad bancaria mientras dura; una carga
+  manual reservada que falla no redispara la auto-carga (queda en la bandeja); la carga manual no manda `opts.reference`.
+- Tests: `test-dni-cbu.js` §14 (418 OK).
+- **Despliegue:** campo nuevo `claimingAt` en BankMovement (sin migración: las viejas quedan en null).
+
 ### 246b. 🔒 Carga manual: la transferencia se RESERVA antes de acreditar (cierra del todo la ventana de doble carga)
 
 Pedido del owner (2026-12-15, "si cerralo también") sobre el riesgo que había quedado en el #246.

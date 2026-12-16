@@ -96,6 +96,7 @@ const bankMovementSchema = new mongoose.Schema({
   payoutId: { type: String, default: null },
   sweepId: { type: String, default: null },
   chargeError: { type: String, default: null },
+  claimingAt: { type: Date, default: null }, // #246c: cuándo pasó a 'claiming' (el barrido manda a revisión una reserva colgada)
   chargeAttempts: { type: Number, default: 0 }, // intentos de auto-carga fallidos
   chargedAt: { type: Date, default: null },
 

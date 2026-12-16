@@ -7789,7 +7789,13 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
     // que "asd123" les abre la cuenta a cualquiera. Mientras no la hayan cambiado, entrar con "asd123" exige que JUGAYGANA la
     // confirme como su clave real. (Un usuario ya mudado a jugaygana.io no tiene cuenta usable en la vieja: se deja como está.)
     if (isValidPassword && password === 'asd123' && userObj.source === 'jugaygana' && !userObj.passwordChangedAt
-        && !isAdminRole(userObj.role) && userObj.platform !== 'partner' && userObj.loginWithoutPassword !== true) {
+        && !isAdminRole(userObj.role) && userObj.loginWithoutPassword !== true) {
+      // #249b (auditoría): un usuario ya MUDADO (o mudándose) no se puede confirmar con la vieja (la cuenta allá quedó con
+      // una clave al azar, #198) ⇒ "asd123" no alcanza: tiene que recuperar la clave por SMS o pedírsela a soporte.
+      if (userObj.platform === 'partner' || userObj.platformMigrating === true) {
+        logger.warn(`[Login] ${userObj.username}: "asd123" de una cuenta importada y ya mudada — se pide recuperar la clave`);
+        return res.status(401).json({ error: 'Por seguridad tenés que crear una clave nueva: tocá "¿Olvidaste tu contraseña?" o escribinos a soporte.', code: 'RESET_REQUIRED' });
+      }
       let _jgChk = null;
       try { _jgChk = await jugayganaService.loginAsUser(userObj.username, password); } catch (e) { _jgChk = { success: false, transient: true, error: e.message }; }
       if (!_jgChk || !_jgChk.success) {

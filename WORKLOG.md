@@ -14,8 +14,12 @@
 - **Cuentas importadas ANTES con `asd123`:** el hash guardado sigue siendo el de `asd123`, así que esa clave les abría la cuenta a
   cualquiera. Mientras no la hayan cambiado (`passwordChangedAt` vacío, `source:'jugaygana'`, rol user, no mudadas), entrar con
   `asd123` exige que JUGAYGANA la confirme como su clave real (`loginAsUser`; rechazo ⇒ 401, sin respuesta ⇒ 503). Un usuario ya
-  mudado a jugaygana.io no tiene cuenta usable en la vieja: queda como estaba (límite conocido).
-Test: `node scripts/test-login-no-default.js` (7 OK).
+  mudado a jugaygana.io no tiene cuenta usable en la vieja.
+**#249b (auditoría, ALTA):** ese mudado (o mudándose) con el hash de `asd123` entraba igual con `asd123` sin ninguna verificación (y
+el login le copiaba esa clave a jugaygana.io). Ahora `asd123` NO le alcanza: 401 `RESET_REQUIRED` ("tocá ¿Olvidaste tu contraseña?
+o escribinos a soporte"). Pendiente para el owner: si la clave REAL en JUGAYGANA también es `asd123` (el sistema crea jugadores así en
+algunos caminos), la confirmación no distingue al dueño de otro; cerrarlo pediría un SMS al entrar.
+Test: `node scripts/test-login-no-default.js` (8 OK).
 
 ### 248. 🔒 Alta pública ⇒ nunca vincular un jugador que ya existe en la plataforma (réplica #279c de BUFFALOGIROX)
 

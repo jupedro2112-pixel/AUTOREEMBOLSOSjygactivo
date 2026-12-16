@@ -31,4 +31,5 @@ t('jugayganaService.loginAsUser marca transient en HTML / error de red', () => {
   assert.ok(/isHtmlBlocked\(data\)\) return \{ success: false, error: 'IP bloqueada', transient: true \}/.test(svc));
   assert.ok(/return \{ success: false, error: error\.message, transient: true \}/.test(svc));
 });
+t('cuentas importadas con "asd123" y ya mudadas: no entran con "asd123" (RESET_REQUIRED)', () => assert.ok(/if \(userObj\.platform === 'partner' \|\| userObj\.platformMigrating === true\) \{[\s\S]{0,400}code: 'RESET_REQUIRED'/.test(login)));
 console.log(`${ok} OK · ${fail} fallas`); process.exit(fail ? 1 : 0);

@@ -16,7 +16,7 @@ callada cuando otra app tiene la transferencia (queda en revisión y alerta una 
 cartel viejo y dice el motivo real; el mismo comprobante mandado dos veces cuenta como uno. Panel v118.
 - **Réplicas:** VIPCARGAS, NARDO, PAUTANUEVA, BUFFALO y SANTINOGANAMOS, CARGASGIROX y PICAROJA subidas y aprobadas para desplegar (2026-12-16). Falta que el owner
   cargue `BANK_SHARED_URI` y lo prenda; ninguna se probó contra un Mongo real: empezar en modo aviso.
-- **Revisar nombres:** la documentación de CARGASGIROX cita `vipcargas.com`; cada app necesita un nombre distinto (`BANK_SHARED_APP`). Ver el WORKLOG de cada repo.
+- **Nombres:** el owner confirmó (2026-12-16) que ninguna app comparte `PUBLIC_BASE_URL`: no hace falta `BANK_SHARED_APP`, alcanza con `BANK_SHARED_URI`.
 - **No cubierto:** forzar "es otra transferencia" no anota el COELSA del comprobante (solo queda el aviso de carga a mano en la otra app).
 
 ### 251d. 🔗 Registro compartido: réplica en las 7 apps y correcciones de sus auditorías

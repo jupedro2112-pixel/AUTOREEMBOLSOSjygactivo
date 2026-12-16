@@ -17,7 +17,7 @@ Lo que las auditorías encontraron y venía de acá, corregido:
 - **Carga a mano ANTES del aviso del banco:** si hay UN solo comprobante con ese monto y COELSA, queda anotada como cargada (no si se forzó).
 - **Banco en modo sombra:** la carga a mano no se anotaba. Con el registro prendido cuenta lo vinculado en sombra de las últimas 24 h.
 - **Atraso en la sincronización:** se anota primero lo más nuevo.
-PENDIENTE (preguntado al owner): `_mapPartnerMoney` (platform.js) trata `rate_limited_local` como "no enviado" también en un REINTENTO
+NO TOCAR (owner, 2026-12-16: "dejalo ese error"): `_mapPartnerMoney` (platform.js) trata `rate_limited_local` como "no enviado" también en un REINTENTO
 tras un envío sin respuesta. Toca el archivo de la mudanza: desplegarlo exige pausarla.
 
 ### 253. 🏦 Carga automática: un corte en medio de la carga ya no se reintenta solo

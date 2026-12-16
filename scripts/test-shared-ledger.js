@@ -63,7 +63,7 @@ function mkApp(name, over) {
     mov: coll('movementId'), comp: coll('id'), tx: coll('id'), charge: coll('chargeKey'), user: coll('id', [{ id: 'u1', username: 'juan1', role: 'user', isActive: true }, { id: 'u2', username: 'otro2', role: 'user', isActive: true }]) };
   Object.assign(W, over);
   const stub = () => { const f = function () { return Promise.resolve(null); }; return f; };
-  const env = { process: { env: { BANK_SHARED_APP: name } }, console: { log() {}, error() {}, warn() {} }, Date, Math, Number, String, Object, Array, Set, Map, Promise, JSON, Error, isNaN, parseInt, parseFloat, RegExp, undefined,
+  const env = { process: { env: { BANK_SHARED_APP: name } }, console: { log() {}, error() {}, warn() {} }, Date, Math, Number, String, Boolean, Object, Array, Set, Map, Promise, JSON, Error, isNaN, parseInt, parseFloat, RegExp, undefined,
     sharedLedger: ledger, BankMovement: W.mov, Comprobante: W.comp, Transaction: W.tx, HgcashCharge: W.charge, User: W.user, Command: coll('name'), Message: coll('id'),
     featureFlags: { isOn: async (k) => !!W.flags[k], isOnFresh: async (k) => !!W.flags[k] }, getConfig: async (k, d) => (k in W.cfg ? W.cfg[k] : d), _diaGet: async (k, d) => { if (W.cfgDown) throw new Error('base'); return k in W.cfg ? W.cfg[k] : d; }, onFeaturesChanged: (f) => { W.onFlags = f; }, setConfig: async (k, v) => { W.cfg[k] = v; return true; },
     _emitAdminOnlyChatNote: async (id, u, c) => { W.notes.push(c); }, logger: { info() {}, warn(m) { W.warn = (W.warn || []).concat(m); }, error() {} }, telegramAlert: { isEnabled: () => true, esc: (x) => x, send: async (m) => { W.tg.push(m); } },

@@ -83,7 +83,7 @@ console.log('✅ reglas de sorteos v2: OK · constante', c.points, 'pts /', c.ti
   const db = {}; let down = false;
   require.cache[cfgPath] = { id: cfgPath, filename: cfgPath, loaded: true, exports: { get: async (k, d) => { if (down) throw new Error('sin base'); return k in db ? db[k] : d; }, set: async (k, v) => { db[k] = JSON.parse(JSON.stringify(v)); } } };
   const F = require('../src/services/featureFlags');
-  assert.deepStrictEqual(Object.keys(F.DEFAULTS), ['sorteos', 'legacyNotifs', 'fraudRadar', 'datosIa', 'accessLinkStaff', 'stories', 'notifCenter', 'autopilot', 'dniCbu', 'pepepay']); assert.strictEqual(F.DEFAULTS.sorteos, false); assert.ok(F.LABELS.sorteos);
+  assert.deepStrictEqual(Object.keys(F.DEFAULTS), ['sorteos', 'legacyNotifs', 'fraudRadar', 'datosIa', 'accessLinkStaff', 'stories', 'notifCenter', 'autopilot', 'dniCbu', 'pepepay', 'receiptAsk']); assert.strictEqual(F.DEFAULTS.sorteos, false); assert.ok(F.LABELS.sorteos);
   assert.strictEqual(await F.isOn('sorteos'), false, 'de fábrica: apagado'); assert.strictEqual(await F.isOn('noexiste'), false);
   let r = await F.set({ sorteos: 'si', otra: true }, 'admin'); assert.deepStrictEqual(r.changed, []); assert.ok(!('features' in db), 'valores no booleanos / flags desconocidos no se guardan');
   r = await F.set({ sorteos: true }, 'admin'); assert.deepStrictEqual(r.changed, ['sorteos']); assert.strictEqual(await F.isOn('sorteos'), true); assert.deepStrictEqual(db.features, { sorteos: true, legacyNotifs: true, fraudRadar: false, datosIa: false, accessLinkStaff: false, stories: false, notifCenter: false, autopilot: false, dniCbu: false, pepepay: false });

@@ -25,6 +25,11 @@ Auditoría independiente del #246b (2026-12-16): **se puede desplegar**, sin hal
 - Pendientes BAJA que ya existían (no hechos): los manejadores de fallo de la auto-carga escriben `pending` sin condición de estado
   (carrera muy improbable con un error de base); una reserva saca la transferencia de la identidad bancaria mientras dura; una carga
   manual reservada que falla no redispara la auto-carga (queda en la bandeja); la carga manual no manda `opts.reference`.
+- Re-auditoría del delta (2026-12-16): se puede desplegar, sin ALTA ni MEDIA. Aplicado: el catch usa el cliente ya encontrado
+  (`_depUser`) para la nota / alerta y para dejar la transferencia elegida a SU nombre (+ refresco de la bandeja); `_bankReleaseClaim`
+  borra `claimingAt`; el barrido conserva el `chargeError` anterior. Queda (aceptado): el id de carga anotado puede no tener
+  Transaction si la excepción fue antes del create (la nota lo dice). **Desplegar en AWS de una sola vez si se puede** (una instancia
+  vieja no pone `claimingAt`).
 - Tests: `test-dni-cbu.js` §14 (418 OK).
 - **Despliegue:** campo nuevo `claimingAt` en BankMovement (sin migración: las viejas quedan en null).
 

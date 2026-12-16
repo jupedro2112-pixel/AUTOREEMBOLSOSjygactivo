@@ -13164,7 +13164,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   let _bankClaimed = null; // movimiento reclamado (estado previo) para liberarlo si la carga falla
   // #246b: transferencia reservada ANTES de acreditar sin que el agente la eligiera (por monto / titular). `_platSent` = ya se
   // llamó a la plataforma; `_credited` = la plataforma confirmó. Fuera del try: el catch decide qué hacer con la reserva.
-  let _preClaim = null, _platSent = false, _credited = false, _depTxIdOut = null;
+  let _preClaim = null, _platSent = false, _credited = false, _depTxIdOut = null, _depUser = null;
   try {
     let { userId, username, amount, bonus = 0, description } = req.body; // `bonus` puede pisarse con el bono de LOTE automático (#149)
     let _loteClaim = null; // #149: % de lote aplicado solo en esta carga (null = no hubo)
@@ -13190,6 +13190,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     if (!amount || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return res.status(400).json({ error: 'Monto inválido' });
     }
+
+    _depUser = user; // #246c: el catch usa el cliente ya encontrado (no lo que vino en el body)
 
     // #155: si el agente eligió una transferencia de la bandeja, el monto tiene que
     // ser EXACTAMENTE el de la transferencia y se reclama atómico antes de acreditar
@@ -13909,10 +13911,11 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       if (_credited) {
         // #246c (auditoría B4): la plata ENTRÓ ⇒ la transferencia elegida queda CARGADA MANUAL (no 'needs_review': otra carga
         // manual del mismo monto la podría consumir y dejar la suya para la auto-carga).
-        BankMovement.updateOne({ movementId: _bankMovementId, matchStatus: 'claiming' }, { $set: {
+        BankMovement.updateOne({ movementId: _bankMovementId, matchStatus: 'claiming' }, { $set: Object.assign({
           matchStatus: 'manual_charged', chargedAt: new Date(), transactionId: _depTxIdOut, chargeSource: 'manual_link',
           assignedBy: (req.user && req.user.username) || null, assignedAt: new Date(), chargeError: _reviewNote.chargeError
-        } }).catch(() => {});
+        }, _depUser ? { matchedUserId: _depUser.id, matchedUsername: _depUser.username } : {}) })
+          .then((r) => { if (r && r.modifiedCount) _emitHgcashUpdate('cargado', _bankMovementId); }).catch(() => {});
       } else {
         _bankReleaseClaim(_bankMovementId, _bankClaimed, _notSent ? undefined : 'needs_review', _notSent ? undefined : _reviewNote).catch(() => {});
       }
@@ -13929,8 +13932,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // #246c (auditoría M2, regla #226): una excepción DESPUÉS de llamar a la plataforma no es "error común": la carga entró
     // (o pudo entrar). Se avisa y se le dice al cajero que NO la repita.
     const _amtErr = Number(req.body && req.body.amount) || 0;
-    const _uidErr = (_preClaim && _preClaim.userId) || (req.body && req.body.userId) || null;
-    const _unErr = (_preClaim && _preClaim.username) || (req.body && req.body.username) || String(_uidErr || '?');
+    const _uidErr = (_depUser && _depUser.id) || (req.body && req.body.userId) || null;
+    const _unErr = (_depUser && _depUser.username) || (req.body && req.body.username) || String(_uidErr || '?');
     if (_credited) {
       logger.error(`[deposit] carga ACREDITADA y falló un paso posterior (${error && error.message}) user=${_unErr} $${_amtErr}`);
       if (_uidErr) _emitAdminOnlyChatNote(_uidErr, _unErr, `⚠️ La carga manual de $${_amtErr.toLocaleString('es-AR')} ENTRÓ, pero falló un paso posterior (puede faltar en el historial). NO la repitas: mirá el saldo.`).catch(() => {});
@@ -20533,7 +20536,7 @@ async function _bankStaleClaimSweep() {
     const stale = await BankMovement.find(q).limit(20).lean();
     for (const m of stale) {
       const r = await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'claiming', claimingAt: m.claimingAt || null }, { $set: {
-        matchStatus: 'needs_review', chargeError: 'reserva colgada (el proceso que la estaba cargando se cortó): verificar en la plataforma si la carga entró antes de asignarla'
+        matchStatus: 'needs_review', chargeError: 'reserva colgada (el proceso que la estaba cargando se cortó): verificar en la plataforma si la carga entró antes de asignarla' + (m.chargeError ? ` · antes: ${String(m.chargeError).slice(0, 300)}` : '')
       } });
       if (!r || !r.modifiedCount) continue; // otra instancia o el dueño de la reserva ya la movió
       _emitHgcashUpdate('revisar', m.movementId);
@@ -21735,7 +21738,7 @@ async function _bankReleaseClaim(movementId, prev, toStatus, extra) {
   if (!movementId || !prev) return;
   try {
     await BankMovement.updateOne({ movementId, matchStatus: 'claiming' },
-      { $set: Object.assign({ matchStatus: toStatus || prev.matchStatus || 'pending' }, extra || {}) });
+      { $set: Object.assign({ matchStatus: toStatus || prev.matchStatus || 'pending', claimingAt: null }, extra || {}) }); // #246c: sin reserva ⇒ sin claimingAt
   } catch (_) {}
   _emitHgcashUpdate('liberado', movementId);
 }

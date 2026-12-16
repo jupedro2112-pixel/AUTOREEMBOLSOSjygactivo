@@ -8,6 +8,18 @@
 
 ## Sesión 2026-12-16
 
+### 251d. 🔗 Registro compartido: réplica en las 7 apps y correcciones de sus auditorías
+
+Pedido del owner: "agregale a todas las apps entonces el registro compartido, y elijo yo cual usar y cual no". Las 7 quedaron en su
+GitHub con todo APAGADO, auditadas para desplegar apagadas. `src/services/sharedLedger.js` es idéntico en todas (no cambiarlo en una sola).
+Lo que las auditorías encontraron y venía de acá, corregido:
+- **Forzar con dos transferencias iguales:** la segunda se consumía sin mirar el registro. Ahora cada una se reclama; las tomadas se saltean.
+- **Carga a mano ANTES del aviso del banco:** si hay UN solo comprobante con ese monto y COELSA, queda anotada como cargada (no si se forzó).
+- **Banco en modo sombra:** la carga a mano no se anotaba. Con el registro prendido cuenta lo vinculado en sombra de las últimas 24 h.
+- **Atraso en la sincronización:** se anota primero lo más nuevo.
+PENDIENTE (preguntado al owner): `_mapPartnerMoney` (platform.js) trata `rate_limited_local` como "no enviado" también en un REINTENTO
+tras un envío sin respuesta. Toca el archivo de la mudanza: desplegarlo exige pausarla.
+
 ### 253. 🏦 Carga automática: un corte en medio de la carga ya no se reintenta solo
 
 Autorizado por el owner ("si corregi ese reintento en autoreembolsos"). En `hgcashAutoCarga`, cualquier excepción borraba `HgcashCharge`,

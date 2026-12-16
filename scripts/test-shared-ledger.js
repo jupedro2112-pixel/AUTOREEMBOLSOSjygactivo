@@ -262,6 +262,27 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   a.cfgDown = false; a.cfg.sharedledgerpeople = { done: true }; await a.onFlags({ changed: ['sharedLedger'], after: { sharedLedger: true } }); t('B2: al volver a prenderla relee el historial', !a.cfg.sharedledgerpeople.done);
   shared.collection('apps').rows.push({ _id: 'vieja.com', at: new Date(0) }, { _id: 'viva.com', at: new Date() }); t('solo se saca una app sin señal', (await a.ledger.removeApp('viva.com')).removed === 0 && (await a.ledger.removeApp('vieja.com')).removed === 1);
 
+  // ── #251d (auditoría de las réplicas) ──
+  const two = (over) => [mk('m1', { matchedUserId: 'u1', coelsaCode: 'A'.repeat(20) + '1', createdAt: new Date() }), mk('m2', { matchedUserId: 'u1', coelsaCode: 'A'.repeat(20) + '2', createdAt: new Date(Date.now() - 60000), ...over })];
+  [a, b] = pair('block'); await a.ledger.claim('a.com', a.ledger.transferKeys(two()[0]), {}); b.mov.rows.push(...two()); await b.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); await tick();
+  t('#251d forzada con otra transferencia igual LIBRE ⇒ usa la segunda y la reclama', b.paid.length === 1 && b.m('m1').matchStatus === 'pending' && b.m('m2').matchStatus === 'manual_charged' && shared.cs.transfers.rows.filter((x) => x.app === 'b.com').length === 2, [b.mov.rows, shared.cs.transfers.rows]);
+  [a, b] = pair('block'); for (const m of two()) await a.ledger.markCharged('a.com', a.ledger.transferKeys(m), {}); b.mov.rows.push(...two()); await b.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); await tick();
+  t('#251d forzada con las DOS en otra app ⇒ no consume ninguna y deja nota de las dos', b.paid.length === 1 && ['m1', 'm2'].every((x) => b.m(x).matchStatus === 'duplicate') && b.notes.filter((n) => /YA SE CARGÓ/.test(n)).length === 2, b.mov.rows);
+  const cz = 'XJ8G7V957G41YMXDNEMPYR';
+  [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }); await a.call(D, { userId: 'u1', amount: 5000 }); await tick(); r = await b.load(mk('m1'), null);
+  t('#251d a mano ANTES del aviso del banco ⇒ la otra app ya no la carga', a.paid.length === 1 && b.paid.length === 0 && r.reason === 'shared_taken', [a.notes, r]);
+  r = await a.load(mk('m1'), null); t('#251d …y en la misma app el registro no la frena (deciden sus candados)', r.reason !== 'shared_taken', r);
+  [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }); await a.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); await tick();
+  t('#251d forzada ("es otra") ⇒ no anota la del comprobante', a.paid.length === 1 && !((shared.cs.transfers || {}).rows || []).length);
+  [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }, { ...comp, id: 'c2', coelsaCode: 'B' + cz.slice(1) }); await a.call(D, { userId: 'u1', amount: 5000 }); await tick();
+  t('#251d con dos comprobantes iguales no adivina', a.paid.length === 1 && !((shared.cs.transfers || {}).rows || []).length);
+  [a, b] = pair('block'); a.mov.rows.push(mk('m1', { matchedUserId: 'u1', matchStatus: 'shadow_matched', createdAt: new Date() })); await a.call(D, { userId: 'u1', amount: 5000 }); await tick(); r = await b.load(mk('m1'), null);
+  t('#251d banco en sombra: la carga a mano queda registrada', a.m('m1').matchStatus === 'manual_charged' && r.reason === 'shared_taken' && b.paid.length === 0, a.mov.rows);
+  [a, b] = pair('block'); a.flags.sharedLedger = false; a.mov.rows.push(mk('m1', { matchedUserId: 'u1', matchStatus: 'shadow_matched', createdAt: new Date() })); await a.call(D, { userId: 'u1', amount: 5000 }); await tick();
+  t('#251d …con el registro apagado, como siempre (no la toca)', a.paid.length === 1 && a.m('m1').matchStatus === 'shadow_matched');
+  [a, b] = pair('block'); for (let z = 0; z < 250; z++) a.mov.rows.push(mk('v' + z, { coelsaCode: null, matchStatus: 'auto_charged', createdAt: new Date(Date.now() - 7200000), chargedAt: new Date(Date.now() - 7200000) })); a.mov.rows.push(mk('nueva', { coelsaCode: null, matchStatus: 'auto_charged', createdAt: new Date(), chargedAt: new Date() })); await a.F._sharedSyncTick();
+  t('#251d con atraso se anota primero lo más nuevo', a.m('nueva').sharedSync === 'ok');
+
   // ── panel ──
   r = await w.call('POST /api/admin/shared-ledger', { mode: 'block' }, 'depositor'); t('solo el admin general cambia el modo', r.code === 403);
   w.flags.sharedLedger = false; r = await w.call('POST /api/admin/known-sender', { mode: 'auto', maxAmount: 50000 }); t('cargar de verdad exige el registro frenando', r.code === 400);

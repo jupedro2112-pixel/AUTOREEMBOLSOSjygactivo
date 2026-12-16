@@ -1840,6 +1840,10 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   transferencia se miran los comprobantes del cliente (COELSA, o titular + monto en 24 h) y se puede confirmar con `sharedForce`.
 - **Reclamo sin terminar de otra app:** 🏦 Banco → "🔓 Soltar" (admin general; más de 30 min y nunca algo ya cargado).
 
+**#251d.** `_hgManualCandidate` / `_hgManualPreClaim` / `hgcashConsumeOnManualDeposit` reciben `excludeIds` (lista): al forzar, la carga
+manual vuelve a buscar y reclama la siguiente transferencia igual. `shadow_matched` (24 h) cuenta como candidata SOLO con el registro
+prendido. `_sharedNoteUnlinked` anota `c:<COELSA>` como cargada si hay un único comprobante que coincide y no se forzó.
+
 ## 21. Carga sin comprobante a un cliente conocido (#252) — APAGADO de fábrica
 
 Bloque `// ===== #252 CARGA SIN COMPROBANTE` … `fin`. `_knownTick` (30 s) mira entrantes `pending` de entre 1 y 30 min; cada una se

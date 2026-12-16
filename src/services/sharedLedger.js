@@ -77,11 +77,12 @@ function transferKeys(m) {
 
 /**
  * Reclama una transferencia para `app`. { ok:true, token } | { taken:{ app, state, username, at } } | { unavailable, error }.
- * Lo que ya era de la MISMA app se vuelve a conseguir: adentro de una app arbitran sus candados.
+ * Lo que ya era de la MISMA app se vuelve a conseguir SIN cambiarle la ficha: este intento suelta solo lo que insertó él (un reclamo
+ * anterior puede ser de una carga dudosa). Si se agota la espera, lo que se inserte tarde se borra solo (`st.dead`).
  */
 async function claim(app, keys, meta) {
   if (!app || !keys || !keys.length) return { unavailable: true, error: 'transferencia sin identificar' };
-  const token = crypto.randomBytes(8).toString('hex'), mine = [];
+  const token = crypto.randomBytes(8).toString('hex'), st = { dead: false };
   const r = await _run(async (db) => {
     const col = db.collection('transfers');
     for (const k of keys) {
@@ -89,13 +90,13 @@ async function claim(app, keys, meta) {
       for (let i = 0; i < 3 && !done; i++) {
         try {
           await col.insertOne(Object.assign({}, meta, { _id: k, app, token, state: 'claimed', at: new Date() }));
-          mine.push(k); done = true;
+          done = true;
+          if (st.dead) { await col.deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { unavailable: true }; }
         } catch (e) {
           if (!_dup(e)) throw e;
           const cur = await col.findOne({ _id: k });
           if (!cur) continue; // la soltaron recién: otra vuelta
           if (cur.app !== app) return { taken: { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at } };
-          await col.updateOne({ _id: k, app }, { $set: { token, at: new Date() } });
           done = true;
         }
       }
@@ -103,14 +104,14 @@ async function claim(app, keys, meta) {
     }
     return { ok: true, token };
   });
-  if (!r.ok && mine.length) await release(app, mine, token);
+  if (!r.ok) { st.dead = true; await release(app, keys, token); }
   return r;
 }
 /** Suelta un reclamo propio que NO terminó en carga. Nunca borra algo ya cargado ni de otra app. */
 function release(app, keys, token) {
   return _run(async (db) => { await db.collection('transfers').deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { ok: true }; });
 }
-/** Anota una carga HECHA. { ok } | { conflict:{ app, … } } si la transferencia ya era de otra app (posible carga doble). */
+/** Anota una carga HECHA (si otra app solo la tenía tomada, pasa a nombre de quien la cargó). { ok } | { conflict:{ app, … } } si la transferencia ya era de otra app (posible carga doble). */
 function markCharged(app, keys, meta) {
   return _run(async (db) => {
     const col = db.collection('transfers'); let conflict = null;
@@ -119,6 +120,7 @@ function markCharged(app, keys, meta) {
       catch (e) {
         if (!_dup(e)) throw e;
         const cur = await col.findOne({ _id: k });
+        if (cur && cur.app !== app && cur.state === 'claimed') await col.updateOne({ _id: k, app: cur.app, state: 'claimed' }, { $set: Object.assign({}, meta, { app, state: 'charged', token: null, takenFrom: cur.app }) });
         if (cur && cur.app !== app) conflict = { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at };
       }
     }
@@ -143,11 +145,19 @@ function receipt(app, ids, meta) {
       catch (e) {
         if (!_dup(e)) throw e;
         const cur = await col.findOne({ _id: id });
-        if (cur && cur.app !== app && !others.some((o) => o.app === cur.app)) others.push({ app: cur.app, username: cur.username || null, at: cur.at });
+        if (cur && cur.app !== app) {
+          await col.updateOne({ _id: id }, { $set: { ['also.' + _slug(app)]: true } });
+          if (!others.some((o) => o.app === cur.app)) others.push({ app: cur.app, username: cur.username || null, at: cur.at });
+        }
       }
     }
     return { others };
   });
+}
+
+/** ¿Ese comprobante (clave `c:<COELSA>`) lo mandaron en OTRA app? { elsewhere }. */
+function receiptElsewhere(app, id) {
+  return _run(async (db) => { const r = await db.collection('receipts').findOne({ _id: id }); return { elsewhere: !!r && (r.app !== app || Object.keys(r.also || {}).some((a) => a !== _slug(app))) }; });
 }
 
 /** Carga a mano SIN transferencia identificada (dura 3 días). */
@@ -180,6 +190,8 @@ function peopleElsewhere(app, hashes) {
 function event(app, kind, data) { return _run(async (db) => { await db.collection('events').insertOne(Object.assign({}, data, { app, kind, at: new Date() })); return { ok: true }; }); }
 function events(limit) { return _run(async (db) => ({ rows: await db.collection('events').find({}).sort({ at: -1 }).limit(limit || 20).toArray() })); }
 function heartbeat(app, meta) { return _run(async (db) => { await db.collection('apps').updateOne({ _id: app }, { $set: Object.assign({}, meta, { at: new Date() }) }, { upsert: true }); return { ok: true }; }); }
+/** Saca del registro una app que ya no se usa (sin latido hace más de 1 h). Sus cargas anotadas quedan. */
+function removeApp(name) { return _run(async (db) => { const r = await db.collection('apps').deleteOne({ _id: name, at: { $lt: new Date(Date.now() - 3600 * 1000) } }); return { ok: true, removed: (r && r.deletedCount) || 0 }; }); }
 function apps() { return _run(async (db) => ({ rows: await db.collection('apps').find({}).toArray() })); }
 /** Salida de emergencia (admin general): suelta un reclamo SIN cargar de cualquier app con más de 30 min. Lo cargado no se toca. */
 function forceRelease(key) {
@@ -189,4 +201,4 @@ function forceRelease(key) {
 function status() { return { configured: configured(), connected: !!_db && _uriUsed === uri(), error: configured() ? _lastError : null }; }
 function _reset(connector) { try { if (_conn) _conn.close().catch(() => {}); } catch (_) {} _db = null; _conn = null; _connecting = null; _failedAt = 0; _lastError = null; _uriUsed = null; _connector = connector || _defaultConnector; }
 
-module.exports = { DAY, configured, status, hash, normCoelsa, transferKeys, claim, release, markCharged, lookup, sameHolder, receipt, addUnlinked, findUnlinked, touchPeople, peopleElsewhere, event, events, heartbeat, apps, forceRelease, _reset };
+module.exports = { DAY, configured, status, hash, normCoelsa, transferKeys, claim, release, markCharged, lookup, sameHolder, receipt, receiptElsewhere, removeApp, addUnlinked, findUnlinked, touchPeople, peopleElsewhere, event, events, heartbeat, apps, forceRelease, _reset };

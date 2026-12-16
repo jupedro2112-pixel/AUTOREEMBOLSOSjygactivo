@@ -8,6 +8,22 @@
 
 ## Sesión 2026-12-16
 
+### 251b / 252b. Auditoría independiente: correcciones
+
+Con las llaves apagadas no cambiaba la plata, pero "Cargar de verdad" (#252) podía acreditarle a otro cliente. Corregido, con una prueba
+por caso (`scripts/test-shared-ledger.js`, 85):
+- **#252 no carga si:** la cuenta de origen es de empresa / billetera / recaudadora (por CUIT o por nombre, A1); ya la habían asignado a
+  otro usuario (A2); el banco la avisó con más de 6 h (A3); ese titular tuvo una carga sola en duda (`noReceipt.disputed`, A4); otra app del
+  registro está sin señal (5 min) o no frena (A5); el CUIT difiere (M7); un cajero la está cargando (`User.manualChargeAt`, M8); el
+  comprobante lo mandaron en otra app (M9).
+- **#251:** un reclamo que se inserta tarde se borra solo (M3); cada intento suelta solo lo que insertó él (M4); una carga manual forzada
+  no consume la transferencia que se dijo que no era (M5); una carga hecha le gana a un reclamo sin terminar (M6); si falla la lectura del
+  modo vale el último conocido (B5); al volver a prender relee el historial (B2); botón para sacar una app que ya no se usa.
+- Las consultas nuevas usan el índice `direction + matchStatus + createdAt` (M1, M2).
+- **Ya existía y NO se tocó (decide el owner):** en `hgcashAutoCarga`, una excepción sin `platformNotSent` borra el candado y reintenta a
+  los 90 s (contra la regla #226); la carga manual no mira `HgcashCharge`.
+- **Límite:** en Finpro sin COELSA y con un id distinto en cada app no hay clave común: no se detecta la repetida.
+
 ### 251 / 252. 🔗 Registro compartido entre apps y ⚡ carga sin comprobante (los dos APAGADOS de fábrica)
 
 Pedido del owner (2026-12-16): las apps comparten banco y ninguna sabía si la transferencia ya se había cargado en otra; y que a un

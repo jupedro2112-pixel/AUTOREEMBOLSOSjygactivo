@@ -16957,7 +16957,7 @@ async function loadSharedLedger() {
         const conn = !j.configured ? '🔴 Falta la dirección de la base común (<code>BANK_SHARED_URI</code> en los secrets).'
             : (!j.app ? '🔴 Falta <code>PUBLIC_BASE_URL</code>: sin eso esta app no tiene nombre.' : (j.connected ? '🟢 Conectado' : '🔴 Sin conexión: ' + escapeHtml(j.error || 'no contesta')));
         st.innerHTML = conn + (j.app ? ' · esta app es <b>' + escapeHtml(j.app) + '</b>' : '') + (j.connected ? ' · historial ' + (j.peopleReady ? 'listo' : 'cargándose…') : '') +
-            ((j.apps || []).length ? '<br>Apps conectadas: ' + j.apps.map((a) => '<b>' + escapeHtml(a.app) + '</b> (' + (a.mode === 'block' ? 'frena' : 'aviso') + ', ' + escapeHtml(fmtFechaHoraAR(a.at)) + ')').join(' · ') : '');
+            ((j.apps || []).length ? '<br>Apps conectadas: ' + j.apps.map((a) => '<b>' + escapeHtml(a.app) + '</b> (' + (a.mode === 'block' ? 'frena' : 'aviso') + ', ' + escapeHtml(fmtFechaHoraAR(a.at)) + ')' + (Date.now() - new Date(a.at).getTime() > 3600000 ? ' 🔴 sin señal <button type="button" class="btn btn-sm btn-secondary" data-shared-app="' + escapeHtml(a.app) + '" onclick="sharedRemoveApp(this.dataset.sharedApp)">Sacar</button>' : '')).join(' · ') : '');
         document.getElementById('sharedLedgerEvents').innerHTML = (j.events || []).length ? '<b>Últimos avisos</b><br>' + j.events.map((e) =>
             escapeHtml(fmtFechaHoraAR(e.at)) + ' · <b>' + escapeHtml(e.kind) + '</b> · ' + escapeHtml(e.app) + (e.username ? ' @' + escapeHtml(e.username) : '') + ' ↔ ' + escapeHtml(e.other || '?') + (e.otherUser ? ' @' + escapeHtml(e.otherUser) : '') + (e.amount ? ' · $' + Number(e.amount).toLocaleString('es-AR') : '')).join('<br>') : '';
     } catch (_) { _cardShow('sharedLedger', false); }
@@ -16979,6 +16979,13 @@ async function sharedRelease(movementId) {
         const r = await authFetch('/api/admin/shared-ledger/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ movementId }) });
         const j = await r.json().catch(() => ({}));
         showToast(!r.ok ? (j.error || 'No se pudo') : (j.released ? 'Suelta: ya la podés asignar' : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && j.released ? 'success' : 'error');
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+async function sharedRemoveApp(name) {
+    if (!confirm('¿Sacar a ' + name + ' del registro? Hacelo solo si esa app ya NO se usa.')) return;
+    try {
+        const r = await authFetch('/api/admin/shared-ledger/remove-app', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ app: name }) });
+        const j = await r.json().catch(() => ({})); showToast(r.ok ? 'App sacada del registro' : (j.error || 'No se pudo'), r.ok ? 'success' : 'error'); loadSharedLedger();
     } catch (_) { showToast('Error de conexión', 'error'); }
 }
 async function loadKnownSender() {
@@ -17003,7 +17010,7 @@ async function saveKnownSender() {
         if (r.ok) loadKnownSender();
     } catch (_) { showToast('Error de conexión', 'error'); } finally { btn.disabled = false; }
 }
-window.loadSharedLedger = loadSharedLedger; window.saveSharedLedger = saveSharedLedger; window.sharedRelease = sharedRelease;
+window.loadSharedLedger = loadSharedLedger; window.saveSharedLedger = saveSharedLedger; window.sharedRelease = sharedRelease; window.sharedRemoveApp = sharedRemoveApp;
 window.loadKnownSender = loadKnownSender; window.saveKnownSender = saveKnownSender;
 
 // ====== #233 🧠 DATOS IA: clave propia (réplica del #116 de VIPCARGAS, adaptada). Solo admin general. ======

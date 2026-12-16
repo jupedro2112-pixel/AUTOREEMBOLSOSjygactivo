@@ -1848,3 +1848,6 @@ comprobante (`chargeSource:'auto'`) en 6 meses, nombre coincidente y CUIT de per
 Carga por `hgcashAutoCarga({ known })` (`chargeSource:'auto_known'`: no enseña DNI ni sirve de antecedente). El comprobante que llega
 después se ata en `_knownLateReceipt`; si lo mandó otro cliente, alerta. hgcash suele informar solo el nombre: ahí casi todo cae en
 "solo por nombre".
+Frenos completos (#252b): ver `_knownDecide` (empresa, aviso atrasado, titular en duda, asignada a otro, CUIT distinto, carga manual en
+curso) y `_knownOne` (todas las apps del registro con señal de menos de 5 min, en `block` y con historial leído; comprobante visto en otra
+app). Un titular en duda (`noReceipt.disputed`) no se vuelve a cargar solo nunca: se limpia a mano en la base.

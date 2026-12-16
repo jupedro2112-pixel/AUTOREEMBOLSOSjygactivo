@@ -7794,7 +7794,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
       // una clave al azar, #198) ⇒ "asd123" no alcanza: tiene que recuperar la clave por SMS o pedírsela a soporte.
       if (userObj.platform === 'partner' || userObj.platformMigrating === true) {
         logger.warn(`[Login] ${userObj.username}: "asd123" de una cuenta importada y ya mudada — se pide recuperar la clave`);
-        return res.status(401).json({ error: 'Por seguridad tenés que crear una clave nueva: tocá "¿Olvidaste tu contraseña?" o escribinos a soporte.', code: 'RESET_REQUIRED' });
+        return res.status(401).json({ error: 'Por seguridad tenés que crear una clave nueva: escribinos a soporte y te ayudamos a cambiarla.', code: 'RESET_REQUIRED' });
       }
       let _jgChk = null;
       try { _jgChk = await jugayganaService.loginAsUser(userObj.username, password); } catch (e) { _jgChk = { success: false, transient: true, error: e.message }; }

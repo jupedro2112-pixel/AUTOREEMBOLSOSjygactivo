@@ -283,6 +283,23 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   [a, b] = pair('block'); for (let z = 0; z < 250; z++) a.mov.rows.push(mk('v' + z, { coelsaCode: null, matchStatus: 'auto_charged', createdAt: new Date(Date.now() - 7200000), chargedAt: new Date(Date.now() - 7200000) })); a.mov.rows.push(mk('nueva', { coelsaCode: null, matchStatus: 'auto_charged', createdAt: new Date(), chargedAt: new Date() })); await a.F._sharedSyncTick();
   t('#251d con atraso se anota primero lo más nuevo', a.m('nueva').sharedSync === 'ok');
 
+  // ── #251e ──
+  const REL = 'POST /api/admin/shared-ledger/release', AMB = 'AMBIGUO: verificar en jugaygana.io si la carga entró', dud = (w) => w.notes.filter((n) => /POSIBLE CARGA DOBLE.*EN DUDA/.test(n)).length;
+  [a, b] = pair('block'); a.comp.rows.push({ ...comp, coelsaCode: cz }, { ...comp, id: 'c2', coelsaCode: cz }); await a.call(D, { userId: 'u1', amount: 5000 }); await tick();
+  t('#251e el MISMO comprobante dos veces cuenta como uno y se anota', shared.cs.transfers && shared.cs.transfers.rows.length === 1 && shared.cs.transfers.rows[0].state === 'charged');
+  [a, b] = pair('block'); await a.ledger.markCharged('a.com', a.ledger.transferKeys(mk('m1')), {}); b.mov.rows.push(mk('m1', { matchedUserId: 'u1', matchedUsername: 'juan1', matchStatus: 'needs_review', chargeError: AMB })); r = await b.call(D, { userId: 'u1', amount: 5000 });
+  t('#251e a mano sobre una duda propia que cargó otra app ⇒ 409, en revisión, conserva la duda y alerta', r.code === 409 && b.m('m1').matchStatus === 'needs_review' && /^ya cargada en a\.com.*AMBIGUO/.test(b.m('m1').chargeError) && dud(b) === 1, [r, b.m('m1'), b.notes]);
+  await b.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); await tick();
+  t('#251e …forzada ⇒ carga, la cierra con la duda escrita y no repite la alerta', b.paid.length === 1 && b.m('m1').matchStatus === 'duplicate' && /AMBIGUO/.test(b.m('m1').chargeError) && dud(b) === 1, b.m('m1'));
+  for (const mode of ['block', null]) { [a, b] = pair(mode); await a.ledger.markCharged('a.com', a.ledger.transferKeys(mk('m1')), {}); b.mov.rows.push(mk('m1', { matchedUserId: 'u1', matchedUsername: 'juan1', matchStatus: 'needs_review', chargeError: AMB })); await b.F._sharedSyncTick(); await b.F._sharedSyncTick();
+    t(`#251e el ciclo (${mode || 'warn'}) no cierra la duda propia y alerta UNA vez`, b.m('m1').matchStatus === 'needs_review' && /^ya cargada en a\.com.*AMBIGUO/.test(b.m('m1').chargeError) && dud(b) === 1, [b.m('m1'), b.notes]); }
+  [a, b] = pair('block'); await a.ledger.claim('a.com', a.ledger.transferKeys(mk('m1')), {}); b.mov.rows.push(mk('m1', { matchedUserId: 'u1', matchStatus: 'needs_review', chargeError: AMB })); await b.call(D, { userId: 'u1', amount: 5000 });
+  t('#251e tomada por otra app ⇒ el cartel no pisa la duda', /^tomada \(sin terminar\).*AMBIGUO/.test(b.m('m1').chargeError), b.m('m1'));
+  r = await b.call(REL, { movementId: 'm1' }); t('#251e Soltar un reclamo reciente ⇒ no, y sin decir que está cargada', r.j.released === 0 && r.j.free === false && r.j.charged === false);
+  shared.cs.transfers.rows.length = 0; r = await b.call(REL, { movementId: 'm1' }); t('#251e Soltar cuando ya no la tiene nadie ⇒ limpia el cartel y deja la duda', r.j.free === true && b.m('m1').chargeError === AMB, [r, b.m('m1')]);
+  [a] = pair('block'); await a.ledger.claim('a.com', a.ledger.transferKeys(mk('m1')), {}); shared.cs.transfers.rows.forEach((x) => { x.at = new Date(0); }); a.mov.rows.push(mk('m1')); r = await a.call(REL, { movementId: 'm1' });
+  t('#251e Soltar no borra un reclamo de esta misma app', r.j.released === 0 && shared.cs.transfers.rows.length === 2, r);
+
   // ── panel ──
   r = await w.call('POST /api/admin/shared-ledger', { mode: 'block' }, 'depositor'); t('solo el admin general cambia el modo', r.code === 403);
   w.flags.sharedLedger = false; r = await w.call('POST /api/admin/known-sender', { mode: 'auto', maxAmount: 50000 }); t('cargar de verdad exige el registro frenando', r.code === 400);

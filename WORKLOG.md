@@ -23,7 +23,11 @@ conteste a capturas de ayuda ni a otras fotos.
 - **Textos:** `/sys_receipt_incomplete` y `/sys_receipt_incomplete_2` (variable `{faltan}`; vacío = no se envía). Sale firmado
   "Soporte", pero con `type:'system'`: la auditoría y la encuesta no lo cuentan como agente.
 - **Límite:** un comprobante COMPLETO cuya transferencia todavía no llegó al banco no genera pedido (pedirlo de nuevo no ayuda).
-- No mueve plata ni cambia el estado de ningún comprobante. Test: `node scripts/test-receipt-ask.js` (37 OK). Panel `admin-sw.js` v114.
+- **#250b (auditoría: sin ALTA, 3 MEDIA, todas corregidas):** tampoco pide si en los 10 min previos hubo una carga o un comprobante completo
+  (en un reenvío, desde el original), si un agente contestó con un comando rápido, si cerraron el chat o si el cliente es del CBU especial.
+  Con monto + N° de operación pide UNA sola vez (hay comprobantes enteros que no imprimen quién envía). Un texto vaciado no gasta el
+  pedido. El pedido no cuenta como respuesta en la alerta "SIN RESPUESTA"; el reloj de demora sigue corriendo.
+- No mueve plata ni cambia el estado de ningún comprobante. Test: `node scripts/test-receipt-ask.js`. Panel `admin-sw.js` v114.
 
 ### 249. 🔐 Login — nadie entra a una cuenta de la JUGAYGANA vieja con la clave fija "asd123"
 

@@ -10,7 +10,7 @@ const cut = (a, b) => { const i = srv.indexOf(a), j = srv.indexOf(b, i); if (i <
 const block = cut('// ===== #250 PEDIR COMPROBANTE COMPLETO', '// ===== fin #250');
 const normName = cut('function _normName(s) {', '\n}\n') + '\n}\n';
 const V = (x) => (x instanceof Date ? x.getTime() : x);
-const hit = (d, q) => Object.keys(q).every((k) => { const c = q[k], v = d[k];
+const hit = (d, q) => Object.keys(q).every((k) => { if (k === '$or') return q[k].some((s) => hit(d, s)); const c = q[k], v = d[k];
   if (c === null) return v == null;
   if (typeof c !== 'object' || c instanceof Date) return V(v) === V(c);
   return Object.keys(c).every((o) => o === '$in' ? c[o].includes(v) : o === '$ne' ? v !== c[o] : o === '$gte' ? v != null && V(v) >= V(c[o]) : o === '$gt' ? v != null && V(v) > V(c[o]) : (() => { throw new Error('op ' + o); })()); });
@@ -21,7 +21,7 @@ function world(over) {
     txs: [], cs: { userId: 'u', status: 'open' }, sent: [], notes: [], cmd: {}, pushes: 0 }, over);
   const model = (arr) => ({ findOne: (q) => chain(arr().find((d) => hit(d, q)) || null), find: (q) => chain(arr().filter((d) => hit(d, q))), exists: async (q) => (arr().some((d) => hit(d, q)) ? { _id: 1 } : null) });
   const deps = {
-    featureFlags: { isOn: async () => W.on }, ADMIN_ROLES: ['admin', 'depositor', 'withdrawer', 'publisher_admin', 'comunidad'],
+    featureFlags: { isOn: async () => W.on }, _dniCbuActive: async () => W.dc || null, dniCbu: { decide: () => 'rango' }, ADMIN_ROLES: ['admin', 'depositor', 'withdrawer', 'publisher_admin', 'comunidad'],
     Message: Object.assign(model(() => W.msgs), { create: async (d) => { W.sent.push(d); W.msgs.push(d); } }),
     Comprobante: model(() => W.comps), Transaction: model(() => W.txs), User: model(() => [{ id: 'u' }]),
     ChatStatus: { findOne: () => chain(W.cs ? { ...W.cs } : null), findOneAndUpdate: (q, u) => { if (W.beforeClaim) W.beforeClaim(W); if (!hit(W.cs, q)) return chain(null); Object.assign(W.cs, u.$set || {}); for (const k in (u.$inc || {})) W.cs[k] = (W.cs[k] || 0) + u.$inc[k]; return chain({ ...W.cs }); } },
@@ -51,7 +51,7 @@ function world(over) {
   t('cuarto ⇒ ni siquiera repite la nota', W.sent.length === 2 && W.notes.length === n1);
   W.cs.receiptAskAt = new Date(Date.now() - 4 * 3600000); r = await W.ask();
   t('pasadas 3 h ⇒ arranca de cero', r === 'pedido' && W.cs.receiptAskCount === 1);
-  W = world({ cs: { userId: 'u', status: 'open', receiptAskAt: new Date(Date.now() - 20 * 60000), receiptAskCount: 2 }, txs: [{ userId: 'u', type: 'deposit', timestamp: new Date(Date.now() - 10 * 60000) }] });
+  W = world({ cs: { userId: 'u', status: 'open', receiptAskAt: new Date(Date.now() - 20 * 60000), receiptAskCount: 2 }, txs: [{ userId: 'u', type: 'deposit', timestamp: new Date(Date.now() - 15 * 60000) }] });
   t('una carga acreditada después del último pedido ⇒ arranca de cero', (await W.ask()) === 'pedido' && W.cs.receiptAskCount === 1);
 
   const no = async (n, over, o) => { const w = world(over); const x = await w.ask(o); t(n + ' ⇒ no escribe (' + x + ')', w.sent.length === 0 && x !== 'error'); };
@@ -67,6 +67,21 @@ function world(over) {
   await no('mandó otra imagen que todavía se lee', { msgs: [img, img2] });
   await no('mandó otra imagen completa', { msgs: [img, img2], comps: [{ id: 'c1', messageId: 'm1', isComprobante: true }, { id: 'c2', messageId: 'm2', isComprobante: true, amount: 5, originHolder: 'Juan Perez' }] });
   await no('comando vaciado', { cmd: { '/sys_receipt_incomplete': null } });
+  const at = (m) => new Date(Date.now() - m * 60000);
+  await no('M1: antes mandó uno completo', { msgs: [img, { ...img, id: 'm0', timestamp: at(3) }], comps: [{ id: 'c1', messageId: 'm1', isComprobante: true }, { id: 'c0', messageId: 'm0', isComprobante: true, amount: 5, originHolder: 'Juan Perez' }] });
+  await no('M2: la carga entró justo antes de la foto', { txs: [{ userId: 'u', type: 'deposit', timestamp: at(3) }] });
+  await no('M2: reenvío de una imagen cuya carga ya se hizo', { txs: [{ userId: 'u', type: 'deposit', timestamp: at(50) }] }, { depositSince: at(60) });
+  await no('M3: el agente contestó con un comando rápido', { msgs: [img, { id: 'q', receiverId: 'u', senderId: 'system', senderRole: 'system', senderUsername: 'Sistema', type: 'system', timestamp: new Date() }] });
+  await no('B1: una persona cerró el chat', { cs: { userId: 'u', status: 'closed' } });
+  await no('CBU especial (#242)', { dc: { active: true } });
+  W = world({ txs: [{ userId: 'u', type: 'deposit', timestamp: at(50) }] });
+  t('una carga vieja de otra transferencia no calla el pedido', (await W.ask()) === 'pedido');
+  W = world({ msgs: [img, { id: 'b', receiverId: 'u', senderId: 'system', senderRole: 'admin', senderUsername: 'Sistema', type: 'text', timestamp: new Date() }] });
+  t('B2: el mensaje automático del CBU no cuenta como agente', (await W.ask()) === 'pedido');
+  W = world({ cmd: { '/sys_receipt_incomplete': null } }); await W.ask();
+  t('B3: primer texto vacío ⇒ no gasta el pedido ni sale el segundo', W.cs.receiptAskCount === undefined && W.sent.length === 0);
+  W = world(); await W.ask({ soft: true }); W.cs.receiptAskAt = at(5); r = await W.ask({ soft: true });
+  t('B7: con monto y N° de operación se pide una sola vez', r === 'tope' && W.sent.length === 1 && /una vez/.test(W.notes[W.notes.length - 1]));
   await no('otra instancia ganó el turno', { beforeClaim: (w) => { w.cs.receiptAskAt = new Date(); } });
   W = world({ msgs: [img, { id: 's', receiverId: 'u', senderRole: 'admin', type: 'system', timestamp: new Date() }] });
   t('un mensaje automático del sistema NO cuenta como agente', (await W.ask()) === 'pedido');
@@ -79,6 +94,7 @@ function world(over) {
   t('otra imagen (no comprobante) solo se contesta si la IA dice que PARECE uno', /if \(_askOn && result\.looksReceipt\) _receiptAskMaybe/.test(ana));
   t('CBU especial ⇒ sale antes de pedir', ana.indexOf('if (_dcSpecial) return;') < ana.indexOf('if (_askOn) _receiptAskMaybe('));
   t('nunca se espera el pedido (no demora la carga)', !/await _receiptAskMaybe/.test(ana));
+  t('B4: el pedido automático no tapa la alerta de "sin respuesta"', /x\.senderRole !== 'user' && !\(x\.type === 'system' && x\.senderUsername === 'Soporte'\)/.test(srv));
   t('el bloque no mueve plata', !/plat\.|jugaygana|girox|hgcashAutoCarga/.test(block));
 
   // IA: con y sin la opción

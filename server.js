@@ -1536,11 +1536,13 @@ const RECEIPT_ASK_WAIT_MS = 20 * 1000;
 const RECEIPT_ASK_GAP_MS = 2 * 60 * 1000;          // varias fotos juntas = un solo pedido
 const RECEIPT_ASK_WINDOW_MS = 3 * 60 * 60 * 1000;  // pasado esto sin pedidos, la cuenta arranca de cero
 const RECEIPT_ASK_MAX = 2;
+const RECEIPT_ASK_BACK_MS = 10 * 60 * 1000;        // #250b: también mira lo que pasó ANTES de la imagen (carga, foto completa)
 const RECEIPT_ASK_TEXT = '¡Hola! 🙏 No llego a ver completo el comprobante, me falta {faltan}.\n\n¿Me lo mandás de nuevo, entero y nítido? Si podés, entrá a tu banco o billetera, abrí la transferencia y sacale captura al comprobante completo. Apenas lo vea completo seguimos con tu carga 🚀';
 const RECEIPT_ASK_TEXT_2 = 'Todavía no llego a ver {faltan} 😕\n\nProbá así: abrí tu banco o billetera → Actividad o Movimientos → tocá la transferencia → "Ver comprobante", y mandame la captura de esa pantalla entera, sin recortar.';
 
-// Qué le falta a una lectura para poder cargarse sola (mismas condiciones que `_comprobanteMatchesMovement`: monto + COELSA o
-// titular de origen). El N° de operación solo no alcanza: muchas billeteras imprimen uno interno que el banco no informa.
+// Qué le falta a una lectura para que sea PROBABLE que se cargue sola: monto + COELSA o titular de origen (las condiciones fuertes
+// de `_comprobanteMatchesMovement`). Un N° de operación a veces alcanza y a veces es interno de la billetera: con monto + N° se
+// pide UNA sola vez (`soft`), porque hay comprobantes enteros que no imprimen quién envía.
 function _receiptMissing(c) {
   const out = [];
   if (!c || !(Number(c.amount) > 0)) out.push('el monto');
@@ -1551,7 +1553,7 @@ function _receiptMissing(c) {
 }
 
 // { userId, username, messageId, compId, missing[] }. Fire-and-forget: nunca tira.
-async function _receiptAskMaybe({ userId, username, messageId, compId, missing }) {
+async function _receiptAskMaybe({ userId, username, messageId, compId, missing, soft = false, depositSince = null }) {
   try {
     if (!Array.isArray(missing) || !missing.length) return 'completo';
     await new Promise((r) => setTimeout(r, RECEIPT_ASK_WAIT_MS));
@@ -1565,17 +1567,32 @@ async function _receiptAskMaybe({ userId, username, messageId, compId, missing }
       const c = await Comprobante.findOne({ id: compId }).select('autoCharged bankMatchStatus').lean();
       if (!c || c.autoCharged || !['none', 'pending'].includes(c.bankMatchStatus || 'none')) return 'resuelto';
     }
-    if (await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: since } })) return 'ya cargado';
-    const cs = await ChatStatus.findOne({ userId }).select('status receiptAskAt').lean();
+    // Cargas desde un rato ANTES de la imagen (el cajero cargó y recién después llegó la foto); en un reenvío, desde el original.
+    const back = new Date(since.getTime() - RECEIPT_ASK_BACK_MS);
+    const depFrom = (depositSince && new Date(depositSince) < back) ? new Date(depositSince) : back;
+    if (await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: depFrom } })) return 'ya cargado';
+    const cs = await ChatStatus.findOne({ userId }).select('status receiptAskAt receiptAskCount').lean();
     if (!cs) return 'sin chat';
-    if (cs.status === 'payments' || cs.status === 'comunidad') return 'lo atiende una persona';
-    // Un agente (persona) ya le escribió después de la imagen: sigue él.
-    if (await Message.exists({ receiverId: userId, senderRole: { $in: ADMIN_ROLES }, type: { $ne: 'system' }, adminOnly: { $ne: true }, timestamp: { $gt: since } })) return 'contestó un agente';
-    // Mandó otra imagen después: si todavía se está leyendo o salió completa, decide esa.
-    const newer = await Message.find({ senderId: userId, type: 'image', timestamp: { $gt: since } }).sort({ timestamp: -1 }).limit(5).select('id').lean();
-    if (newer.length) {
-      const comps = await Comprobante.find({ messageId: { $in: newer.map((m) => m.id) } }).select('messageId isComprobante amount coelsaCode originHolder').lean();
-      if (newer.some((m) => !comps.some((c) => c.messageId === m.id)) || comps.some((c) => c.isComprobante && !_receiptMissing(c).length)) return 'hay otra imagen';
+    if (cs.status !== 'open') return 'lo atiende una persona';
+    // Un agente (persona) ya le escribió después de la imagen: sigue él. Cuentan sus mensajes y sus comandos rápidos (`/algo`, que se
+    // guardan como 'system' / 'system'); no cuentan los automáticos firmados "Sistema" con rol admin (CBU, bienvenida, carga).
+    if (await Message.exists({ receiverId: userId, adminOnly: { $ne: true }, timestamp: { $gt: since }, $or: [
+      { senderRole: { $in: ADMIN_ROLES }, type: { $ne: 'system' }, senderUsername: { $ne: 'Sistema' } },
+      { senderId: 'system', senderRole: 'system', type: 'system' }
+    ] })) return 'contestó un agente';
+    // #242: al cliente del CBU especial no se le carga solo ⇒ no hay nada que pedirle (lectura sola: no anota la cuenta mostrada).
+    const _dc = await _dniCbuActive();
+    if (_dc) {
+      const u = await User.findOne({ id: userId }).select('id role +dni +dniSource +cbuMode').lean();
+      if (u && dniCbu.decide(u, _dc)) return 'CBU especial';
+    }
+    // Otra imagen de estos minutos, anterior o posterior: si salió completa no hay nada que pedir; si es posterior y todavía se
+    // está leyendo, decide esa.
+    const others = (await Message.find({ senderId: userId, type: 'image', timestamp: { $gte: back } }).sort({ timestamp: -1 }).limit(10).select('id timestamp').lean()).filter((m) => m.id !== messageId);
+    if (others.length) {
+      const comps = await Comprobante.find({ messageId: { $in: others.map((m) => m.id) } }).select('messageId isComprobante amount coelsaCode originHolder').lean();
+      if (comps.some((c) => c.isComprobante && !_receiptMissing(c).length)) return 'hay otra imagen completa';
+      if (others.some((m) => new Date(m.timestamp) > since && !comps.some((c) => c.messageId === m.id))) return 'hay otra imagen leyéndose';
     }
 
     // Turno ATÓMICO entre instancias: un pedido cada RECEIPT_ASK_GAP_MS y RECEIPT_ASK_MAX seguidos. Una carga acreditada después
@@ -1584,20 +1601,25 @@ async function _receiptAskMaybe({ userId, username, messageId, compId, missing }
     const prevAt = cs.receiptAskAt ? new Date(cs.receiptAskAt) : null;
     if (prevAt && now - prevAt < RECEIPT_ASK_GAP_MS) return 'recién pedido';
     const fresh = !prevAt || (now - prevAt > RECEIPT_ASK_WINDOW_MS) || !!(await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: prevAt } }));
+    // El texto se resuelve ANTES de tomar el turno: con un comando vaciado no se gasta el pedido (ni sale el segundo texto sin el primero).
+    const next = fresh ? 1 : (Number(cs.receiptAskCount) || 0) + 1, max = soft ? 1 : RECEIPT_ASK_MAX;
+    let content = null;
+    if (next <= max) {
+      content = await renderSystemCommand(next === 1 ? '/sys_receipt_incomplete' : '/sys_receipt_incomplete_2', next === 1 ? RECEIPT_ASK_TEXT : RECEIPT_ASK_TEXT_2, { faltan: missing.join(' y ') });
+      if (!content) return 'texto vacío';
+    }
     const got = await ChatStatus.findOneAndUpdate(
       { userId, receiptAskAt: prevAt }, // null también vale para "sin el campo"
       fresh ? { $set: { receiptAskAt: now, receiptAskCount: 1 } } : { $set: { receiptAskAt: now }, $inc: { receiptAskCount: 1 } },
       { new: true }
     ).select('receiptAskCount').lean();
     if (!got) return 'lo tomó otra instancia';
-    const n = Number(got.receiptAskCount) || 1;
-    if (n > RECEIPT_ASK_MAX) {
-      if (n === RECEIPT_ASK_MAX + 1) await _emitAdminOnlyChatNote(userId, username, `🧾 Ya se le pidió ${RECEIPT_ASK_MAX} veces el comprobante completo y sigue faltando ${missing.join(' y ')}. No se le pide más solo: atendelo vos y verificá en el banco antes de cargar.`);
+    const n = next;
+    if (n > max) {
+      if (n === max + 1) await _emitAdminOnlyChatNote(userId, username, `🧾 Ya se le pidió ${max === 1 ? 'una vez' : max + ' veces'} el comprobante completo y sigue faltando ${missing.join(' y ')}. No se le pide más solo: atendelo vos y verificá en el banco antes de cargar.`);
       return 'tope';
     }
 
-    const content = await renderSystemCommand(n === 1 ? '/sys_receipt_incomplete' : '/sys_receipt_incomplete_2', n === 1 ? RECEIPT_ASK_TEXT : RECEIPT_ASK_TEXT_2, { faltan: missing.join(' y ') });
-    if (!content) return 'texto vacío'; // comando vaciado a propósito
     // `type:'system'` (para la auditoría y la encuesta NO es un agente) pero firmado "Soporte": el cliente lo ve como un mensaje más del chat.
     const data = { id: uuidv4(), senderId: 'admin', senderUsername: 'Soporte', senderRole: 'admin', receiverId: userId, receiverRole: 'user', content, type: 'system', timestamp: new Date() };
     await Message.create({ ...data, read: false });
@@ -1606,8 +1628,8 @@ async function _receiptAskMaybe({ userId, username, messageId, compId, missing }
     notifyAdmins('new_message', { message: data, userId, username });
     User.findOne({ id: userId }).select('id username fcmToken fcmTokens').lean()
       .then((u) => u && sendPushIfOffline(u, '💬 Soporte', content.slice(0, 120), { tag: 'chat-message' })).catch(() => {});
-    await _emitAdminOnlyChatNote(userId, username, `🤖 Se le pidió solo el comprobante completo (pedido ${n} de ${RECEIPT_ASK_MAX}; falta ${missing.join(' y ')}). Esperá a que lo mande: si se lee bien, la carga entra sola.`);
-    logger.info(`[receipt-ask] ${username}: pedido ${n}/${RECEIPT_ASK_MAX} (falta ${missing.join(' y ')})`);
+    await _emitAdminOnlyChatNote(userId, username, `🤖 Se le pidió solo el comprobante completo (pedido ${n} de ${max}; falta ${missing.join(' y ')}). Si lo manda completo y la transferencia llegó a un banco automático, la carga entra sola; si no, seguí como siempre.`);
+    logger.info(`[receipt-ask] ${username}: pedido ${n}/${max} (falta ${missing.join(' y ')})`);
     return 'pedido';
   } catch (e) {
     logger.warn(`[receipt-ask] ${username}: ${e.message}`);
@@ -1771,7 +1793,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
         });
       } catch (_) {}
       // #250: volvió a mandar la MISMA imagen incompleta (y esa transferencia no se cargó): corre el pedido siguiente.
-      if (_askOn && sameUser && _receiptMissing(base).length) _receiptAskMaybe({ userId, username, messageId, compId: original.id, missing: _receiptMissing(base) });
+      if (_askOn && sameUser && _receiptMissing(base).length) _receiptAskMaybe({ userId, username, messageId, compId: original.id, missing: _receiptMissing(base), soft: !!(base.amount && opKey), depositSince: original.createdAt });
       if (sameUser) {
         // Reenvío inmediato (mismo cliente, < 10 min): casi siempre es el doble
         // toque / "no me contestaron, lo mando de nuevo" — no un intento de
@@ -1833,7 +1855,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     if (_dcSpecial) return; // #242: destino = CBU especial ⇒ no hay nada que matchear en el banco con API
     // Banco automático: si fue al CBU con API, intentar matchear + cargar.
     hgcashMatchFromComprobante({ ...base, status }).catch(() => {});
-    if (_askOn) _receiptAskMaybe({ userId, username, messageId, compId: base.id, missing: _receiptMissing(base) }); // #250 (espera adentro: si entra la carga, no escribe)
+    if (_askOn) _receiptAskMaybe({ userId, username, messageId, compId: base.id, missing: _receiptMissing(base), soft: !!(base.amount && opKey) }); // #250 (espera adentro: si entra la carga, no escribe)
   } catch (e) {
     // Defensa total: este análisis NUNCA debe romper nada del chat.
     logger.warn(`[comprobante] analyzeComprobanteFromMessage falló: ${e.message}`);
@@ -3920,7 +3942,8 @@ function _auditCountMessages(msgs) {
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
     if (m.senderRole !== 'user' || m._auto) continue;
-    const answered = msgs.slice(i + 1).some(x => x.senderRole !== 'user');
+    // #250b: el pedido automático del comprobante ('system' firmado "Soporte") no cuenta como respuesta.
+    const answered = msgs.slice(i + 1).some(x => x.senderRole !== 'user' && !(x.type === 'system' && x.senderUsername === 'Soporte'));
     if (!answered) unanswered++;
   }
   return { agents, userMsgs: realUser.length, agentMsgs, unanswered };

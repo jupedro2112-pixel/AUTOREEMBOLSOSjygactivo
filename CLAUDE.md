@@ -289,8 +289,8 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   DNIs al #242: abrir cualquiera de esas cosas es una etapa nueva con el owner. Credenciales solo desde el panel. Detalle en
   `docs/ARCHITECTURE.md` §18. Test: `node scripts/test-pepepay.js`.
 - **Pedir solo el comprobante completo (#250; APAGADO de fábrica, llave `receiptAsk` en COMANDOS → 🧩 Funciones nuevas):** `_receiptAskMaybe`
-  solo escribe en el chat; no tocarle plata ni estados de comprobantes, y llamarla SIN `await`. `_receiptMissing` tiene que pedir lo mismo
-  que usa `_comprobanteMatchesMovement`: si cambia una, cambiar la otra. Textos en `/sys_receipt_incomplete` y `_2`. No renombrar
+  solo escribe en el chat; no tocarle plata ni estados de comprobantes, y llamarla SIN `await`. `_receiptMissing` sigue las condiciones
+  fuertes de `_comprobanteMatchesMovement` (monto + titular o COELSA): si cambia una, revisar la otra. Textos en `/sys_receipt_incomplete` y `_2`. No renombrar
   `// ===== #250 PEDIR COMPROBANTE COMPLETO` / su `fin`. Test: `node scripts/test-receipt-ask.js`.
 - **Reservas de transferencias (`matchStatus:'claiming'`) — #246b/#246c:** la carga manual sin transferencia elegida la RESERVA
   antes de `plat.depositToUser` (`_hgManualPreClaim`). Todo reclamo NUEVO a `claiming` guarda `claimingAt: new Date()` (sin eso el

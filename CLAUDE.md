@@ -242,6 +242,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - **Alta pública = nunca vincular (#248, réplica #279c de BUFFALOGIROX):** un alta sin staff que recibe `alreadyExists` de la plataforma
   (JUGAYGANA vieja o jugaygana.io) rechaza ANTES de crear nada local; vincular sin la clave del jugador = robarle la cuenta. Solo vinculan
   el login (tras validar la clave) y las altas del panel. Test: `node scripts/test-signup-no-link.js`.
+- **Login sin clave fija (#249):** importar a un jugador de la JUGAYGANA vieja desde el login exige que JUGAYGANA confirme su clave
+  (`jugayganaService.loginAsUser`, `transient` ⇒ 503) y se guarda la REAL; una cuenta importada antes con "asd123" solo entra con esa
+  clave si JUGAYGANA la confirma. No volver a crear usuarios con una clave fija ni a aceptar "asd123" como atajo. Test: `node scripts/test-login-no-default.js`.
 - **Registro con SMS obligatorio (#166):** `/api/auth/register` exige phone+otpCode; un celular
   = una cuenta (`phoneKey`). `register-quick` está cerrado (410). No reabrir "sin SMS" sin el owner.
 - **Registro sólo con invitación (#231, apagado de fábrica):** `Config['registrationMode']` (COMANDOS → 👤 Registro de clientes). Todo camino

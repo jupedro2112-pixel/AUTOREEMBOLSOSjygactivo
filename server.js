@@ -7785,11 +7785,28 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
       // atajo dejó de ser necesario. Rollback: git revert.
     }
     
+    // #249 CUENTAS IMPORTADAS CON "asd123": las que el login viejo creó con la clave fija siguen teniendo ese hash, así
+    // que "asd123" les abre la cuenta a cualquiera. Mientras no la hayan cambiado, entrar con "asd123" exige que JUGAYGANA la
+    // confirme como su clave real. (Un usuario ya mudado a jugaygana.io no tiene cuenta usable en la vieja: se deja como está.)
+    if (isValidPassword && password === 'asd123' && userObj.source === 'jugaygana' && !userObj.passwordChangedAt
+        && !isAdminRole(userObj.role) && userObj.platform !== 'partner' && userObj.loginWithoutPassword !== true) {
+      let _jgChk = null;
+      try { _jgChk = await jugayganaService.loginAsUser(userObj.username, password); } catch (e) { _jgChk = { success: false, transient: true, error: e.message }; }
+      if (!_jgChk || !_jgChk.success) {
+        if (_jgChk && _jgChk.transient) {
+          logger.warn(`[Login] ${userObj.username} entra con "asd123": no se pudo confirmar con JUGAYGANA (${_jgChk.error})`);
+          return res.status(503).json({ error: 'La plataforma no está respondiendo en este momento. Probá de nuevo en 1-2 minutos.', code: 'PLATFORM_UNAVAILABLE' });
+        }
+        logger.warn(`[Login] ${userObj.username}: "asd123" rechazada por JUGAYGANA (cuenta importada con la clave fija)`);
+        return res.status(401).json({ error: 'Credenciales inválidas' });
+      }
+    }
+
     if (!isValidPassword) {
       logger.debug(`Wrong password for ${loginIdentifier}`);
       return res.status(401).json({ error: 'Credenciales inválidas' });
     }
-    
+
     logger.info(`Login successful for ${loginIdentifier}`);
     
     // Actualizar lastLogin usando el modelo de Mongoose

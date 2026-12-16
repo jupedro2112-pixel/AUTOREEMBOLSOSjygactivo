@@ -115,7 +115,7 @@ function world(over) {
   t('el esquema de documentos no quedó modificado', !posts[4].output_config.format.schema.required.includes('parece_comprobante'));
   Module._load = orig;
   const ff = read('src/services/featureFlags.js');
-  t('llave apagada de fábrica, en COMANDOS (no en Bancos)', /receiptAsk: false/.test(ff) && /BANK_KEYS = Object\.freeze\(\['dniCbu', 'pepepay'\]\)/.test(ff));
+  t('llave apagada de fábrica, en COMANDOS (no en Bancos)', /receiptAsk: false/.test(ff) && /BANK_KEYS = Object\.freeze\(\['dniCbu', 'pepepay', 'sharedLedger'\]\)/.test(ff));
   t('los dos textos se editan en COMANDOS', /name: '\/sys_receipt_incomplete',/.test(srv) && /name: '\/sys_receipt_incomplete_2',/.test(srv));
   console.log(`${ok} OK · ${fail} fallas`); process.exit(fail ? 1 : 0);
 })();

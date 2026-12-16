@@ -84,7 +84,7 @@ const bankMovementSchema = new mongoose.Schema({
   matchedUsername: { type: String, default: null },
   matchedComprobanteId: { type: String, default: null },
   // #155 Bandeja del banco / cierre diario
-  chargeSource: { type: String, default: null },   // auto | assigned (bandeja) | manual_link (carga manual anclada) | legacy_amount (consumo por monto) | close_link (vinculado por el cierre)
+  chargeSource: { type: String, default: null },   // auto | auto_known (#252 sin comprobante) | assigned (bandeja) | manual_link (carga manual anclada) | legacy_amount (consumo por monto) | close_link (vinculado por el cierre)
   transactionId: { type: String, default: null, index: true }, // Transaction.id de la acreditación vinculada
   assignedBy: { type: String, default: null },
   assignedAt: { type: Date, default: null },
@@ -96,6 +96,11 @@ const bankMovementSchema = new mongoose.Schema({
   payoutId: { type: String, default: null },
   sweepId: { type: String, default: null },
   chargeError: { type: String, default: null },
+  // #251 registro compartido entre apps (sin default: solo se escriben con la función prendida)
+  sharedSync: { type: String },    // 'ok' = anotada en la base común | 'conflict' = otra app ya la tenía (posible carga doble)
+  sharedTakenBy: { type: String }, // la app que la cargó
+  // #252 carga sin comprobante (cliente conocido): { at, ok, why, userId, username, basis, mode }
+  noReceipt: { type: mongoose.Schema.Types.Mixed },
   claimingAt: { type: Date, default: null }, // #246c: cuándo pasó a 'claiming' (el barrido manda a revisión una reserva colgada)
   chargeAttempts: { type: Number, default: 0 }, // intentos de auto-carga fallidos
   chargedAt: { type: Date, default: null },

@@ -1821,3 +1821,30 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   agentes y las imágenes posteriores, toma el turno en `ChatStatus.receiptAskAt` (escritura condicional) y manda el mensaje.
 - **Tres entradas:** comprobante leído incompleto; imagen que parece comprobante y no se lee; la misma imagen incompleta reenviada.
 - **No es durable:** si la instancia se reinicia durante los 20 s, ese pedido se pierde y el chat queda como siempre, para el equipo.
+
+## 20. Registro compartido entre apps (#251) — APAGADO de fábrica
+
+`src/services/sharedLedger.js` (acceso a la base común; ninguna función tira, contesta `{unavailable}`) + bloque
+`// ===== #251 REGISTRO COMPARTIDO` … `fin` de `server.js`. Segunda conexión de mongoose, perezosa, `BANK_SHARED_URI`.
+
+- **Colecciones:** `transfers` (`_id` = clave; `app`, `state` `claimed` → `charged`, `token`; TTL 180 d), `receipts` (imagen / COELSA),
+  `unlinked` (cargas a mano sin transferencia, 3 d), `people` (hash de titular → apps donde cargó), `apps` (latido), `events`.
+  Titulares, CUIT y CBU van como sha256 (un CUIT se puede adivinar probando: es minimización, no anonimato). Los usuarios van en claro.
+- **Claves:** `c:<COELSA>` y `m:<banco>:<movementId>`. Se reclaman todas o ninguna. El candado es el `_id` único de Mongo.
+- **Reclamo:** `_sharedClaim` justo antes de la plataforma, en `hgcashAutoCarga` (automática, asignada, sin comprobante) y en la carga
+  manual. `_sharedRelease` solo si la carga seguro no salió; lo ambiguo queda tomado y la otra app la manda a revisión.
+- **`_sharedSyncTick` (1 min):** anota lo cargado acá en los últimos 3 días (`BankMovement.sharedSync`: `ok` | `conflict` = POSIBLE CARGA
+  DOBLE, chat + Telegram), marca lo pendiente que cargó otra app (`sharedTakenBy`; en `block` pasa a `duplicate`, salvo una carga propia
+  en duda) y lee el historial de titulares (`Config['sharedledgerpeople']`).
+- **Carga manual:** con transferencia reclamada por otra app, 409 (`SHARED_TAKEN`); si el cajero la eligió no se puede forzar. Sin
+  transferencia se miran los comprobantes del cliente (COELSA, o titular + monto en 24 h) y se puede confirmar con `sharedForce`.
+- **Reclamo sin terminar de otra app:** 🏦 Banco → "🔓 Soltar" (admin general; más de 30 min y nunca algo ya cargado).
+
+## 21. Carga sin comprobante a un cliente conocido (#252) — APAGADO de fábrica
+
+Bloque `// ===== #252 CARGA SIN COMPROBANTE` … `fin`. `_knownTick` (30 s) mira entrantes `pending` de entre 1 y 30 min; cada una se
+evalúa una vez (`BankMovement.noReceipt`). `_knownDecide` exige un solo usuario para ese titular, antecedente `auto_charged` con
+comprobante (`chargeSource:'auto'`) en 6 meses, nombre coincidente y CUIT de persona o CBU; solo por nombre pide `allowName` y 2 cargas.
+Carga por `hgcashAutoCarga({ known })` (`chargeSource:'auto_known'`: no enseña DNI ni sirve de antecedente). El comprobante que llega
+después se ata en `_knownLateReceipt`; si lo mandó otro cliente, alerta. hgcash suele informar solo el nombre: ahí casi todo cae en
+"solo por nombre".

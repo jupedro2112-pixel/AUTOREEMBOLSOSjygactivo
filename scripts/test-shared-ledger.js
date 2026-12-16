@@ -1,0 +1,202 @@
+// #251 Registro compartido entre apps + #252 Carga sin comprobante. Corre el código REAL de server.js (bloques, hgcashAutoCarga y la
+// ruta de carga manual) y el servicio REAL, con DOS apps simuladas sobre una misma base común de mentira.
+// Uso: node scripts/test-shared-ledger.js
+const fs = require('fs'), path = require('path');
+const root = path.join(__dirname, '..');
+const srv = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+let ok = 0, fail = 0;
+const t = (n, c, extra) => { if (c) { ok++; console.log('✓ ' + n); } else { fail++; console.log('✗ ' + n + (extra !== undefined ? ' → ' + JSON.stringify(extra) : '')); } };
+const cut = (a, b, inc) => { const i = srv.indexOf(a), j = srv.indexOf(b, i); if (i < 0 || j < 0) throw new Error('no encontré ' + a); return srv.slice(i, j) + (inc ? b : ''); };
+const fnSrc = (head) => cut(head, '\n}\n', true);
+
+// ── mini Mongo ──
+const V = (x) => (x instanceof Date ? x.getTime() : x);
+const get = (d, k) => k.split('.').reduce((o, p) => (o == null ? undefined : o[p]), d);
+const hit = (d, q) => Object.keys(q || {}).every((k) => {
+  if (k === '$or') return q.$or.some((s) => hit(d, s));
+  const c = q[k], v = get(d, k);
+  if (c === null) return v == null;
+  if (typeof c !== 'object' || c instanceof Date) return V(v) === V(c);
+  return Object.keys(c).every((o) => { const x = c[o];
+    if (o === '$in') return x.some((y) => (y === null ? v == null : V(y) === V(v)) || (Array.isArray(v) && v.includes(y)));
+    if (o === '$nin') return !x.some((y) => (y === null ? v == null : V(y) === V(v)));
+    if (o === '$ne') return x === null ? v != null : V(v) !== V(x);
+    if (o === '$exists') return (v !== undefined) === x;
+    if (v == null) return false;
+    if (o === '$gte') return V(v) >= V(x); if (o === '$gt') return V(v) > V(x); if (o === '$lte') return V(v) <= V(x); if (o === '$lt') return V(v) < V(x);
+    throw new Error('operador ' + o); });
+});
+const setp = (d, k, v) => { const p = k.split('.'); let o = d; while (p.length > 1) { const a = p.shift(); o = o[a] = o[a] || {}; } o[p[0]] = v; };
+const apply = (d, u, ins) => { for (const k in (u.$set || {})) setp(d, k, u.$set[k]); for (const k in (u.$unset || {})) delete d[k]; for (const k in (u.$inc || {})) d[k] = (d[k] || 0) + u.$inc[k]; if (ins) for (const k in (u.$setOnInsert || {})) setp(d, k, u.$setOnInsert[k]); };
+const dupErr = () => Object.assign(new Error('E11000'), { code: 11000 });
+const cursor = (get0) => { const s = { sort(o) { s.o = o; return s; }, limit(n) { s.n = n; return s; }, select() { return s; }, lean() { return s; }, toArray: () => Promise.resolve(s.run()),
+  run() { let r = get0(); if (Array.isArray(r)) { if (s.o) { const [k, dir] = Object.entries(s.o)[0]; r = r.slice().sort((a, b) => dir * ((V(a[k]) || 0) - (V(b[k]) || 0))); } if (s.n) r = r.slice(0, s.n); return r.map((x) => ({ ...x })); } return r ? { ...r } : null; },
+  then(a, b) { return Promise.resolve().then(() => s.run()).then(a, b); } }; return s; };
+function coll(uniq, rows) {
+  rows = rows || [];
+  const upd = (q, u, o) => { const d = rows.find((r) => hit(r, q)); if (d) { apply(d, u); return { d, modifiedCount: 1, matchedCount: 1 }; }
+    if (o && o.upsert) { if (q[uniq] != null && rows.some((r) => r[uniq] === q[uniq])) throw dupErr(); const n = {}; for (const k in q) if (typeof q[k] !== 'object') n[k] = q[k]; apply(n, u, true); rows.push(n); return { d: n, modifiedCount: 0, matchedCount: 0 }; } return { d: null, modifiedCount: 0, matchedCount: 0 }; };
+  const c = { rows, find: (q) => cursor(() => rows.filter((r) => hit(r, q))), findOne: (q) => cursor(() => rows.find((r) => hit(r, q)) || null),
+    insertOne: async (d) => { if (uniq && d[uniq] != null && rows.some((r) => r[uniq] === d[uniq])) throw dupErr(); rows.push({ ...d }); return {}; }, create: async (d) => { await c.insertOne(d); return d; },
+    updateOne: async (q, u, o) => upd(q, u, o), findOneAndUpdate: (q, u, o) => { const b = rows.find((r) => hit(r, q)), prev = b && { ...b }; const r = upd(q, u, o); const out = o && o.new === false ? prev : (r.d && { ...r.d }); const p = Promise.resolve(out || null); p.lean = () => p; return p; },
+    deleteOne: async (q) => { const i = rows.findIndex((r) => hit(r, q)); if (i >= 0) rows.splice(i, 1); return { deletedCount: i >= 0 ? 1 : 0 }; },
+    deleteMany: async (q) => { let n = 0; for (let i = rows.length - 1; i >= 0; i--) if (hit(rows[i], q)) { rows.splice(i, 1); n++; } return { deletedCount: n }; },
+    countDocuments: async (q) => rows.filter((r) => hit(r, q)).length, bulkWrite: async (ops) => { for (const o of ops) upd(o.updateOne.filter, o.updateOne.update, { upsert: o.updateOne.upsert }); }, createIndex: async () => {} };
+  return c;
+}
+let shared, sharedDown = false;
+const freshShared = () => { const cs = {}; shared = { cs, collection: (n) => { if (sharedDown) throw new Error('mongodb+srv://u:CLAVE@x/y caída'); return cs[n] || (cs[n] = coll('_id')); } }; };
+
+// ── una app: server.js de verdad con todo lo demás de mentira ──
+const CODE = [
+  fnSrc('function _normName(s) {'), fnSrc('function _nameMatch(a, b) {'), cut('const BANK_IDENTITY_STATES', '\n', true), cut('const BANK_IDENTITY_MIN_NAME', '\n', true),
+  fnSrc('function _bankFromKey(fromName) {'), fnSrc('function _bankIdentityOr(mov) {'), fnSrc('async function _bankReleaseClaim('),
+  cut('// ===== #251 REGISTRO COMPARTIDO =====', '// ===== fin #251'), cut('// ===== #252 CARGA SIN COMPROBANTE =====', '// ===== fin #252'),
+  fnSrc('async function hgcashAutoCarga({'),
+].join('\n');
+const DEP = cut("app.post('/api/admin/deposit'", "\n});\n", true);
+const A = '20301112223', mk = (id, o) => Object.assign({ movementId: id, provider: 'hgcash', direction: 'Inbound', matchStatus: 'pending', status: 'done', amount: 5000, fromName: 'JUAN PEREZ', fromKey: 'JUAN PEREZ', coelsaCode: 'XJ8G7V957G41YMXDNEMPYR', createdAt: new Date(Date.now() - 2 * 60000) }, o);
+function mkApp(name, over) {
+  delete require.cache[require.resolve('../src/services/sharedLedger')];
+  const ledger = require('../src/services/sharedLedger'); ledger._reset(async () => { if (sharedDown) throw new Error('mongodb+srv://u:CLAVE@x/y caída'); return shared; });
+  const W = { name, cfg: {}, flags: { sharedLedger: true, knownSender: true }, notes: [], paid: [], tg: [], routes: {}, ledger, hg: { enabled: true, mode: 'auto', ownCbus: [] }, plat: async () => ({ success: true, data: {} }),
+    mov: coll('movementId'), comp: coll('id'), tx: coll('id'), charge: coll('chargeKey'), user: coll('id', [{ id: 'u1', username: 'juan1', role: 'user', isActive: true }, { id: 'u2', username: 'otro2', role: 'user', isActive: true }]) };
+  Object.assign(W, over);
+  const stub = () => { const f = function () { return Promise.resolve(null); }; return f; };
+  const env = { process: { env: { BANK_SHARED_APP: name } }, console: { log() {}, error() {}, warn() {} }, Date, Math, Number, String, Object, Array, Set, Map, Promise, JSON, Error, isNaN, parseInt, parseFloat, RegExp, undefined,
+    sharedLedger: ledger, BankMovement: W.mov, Comprobante: W.comp, Transaction: W.tx, HgcashCharge: W.charge, User: W.user, Command: coll('name'), Message: coll('id'),
+    featureFlags: { isOn: async (k) => !!W.flags[k], isOnFresh: async (k) => !!W.flags[k] }, getConfig: async (k, d) => (k in W.cfg ? W.cfg[k] : d), setConfig: async (k, v) => { W.cfg[k] = v; return true; },
+    _emitAdminOnlyChatNote: async (id, u, c) => { W.notes.push(c); }, logger: { info() {}, warn(m) { W.warn = (W.warn || []).concat(m); }, error() {} }, telegramAlert: { isEnabled: () => true, esc: (x) => x, send: async (m) => { W.tg.push(m); } },
+    _projectLabel: () => 'proyecto', _digits: (s) => String(s || '').replace(/\D/g, ''), _amountsEqual: (a, b) => Math.abs(Number(a) - Number(b)) < 0.01, _emitHgcashUpdate() {}, _bankLabel: () => 'hgcash',
+    getHgcashConfig: async () => W.hg, _bankCfgForMovement: async () => W.hg, _statusAccredited: (s) => s === 'done', _hgMovementAutoOff: () => W.autoOff || null,
+    _comprobanteMatchesMovement: (c, m) => c.amount === m.amount && env._nameMatch0(c.originHolder, m.fromName), _nameMatch0: (a, b) => String(a || '').toUpperCase() === String(b || '').toUpperCase(),
+    plat: { depositToUser: async (u, a) => { const r = await W.plat(u, a); if (r && r.success) W.paid.push([u, a]); return r; }, getUserBalanceWithRetry: async () => ({ success: false }) },
+    hgcashHandleChargeFailure: async (m) => { await W.mov.updateOne({ movementId: m.movementId }, { $set: { matchStatus: 'pending' } }); }, hgcashHandleMigratingWait: async () => false,
+    uuidv4: () => 'tx' + Math.random(), jugaygana: { errToString: (e) => String(e) }, setInterval() {}, setTimeout: () => ({ unref() {} }), io: { to: () => ({ emit() {} }) }, connectedUsers: new Map(), metaCapi: { track: async () => {}, valueCategory: () => null }, resolveSysContent: () => null,
+    getGeneralDepositBonusConfig: async () => ({ active: false }), _rouletteHasAppInstalled: () => false, HGCASH_APP_BONUS_20_UNTIL: new Date(0), getHgcashAppBonusConfig: async () => ({}), claimAutoPromoPercent: async () => ({}), getBankShown: async () => 'manual',
+    _isGeneralAdminReq: (r) => r.user.role === 'admin', adminMiddleware: 0, authMiddleware: 0, depositorMiddleware: 0, _hgManualPreClaim: async () => null, _bankMultiAccountForUser: async () => null, _findBankMultiAccount: async () => null, _hgcashApplyAppBonus: async () => ({ applied: false }),
+    _dniCbuLearnFromMovement: async () => { W.learned = true; }, _alertMoneyAmbiguous: async () => {},
+    app: { get: (p, ...h) => { W.routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { W.routes['POST ' + p] = h[h.length - 1]; } } };
+  const scope = new Proxy(env, { has: (o, k) => k !== 'arguments' && typeof k === 'string', get: (o, k) => (k === Symbol.unscopables ? undefined : (k in o ? o[k] : (o[k] = stub()))) });
+  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + DEP + '\nreturn { _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _knownTick, _knownDecide, _knownLateReceipt, _knownStats, hgcashAutoCarga }; }')(scope); W.env = env;
+  W.call = async (route, body, role) => { const out = { code: 200 }; const res = { headersSent: false, status(c) { out.code = c; return res; }, json(j) { out.j = j; res.headersSent = true; return res; } }; await W.routes[route]({ body: body || {}, query: {}, params: {}, user: { role: role || 'admin', username: 'cajero', userId: 'a' } }, res); return out; };
+  W.load = (m, comp) => { if (!W.mov.rows.some((x) => x.movementId === m.movementId)) W.mov.rows.push({ ...m }); return W.F.hgcashAutoCarga({ movement: m, comprobante: comp || null, mode: 'auto', assign: comp ? null : { user: W.user.rows[0], agent: 'cajero' } }); };
+  W.m = (id) => W.mov.rows.find((x) => x.movementId === id);
+  return W;
+}
+const pair = (mode) => { sharedDown = false; freshShared(); const a = mkApp('a.com'), b = mkApp('b.com'); if (mode) { a.cfg.sharedLedger = { mode }; b.cfg.sharedLedger = { mode }; } return [a, b]; };
+const tick = () => new Promise((r) => setTimeout(r, 15));
+
+(async () => {
+  process.env.BANK_SHARED_URI = 'mongodb+srv://u:CLAVE@x/y';
+  let a, b, r;
+  // ── servicio ──
+  [a, b] = pair('block'); const L = a.ledger;
+  t('claves: COELSA normalizado + id del aviso', JSON.stringify(L.transferKeys(mk('m1', { coelsaCode: ' xj8g7v957g41ymxdnempyr ' }))) === '["c:XJ8G7V957G41YMXDNEMPYR","m:hgcash:m1"]');
+  t('un "COELSA" numérico o corto no sirve de clave', L.normCoelsa('123456789012345678901234') === null && L.normCoelsa('ABC123') === null);
+  r = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? a : b).ledger.claim(i % 2 ? 'a.com' : 'b.com', ['c:K'], {})));
+  t('20 reclamos a la vez ⇒ una sola app', r.filter((x) => x.ok).length === 10 && r.filter((x) => x.taken).length === 10 && new Set(r.map((x, i) => (x.ok ? i % 2 : null)).filter((x) => x !== null)).size === 1);
+  await L.claim('a.com', ['c:Z'], {}); r = await b.ledger.claim('b.com', ['m:nuevo', 'c:Z'], {});
+  t('si una clave es de otra app no queda ninguna tomada', r.taken && r.taken.app === 'a.com' && !shared.cs.transfers.rows.some((x) => x._id === 'm:nuevo'));
+  await L.markCharged('a.com', ['c:Z'], {}); await L.release('a.com', ['c:Z'], 'x'); r = await L.forceRelease('c:Z');
+  t('lo cargado no se suelta nunca', r.released === 0 && shared.cs.transfers.rows.some((x) => x._id === 'c:Z' && x.state === 'charged'));
+
+  // ── carga automática en dos apps ──
+  const comp = { id: 'c1', userId: 'u1', amount: 5000, originHolder: 'Juan Perez', isComprobante: true, createdAt: new Date(), bankMatchStatus: 'none' };
+  [a, b] = pair('block'); a.comp.rows.push({ ...comp }); b.comp.rows.push({ ...comp });
+  let rs = await Promise.all([a.load(mk('m1'), comp), b.load(mk('m1'), comp)]);
+  t('FRENAR: la misma transferencia en dos apps a la vez ⇒ se paga UNA', a.paid.length + b.paid.length === 1, [a.paid, b.paid, rs]);
+  [a, b] = pair('block'); await a.load(mk('m1'), null); await a.F._sharedSyncTick(); r = await b.load(mk('otro-id'), null);
+  t('FRENAR: mismo COELSA con otro id ⇒ tampoco', r.reason === 'shared_taken' && b.paid.length === 0 && b.m('otro-id').matchStatus === 'duplicate' && b.m('otro-id').sharedTakenBy === 'a.com');
+  t('FRENAR: deja nota con la app y el usuario, y suelta su candado local', /YA SE CARGÓ.*a\.com \(@juan1\)/.test(b.notes.join()) && b.charge.rows.length === 0);
+  [a, b] = pair(); await a.load(mk('m1'), null); await a.F._sharedSyncTick(); r = await b.load(mk('m1'), null);
+  t('MODO AVISO (de fábrica): carga igual y avisa', r.ok && b.paid.length === 1 && /MODO AVISO/.test(b.notes.join()));
+  await b.F._sharedSyncTick(); await b.F._sharedSyncTick();
+  t('…y la carga doble se alerta UNA vez (chat + Telegram)', b.notes.filter((n) => /POSIBLE CARGA DOBLE/.test(n)).length === 1 && b.tg.length === 1 && b.m('m1').sharedSync === 'conflict');
+  [a, b] = pair(); a.flags.sharedLedger = false; await a.load(mk('m1'), null); await a.F._sharedSyncTick();
+  t('apagado: no toca la base común', a.paid.length === 1 && !shared.cs.transfers);
+
+  // ── sin base común ──
+  [a] = pair('block'); sharedDown = true; a.comp.rows.push({ ...comp }); r = await a.load(mk('m1'), comp);
+  t('FRENAR + base caída: la automática va a revisión', r.reason === 'shared_unavailable' && a.paid.length === 0 && a.m('m1').matchStatus === 'needs_review');
+  r = await a.F.hgcashAutoCarga({ movement: a.m('m1'), comprobante: null, mode: 'auto', assign: { user: a.user.rows[0], agent: 'x', force: true } });
+  t('…y una persona la puede forzar, con nota', r.ok && a.paid.length === 1 && /SIN poder consultar/.test(a.notes.join()));
+  t('la dirección de la base (con la clave) nunca sale en un log', !/CLAVE/.test(JSON.stringify(a.warn) + JSON.stringify(a.ledger.status())), a.warn);
+  [a] = pair(); sharedDown = true; r = await a.load(mk('m1'), null); t('MODO AVISO + base caída: carga normal', r.ok);
+
+  // ── resultado de la plataforma ──
+  [a, b] = pair('block'); a.plat = async () => ({ success: false, error: 'no' }); await a.load(mk('m1'), null); await tick(); r = await b.load(mk('m1'), null);
+  t('la plataforma rechazó ⇒ se suelta y la otra app puede', r.ok);
+  [a, b] = pair('block'); a.plat = async () => ({ success: false, ambiguous: true }); await a.load(mk('m1'), null); await tick(); r = await b.load(mk('m1'), null);
+  t('resultado dudoso ⇒ queda tomada: la otra NO carga (a revisión, no "duplicada")', r.reason === 'shared_taken' && b.m('m1').matchStatus === 'needs_review');
+  [a, b] = pair('block'); a.plat = async () => { throw new Error('corte'); }; await a.load(mk('m1'), null); await tick(); r = await b.load(mk('m1'), null); t('excepción ambigua ⇒ queda tomada', r.reason === 'shared_taken');
+  [a, b] = pair('block'); a.plat = async () => { throw Object.assign(new Error('x'), { platformNotSent: true }); }; await a.load(mk('m1'), null); await tick(); r = await b.load(mk('m1'), null); t('excepción ANTES de enviar ⇒ se suelta', r.ok);
+  await a.ledger.claim('a.com', ['c:VIEJA'], {}); shared.cs.transfers.rows.find((x) => x._id === 'c:VIEJA').at = new Date(Date.now() - 3600000);
+  t('salida de emergencia: un reclamo viejo sin cargar se puede soltar', (await b.ledger.forceRelease('c:VIEJA')).released === 1);
+
+  // ── sincronización ──
+  [a, b] = pair('block'); await a.load(mk('m1'), null); await a.F._sharedSyncTick(); b.mov.rows.push(mk('m1'), mk('m9', { coelsaCode: 'AAAAAAAAAAAAAAAAAAAAA9', matchStatus: 'needs_review', chargeError: 'AMBIGUO: verificar en JUGAYGANA' }));
+  await a.ledger.markCharged('a.com', ['m:hgcash:m9'], {}); await b.F._sharedSyncTick();
+  t('lo pendiente que ya cargó otra app sale de la bandeja', b.m('m1').matchStatus === 'duplicate' && /ya cargada en a\.com/.test(b.m('m1').chargeError));
+  t('una carga propia en duda NO se cierra sola', b.m('m9').matchStatus === 'needs_review' && b.m('m9').sharedTakenBy === 'a.com');
+  t('la base común no guarda nombres en claro', !/JUAN PEREZ/i.test(JSON.stringify(shared.cs.transfers.rows.concat(shared.cs.people.rows))));
+  a.comp.rows.push({ id: 'x' }); await a.F._sharedReceiptCheck({ imageHash: 'h1', userId: 'u1', username: 'juan1' }); await b.F._sharedReceiptCheck({ imageHash: 'h1', userId: 'u2', username: 'otro2' });
+  t('el mismo comprobante en otra app ⇒ aviso', /MISMO comprobante.*a\.com/.test(b.notes.join()));
+
+  // ── carga manual ──
+  const D = 'POST /api/admin/deposit';
+  [a, b] = pair('block'); await a.load(mk('m1'), null); await a.F._sharedSyncTick(); b.comp.rows.push({ ...comp, coelsaCode: 'XJ8G7V957G41YMXDNEMPYR' });
+  r = await b.call(D, { userId: 'u1', amount: 5000 }); t('manual sin transferencia: el COELSA del comprobante ya está en otra app ⇒ 409, se puede forzar', r.code === 409 && r.j.canForce === true && b.paid.length === 0, r);
+  r = await b.call(D, { userId: 'u1', amount: 5000, sharedForce: true }); t('…forzada ⇒ carga', b.paid.length === 1, r);
+  b.paid.length = 0; b.mov.rows.push(mk('m1')); r = await b.call(D, { userId: 'u1', amount: 5000, movementId: 'm1', sharedForce: true });
+  t('manual eligiendo la transferencia que ya cargó otra app ⇒ nunca, ni forzando', r.code === 409 && r.j.canForce === false && b.paid.length === 0 && b.m('m1').matchStatus === 'duplicate', r);
+  [a] = pair('block'); sharedDown = true; a.mov.rows.push(mk('m1')); r = await a.call(D, { userId: 'u1', amount: 5000, movementId: 'm1' }); t('manual con la base caída ⇒ carga con advertencia', a.paid.length === 1 && /SIN poder consultar/.test(a.notes.join()), r);
+  [a, b] = pair('block'); a.plat = async () => ({ success: false, error: 'no' }); a.mov.rows.push(mk('m1')); await a.call(D, { userId: 'u1', amount: 5000, movementId: 'm1' }); await tick(); t('manual rechazada ⇒ se suelta', shared.cs.transfers.rows.length === 0 && a.m('m1').matchStatus === 'pending');
+
+  // ── #252 ──
+  const old = (id, o) => mk(id, Object.assign({ matchStatus: 'auto_charged', chargeSource: 'auto', matchedUserId: 'u1', matchedUsername: 'juan1', coelsaCode: null, sharedSync: 'ok', chargedAt: new Date(Date.now() - 5 * 86400000), createdAt: new Date(Date.now() - 5 * 86400000), fromCUIT: A }, o));
+  const N = mk('n1', { fromCUIT: A });
+  const K = async (rows, nuevo, cfg, prep) => { const [x, y] = pair('block'); x.mov.rows.push(...rows, { ...(nuevo || N) }); x.cfg.knownSender = cfg || { mode: 'auto', maxAmount: 50000 }; x.cfg.sharedledgerpeople = { done: true }; y.cfg.sharedledgerpeople = { done: true }; await y.F._sharedSyncTick(); if (prep) await prep(x, y); await x.F._knownTick(); x.n = x.m((nuevo || N).movementId); x.y = y; return x; };
+  let w = await K([old('o1')]);
+  t('cliente conocido por CUIT ⇒ se carga sola una vez', w.paid.length === 1 && w.paid[0][0] === 'juan1' && w.n.matchStatus === 'auto_charged' && w.n.chargeSource === 'auto_known', [w.n, w.notes]);
+  t('…no enseña DNI y la nota lo dice', !w.learned && /SIN COMPROBANTE \(cliente conocido: mismo CUIT/.test(w.notes.join()));
+  await w.F._knownTick(); t('…y no se repite', w.paid.length === 1);
+  w.comp.rows.push({ ...comp, id: 'tarde' }); r = await w.F._knownLateReceipt(w.comp.rows[0], w.hg);
+  t('el comprobante que llega después se ata, no se vuelve a cargar', r === true && w.comp.rows[0].autoCharged === true && w.n.matchStatus === 'auto_charged');
+  w = await K([old('o1')]); w.comp.rows.push({ ...comp, id: 'ajeno', userId: 'u2', username: 'otro2' }); await w.F._knownLateReceipt(w.comp.rows[0], w.hg);
+  t('el comprobante lo manda OTRO cliente ⇒ alerta', /ya se le cargó SOLA a @juan1/.test(w.notes.join()) && w.tg.length === 1);
+  w = await K([old('o1')], null, {}); t('MODO AVISO (de fábrica): no carga, solo anota a quién', w.paid.length === 0 && w.n.matchStatus === 'pending' && w.n.noReceipt.userId === 'u1' && /MODO AVISO/.test(w.notes.join()));
+  Object.assign(w.m('n1'), { matchStatus: 'manual_charged', matchedUserId: 'u1' }); let s = await w.F._knownStats(); w.m('n1').matchedUserId = 'u2'; const s2 = await w.F._knownStats();
+  t('estadística: acierto / error según a quién se le cargó', s.bien === 1 && s.mal === 0 && s2.mal === 1);
+  const no = async (n, rows, nuevo, cfg, prep) => { const z = await K(rows, nuevo, cfg, prep); t('NO carga: ' + n, z.paid.length === 0 && z.n.matchStatus === 'pending', [z.n.noReceipt, z.paid]); return z; };
+  await no('titular desconocido', []);
+  await no('el titular cargó en dos usuarios', [old('o1'), old('o2', { matchedUserId: 'u2' })]);
+  await no('el vínculo se hizo a mano', [old('o1', { matchStatus: 'manual_charged', chargeSource: 'assigned' })]);
+  await no('el único antecedente fue otra carga sin comprobante', [old('o1', { chargeSource: 'auto_known' })]);
+  await no('CUIT de empresa y una sola carga', [old('o1', { fromCUIT: '30712345678' })], mk('n1', { fromCUIT: '30712345678' }));
+  await no('mismo CUIT, otro nombre', [old('o1', { fromName: 'MARIA LOPEZ', fromKey: 'MARIA LOPEZ' })]);
+  const nm = { fromCUIT: null }; await no('solo por nombre, sin permitirlo', [old('o1', nm), old('o2', nm)], mk('n1'));
+  w = await K([old('o1', nm), old('o2', nm)], mk('n1'), { mode: 'auto', maxAmount: 50000, allowName: true }); t('solo por nombre, permitido y con 2 cargas ⇒ carga', w.paid.length === 1);
+  await no('solo por nombre con 1 carga', [old('o1', nm)], mk('n1'), { mode: 'auto', maxAmount: 50000, allowName: true });
+  await no('supera el tope', [old('o1')], mk('n1', { fromCUIT: A, amount: 60000 }));
+  await no('antecedente de más de 6 meses', [old('o1', { chargedAt: new Date(Date.now() - 200 * 86400000) })]);
+  await no('usuario bloqueado', [old('o1')], null, null, (x) => { x.user.rows[0].isBlocked = true; });
+  await no('ya hay un comprobante que coincide', [old('o1')], null, null, (x) => { x.comp.rows.push({ ...comp }); });
+  await no('carga a mano reciente del mismo monto', [old('o1')], null, null, (x) => { x.tx.rows.push({ id: 't', userId: 'u1', type: 'deposit', amount: 5000, timestamp: new Date(), metadata: {} }); });
+  await no('esa persona también carga en otra app', [old('o1')], null, null, async (x, y) => { y.mov.rows.push(old('y1', { sharedSync: null, chargedAt: new Date() })); await y.F._sharedSyncTick(); });
+  await no('el registro compartido solo avisa', [old('o1')], null, null, (x) => { x.cfg.sharedLedger = { mode: 'warn' }; });
+  await no('la base común no contesta', [old('o1')], null, null, () => { sharedDown = true; }); sharedDown = false;
+  await no('ninguna otra app conectada', [old('o1')], null, null, () => { shared.cs.apps.rows.length = 0; });
+  await no('otra app todavía leyendo su historial', [old('o1')], null, null, () => { shared.cs.apps.rows[0].ready = false; });
+  await no('cuenta pausada', [old('o1')], null, null, (x) => { x.autoOff = 'pausada'; });
+  await no('llegó hace segundos (espera el comprobante)', [old('o1')], mk('n1', { fromCUIT: A, createdAt: new Date() }));
+  await no('función apagada', [old('o1')], null, null, (x) => { x.flags.knownSender = false; });
+  w = await no('el banco todavía no la acreditó', [old('o1')], mk('n1', { fromCUIT: A, status: 'pending' })); w.n.status = 'done'; await w.F._knownTick(); t('…y al acreditarse, carga', w.paid.length === 1);
+  w = await K([old('o1')], null, { mode: 'auto', maxAmount: 50000, soleApp: true }, (x) => { x.flags.sharedLedger = false; }); t('"ninguna otra app usa estas cuentas" ⇒ no exige el registro', w.paid.length === 1);
+
+  // ── panel ──
+  r = await w.call('POST /api/admin/shared-ledger', { mode: 'block' }, 'depositor'); t('solo el admin general cambia el modo', r.code === 403);
+  r = await w.call('POST /api/admin/known-sender', { mode: 'auto', maxAmount: 50000 }); t('cargar de verdad exige el registro frenando', r.code === 400);
+  [a] = pair(); sharedDown = true; r = await a.call('POST /api/admin/shared-ledger', { mode: 'block' }); t('no deja pasar a FRENAR sin conexión', r.code === 400 && !/CLAVE/.test(r.j.error)); sharedDown = false;
+  console.log(`\n${ok} OK, ${fail} fallas`); process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

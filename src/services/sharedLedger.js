@@ -1,0 +1,192 @@
+/**
+ * #251 REGISTRO COMPARTIDO de transferencias entre las apps del mismo dueño.
+ *
+ * Una base de Mongo CHICA y APARTE (`BANK_SHARED_URI`, en los secrets) donde cada app anota qué transferencia está cargando o ya
+ * cargó. Solo decide ENTRE apps: dentro de una app siguen mandando sus propios candados (BankMovement, HgcashCharge).
+ *
+ * Claves de una transferencia: `c:<COELSA>` (la identifica en toda la red) y `m:<banco>:<movementId>` (el mismo aviso reenviado a
+ * dos apps trae el mismo id). Se reclaman TODAS; si una es de otra app, no se consigue ninguna.
+ *
+ * Contrato: ninguna función tira. Sin base, sin configurar o con timeout contestan `{ unavailable:true }` y decide el llamador.
+ * Privacidad: titulares, CUIT y CBU van SOLO como sha256; ni nombres ni documentos en claro.
+ */
+const crypto = require('crypto');
+
+const OP_TIMEOUT_MS = 3000, CONNECT_TIMEOUT_MS = 4000, COOLDOWN_MS = 30 * 1000;
+const DAY = 24 * 3600 * 1000;
+
+let _db = null, _connecting = null, _failedAt = 0, _lastError = null, _uriUsed = null, _conn = null;
+
+async function _defaultConnector(uri) {
+  const mongoose = require('mongoose');
+  const conn = await mongoose.createConnection(uri, {
+    maxPoolSize: 3, serverSelectionTimeoutMS: CONNECT_TIMEOUT_MS, connectTimeoutMS: CONNECT_TIMEOUT_MS, socketTimeoutMS: 10000, w: 'majority'
+  }).asPromise();
+  conn.on('error', (e) => { _lastError = _clean(e); });
+  _conn = conn;
+  return conn.db;
+}
+let _connector = _defaultConnector;
+
+// Nunca se muestra ni se loguea la dirección de la base (lleva la clave adentro).
+function _clean(e) { return String((e && e.message) || e || 'error').replace(/mongodb(\+srv)?:\/\/\S+/gi, '(dirección oculta)').slice(0, 160); }
+function _timeout(p, ms) {
+  let t; const lim = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('la base compartida no contestó a tiempo')), ms); });
+  return Promise.race([p, lim]).finally(() => clearTimeout(t));
+}
+const uri = () => String(process.env.BANK_SHARED_URI || '').trim();
+const configured = () => !!uri();
+
+async function _ensureIndexes(db) {
+  const ix = (c, k, o) => db.collection(c).createIndex(k, o || {}).catch((e) => { _lastError = 'índices: ' + _clean(e); });
+  await Promise.all([
+    ix('transfers', { at: 1 }, { expireAfterSeconds: 180 * 86400 }), ix('transfers', { holder: 1, at: -1 }),
+    ix('receipts', { at: 1 }, { expireAfterSeconds: 180 * 86400 }),
+    ix('unlinked', { at: 1 }, { expireAfterSeconds: 3 * 86400 }), ix('unlinked', { holders: 1, at: -1 }),
+    ix('events', { at: 1 }, { expireAfterSeconds: 60 * 86400 })
+  ]);
+}
+async function _get() {
+  const u = uri();
+  if (!u) throw new Error('falta BANK_SHARED_URI');
+  if (_db && _uriUsed === u) return _db;
+  if (Date.now() - _failedAt < COOLDOWN_MS) throw new Error(_lastError || 'sin conexión con la base compartida');
+  if (!_connecting) {
+    _connecting = _timeout(Promise.resolve().then(() => _connector(u)), CONNECT_TIMEOUT_MS + 2000)
+      .then((db) => { _db = db; _uriUsed = u; _lastError = null; _ensureIndexes(db).catch(() => {}); return db; })
+      .catch((e) => { _failedAt = Date.now(); _lastError = _clean(e); throw new Error(_lastError); })
+      .finally(() => { _connecting = null; });
+  }
+  return _connecting;
+}
+async function _run(fn) {
+  try { const db = await _get(); return await _timeout(fn(db), OP_TIMEOUT_MS); }
+  catch (e) { _lastError = _clean(e); return { unavailable: true, error: _lastError }; }
+}
+const _dup = (e) => !!(e && e.code === 11000);
+
+// ── claves ──
+const hash = (kind, v) => { const s = String(v || '').trim(); return s ? crypto.createHash('sha256').update(kind + '|' + s).digest('hex') : null; };
+function normCoelsa(v) { const c = String(v == null ? '' : v).toUpperCase().replace(/[^A-Z0-9]/g, ''); return (c.length >= 18 && c.length <= 30 && /[A-Z]/.test(c)) ? c : null; }
+function transferKeys(m) {
+  const out = [], c = normCoelsa(m && m.coelsaCode);
+  if (c) out.push('c:' + c);
+  if (m && m.movementId) out.push(`m:${m.provider || 'hgcash'}:${m.movementId}`);
+  return out;
+}
+
+/**
+ * Reclama una transferencia para `app`. { ok:true, token } | { taken:{ app, state, username, at } } | { unavailable, error }.
+ * Lo que ya era de la MISMA app se vuelve a conseguir: adentro de una app arbitran sus candados.
+ */
+async function claim(app, keys, meta) {
+  if (!app || !keys || !keys.length) return { unavailable: true, error: 'transferencia sin identificar' };
+  const token = crypto.randomBytes(8).toString('hex'), mine = [];
+  const r = await _run(async (db) => {
+    const col = db.collection('transfers');
+    for (const k of keys) {
+      let done = false;
+      for (let i = 0; i < 3 && !done; i++) {
+        try {
+          await col.insertOne(Object.assign({}, meta, { _id: k, app, token, state: 'claimed', at: new Date() }));
+          mine.push(k); done = true;
+        } catch (e) {
+          if (!_dup(e)) throw e;
+          const cur = await col.findOne({ _id: k });
+          if (!cur) continue; // la soltaron recién: otra vuelta
+          if (cur.app !== app) return { taken: { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at } };
+          await col.updateOne({ _id: k, app }, { $set: { token, at: new Date() } });
+          done = true;
+        }
+      }
+      if (!done) throw new Error('no se pudo reclamar la transferencia');
+    }
+    return { ok: true, token };
+  });
+  if (!r.ok && mine.length) await release(app, mine, token);
+  return r;
+}
+/** Suelta un reclamo propio que NO terminó en carga. Nunca borra algo ya cargado ni de otra app. */
+function release(app, keys, token) {
+  return _run(async (db) => { await db.collection('transfers').deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { ok: true }; });
+}
+/** Anota una carga HECHA. { ok } | { conflict:{ app, … } } si la transferencia ya era de otra app (posible carga doble). */
+function markCharged(app, keys, meta) {
+  return _run(async (db) => {
+    const col = db.collection('transfers'); let conflict = null;
+    for (const k of keys) {
+      try { await col.updateOne({ _id: k, app }, { $set: Object.assign({}, meta, { state: 'charged' }), $setOnInsert: { at: new Date() } }, { upsert: true }); }
+      catch (e) {
+        if (!_dup(e)) throw e;
+        const cur = await col.findOne({ _id: k });
+        if (cur && cur.app !== app) conflict = { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at };
+      }
+    }
+    return conflict ? { conflict } : { ok: true };
+  });
+}
+/** Transferencias de OTRAS apps para estas claves: { rows:[{ _id, app, state, username }] }. */
+function lookup(app, keys) {
+  return _run(async (db) => ({ rows: keys.length ? await db.collection('transfers').find({ _id: { $in: keys }, app: { $ne: app } }).toArray() : [] }));
+}
+/** Cargas de otras apps del mismo titular (hash) y monto, desde `since`. */
+function sameHolder(app, holders, amount, since) {
+  return _run(async (db) => ({ rows: holders.length ? await db.collection('transfers').find({ holder: { $in: holders }, amount: Number(amount), app: { $ne: app }, at: { $gte: since } }).limit(5).toArray() : [] }));
+}
+
+/** Comprobante recibido: lo anota y devuelve en qué otra app estaba: { others:[{ app, username, at }] }. */
+function receipt(app, ids, meta) {
+  return _run(async (db) => {
+    const col = db.collection('receipts'), others = [];
+    for (const id of ids) {
+      try { await col.insertOne(Object.assign({}, meta, { _id: id, app, at: new Date() })); }
+      catch (e) {
+        if (!_dup(e)) throw e;
+        const cur = await col.findOne({ _id: id });
+        if (cur && cur.app !== app && !others.some((o) => o.app === cur.app)) others.push({ app: cur.app, username: cur.username || null, at: cur.at });
+      }
+    }
+    return { others };
+  });
+}
+
+/** Carga a mano SIN transferencia identificada (dura 3 días). */
+function addUnlinked(app, meta) {
+  return _run(async (db) => { await db.collection('unlinked').insertOne(Object.assign({}, meta, { app, at: new Date() })); return { ok: true }; });
+}
+function findUnlinked(app, holders, amount, since) {
+  return _run(async (db) => ({ rows: holders.length ? await db.collection('unlinked').find({ holders: { $in: holders }, amount: Number(amount), app: { $ne: app }, at: { $gte: since } }).limit(5).toArray() : [] }));
+}
+
+// ── personas (hash): en qué apps cargó cada titular ──
+const _slug = (app) => String(app).replace(/[^a-zA-Z0-9_-]/g, '_');
+function touchPeople(app, hashes) {
+  const list = [...new Set((hashes || []).filter(Boolean))];
+  if (!list.length) return Promise.resolve({ ok: true });
+  return _run(async (db) => {
+    await db.collection('people').bulkWrite(list.map((h) => ({ updateOne: { filter: { _id: h }, update: { $set: { ['apps.' + _slug(app)]: new Date() } }, upsert: true } })), { ordered: false });
+    return { ok: true };
+  });
+}
+/** ¿Alguno de estos titulares cargó en OTRA app? { apps:[...] }. */
+function peopleElsewhere(app, hashes) {
+  const list = [...new Set((hashes || []).filter(Boolean))], me = _slug(app);
+  return _run(async (db) => {
+    const rows = list.length ? await db.collection('people').find({ _id: { $in: list } }).toArray() : [];
+    return { apps: [...new Set(rows.flatMap((r) => Object.keys(r.apps || {})))].filter((a) => a !== me) };
+  });
+}
+
+function event(app, kind, data) { return _run(async (db) => { await db.collection('events').insertOne(Object.assign({}, data, { app, kind, at: new Date() })); return { ok: true }; }); }
+function events(limit) { return _run(async (db) => ({ rows: await db.collection('events').find({}).sort({ at: -1 }).limit(limit || 20).toArray() })); }
+function heartbeat(app, meta) { return _run(async (db) => { await db.collection('apps').updateOne({ _id: app }, { $set: Object.assign({}, meta, { at: new Date() }) }, { upsert: true }); return { ok: true }; }); }
+function apps() { return _run(async (db) => ({ rows: await db.collection('apps').find({}).toArray() })); }
+/** Salida de emergencia (admin general): suelta un reclamo SIN cargar de cualquier app con más de 30 min. Lo cargado no se toca. */
+function forceRelease(key) {
+  return _run(async (db) => { const r = await db.collection('transfers').deleteOne({ _id: key, state: 'claimed', at: { $lt: new Date(Date.now() - 30 * 60 * 1000) } }); return { ok: true, released: (r && r.deletedCount) || 0 }; });
+}
+
+function status() { return { configured: configured(), connected: !!_db && _uriUsed === uri(), error: configured() ? _lastError : null }; }
+function _reset(connector) { try { if (_conn) _conn.close().catch(() => {}); } catch (_) {} _db = null; _conn = null; _connecting = null; _failedAt = 0; _lastError = null; _uriUsed = null; _connector = connector || _defaultConnector; }
+
+module.exports = { DAY, configured, status, hash, normCoelsa, transferKeys, claim, release, markCharged, lookup, sameHolder, receipt, addUnlinked, findUnlinked, touchPeople, peopleElsewhere, event, events, heartbeat, apps, forceRelease, _reset };

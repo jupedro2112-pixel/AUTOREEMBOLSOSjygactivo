@@ -3372,7 +3372,7 @@ async function loadDepositAppBonusHint() {
     }
 }
 
-async function handleDeposit() {
+async function handleDeposit(sharedForce) {
     const amount = parseFloat(document.getElementById('depositAmount').value);
     const bonus = parseFloat(document.getElementById('depositBonus').value) || 0;
     const description = document.getElementById('depositDesc').value;
@@ -3402,12 +3402,14 @@ async function handleDeposit() {
                 userId: selectedUserId,
                 amount,
                 bonus,
-                description
+                description,
+                sharedForce: sharedForce === true // #251: el cajero ya vio el aviso "ya cargada en otra app" y confirmó
             }, (typeof getDepositOrigin === 'function') ? getDepositOrigin() : {}))
         });
         
         const data = await response.json();
         
+        if (data.code === 'SHARED_TAKEN' && data.canForce && sharedForce !== true && confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true);
         if (!response.ok) {
             throw new Error(data.error || 'Error al realizar depósito');
         }
@@ -6148,6 +6150,7 @@ async function loadCBUConfig() {
     loadFeaturesCard();
     // #231 Registro de clientes: abierto / sólo con invitación (solo admin general)
     loadRegistrationMode();
+    loadKnownSender(); // #252 ⚡ Carga sin comprobante
     loadDatosIaPin(); // #233: tarjeta 🔒 Clave de Datos IA (solo admin general y con la función prendida)
 }
 
@@ -15445,11 +15448,14 @@ function _bankRowHtml(m) {
     if (m.status && !/done/i.test(m.status)) estado += ' <span style="font-size:10px;color:#ffb347;">(' + escapeHtml(m.status) + ')</span>';
     if (m.resolution) estado += '<br><span style="font-size:10px;color:#aaa;">No corresponde: ' + escapeHtml(m.resolutionNote || '') + ' (' + escapeHtml(m.resolvedBy || '') + ')</span>';
     else if (m.chargeError) estado += '<br><span style="color:#dc3545;font-size:10px;">' + escapeHtml(String(m.chargeError).slice(0, 70)) + '</span>';
+    if (m.sharedTakenBy) estado += '<br><span style="font-size:10px;color:#ffb347;">🔗 ' + (m.sharedSync === 'conflict' ? 'CARGADA TAMBIÉN en ' : 'ya cargada en ') + escapeHtml(m.sharedTakenBy) + '</span>';
+    if (open && m.noReceipt && m.noReceipt.ok) estado += '<br><span style="font-size:10px;color:#7fc8ff;">⚡ parece de @' + escapeHtml(m.noReceipt.username || '') + '</span>';
     const usuario = m.matchedUsername ? '@' + escapeHtml(m.matchedUsername) : (m.payoutUsername ? '@' + escapeHtml(m.payoutUsername) : (m.sweepBy ? 'por ' + escapeHtml(m.sweepBy) : '—'));
     const fuente = m.chargeSource === 'assigned' ? ' <span style="font-size:10px;color:#aaa;">(asignada por ' + escapeHtml(m.assignedBy || '') + ')</span>' : (m.chargeSource === 'manual_link' ? ' <span style="font-size:10px;color:#aaa;">(manual anclada)</span>' : '');
     let acciones = '';
     if (open && _bankPerms.canAssign) acciones += '<button class="btn btn-sm btn-primary" onclick="openBankAssign(\'' + escapeHtml(m.movementId) + '\')">👤 Asignar</button> ';
     if (open && _bankPerms.isAdmin) acciones += '<button class="btn btn-sm btn-secondary" onclick="bankResolve(\'' + escapeHtml(m.movementId) + '\')" title="Marcar que NO corresponde acreditar">🚫</button> ';
+    if (open && _bankPerms.isAdmin && /^tomada \(sin terminar\)/.test(m.chargeError || '')) acciones += '<button class="btn btn-sm btn-secondary" onclick="sharedRelease(\'' + escapeHtml(m.movementId) + '\')" title="La tomó otra app y no la cargó">🔓 Soltar</button> ';
     if (isIn && !open && _bankPerms.isAdmin && ['ignored', 'error'].includes(m.matchStatus)) acciones += '<button class="btn btn-sm btn-secondary" onclick="bankReopen(\'' + escapeHtml(m.movementId) + '\')">↩️ Reabrir</button>';
     if (m.matchedUserId) acciones += ' <button class="btn btn-sm btn-secondary" onclick="bankOpenChat(\'' + escapeHtml(m.matchedUserId) + '\',\'' + escapeHtml(m.matchedUsername || '') + '\')" title="Abrir chat">💬</button>';
     return '<tr data-mid="' + escapeHtml(m.movementId) + '"' + (open ? ' style="background:rgba(212,130,10,.08);"' : '') + '>' +
@@ -16855,7 +16861,7 @@ async function loadFeaturesCard() {
             </label>`).join('');
         const st = document.getElementById('featuresState');
         const on = Object.keys(f).filter((k) => f[k] && !bankKeys.includes(k)); // #245: las de banco se ven en 🏛️ Bancos
-        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias', notifCenter: 'centro de avisos', autopilot: 'piloto automático', pepepay: 'PEPEPAY', receiptAsk: 'pedir solo el comprobante completo' }[k] || k)).join(', ')) : 'Todas apagadas.';
+        if (st) st.textContent = on.length ? ('Prendidas: ' + on.map((k) => ({ legacyNotifs: 'notificaciones automáticas de siempre', fraudRadar: 'alertas de estafa', datosIa: 'Datos IA', accessLinkStaff: 'link de acceso para el equipo', stories: 'historias', notifCenter: 'centro de avisos', autopilot: 'piloto automático', pepepay: 'PEPEPAY', receiptAsk: 'pedir solo el comprobante completo', knownSender: 'carga sin comprobante' }[k] || k)).join(', ')) : 'Todas apagadas.';
     } catch (_) { if (form) form.style.display = 'none'; if (header) header.style.display = 'none'; }
 }
 async function saveFeatures() {
@@ -16868,6 +16874,7 @@ async function saveFeatures() {
         showToast(j.changed && j.changed.length ? ('Funciones guardadas: ' + j.changed.join(', ')) : 'Sin cambios', 'success');
         applyFeatureNav(j.features || features);
         loadFeaturesCard();
+        loadKnownSender(); // #252
         loadDatosIaPin(); // #233: la tarjeta de la clave aparece / desaparece con la llave
     } catch (_) { showToast('Error de conexión', 'error'); }
     finally { if (btn) btn.disabled = false; }
@@ -16882,7 +16889,7 @@ window.saveFeatures = saveFeatures; window.loadFeaturesCard = loadFeaturesCard;
 
 // ====== #245 (owner) 🔌 Funciones de banco: CBU por DNI y PEPEPAY se prenden en 🏛️ Bancos — Configuración ======
 // Misma llave (Config['features']) y misma ruta que COMANDOS; solo se manda la parte de los bancos (el server mezcla, no pisa las demás).
-const _BANK_FEATURE_KEYS = ['dniCbu', 'pepepay'];
+const _BANK_FEATURE_KEYS = ['dniCbu', 'pepepay', 'sharedLedger'];
 // Lo último que se DIBUJÓ: al guardar se mandan solo las llaves que el admin cambió respecto de eso (auditoría #245: con varias
 // instancias, una relectura puede volver con el valor viejo de otra y, mandándolo todo, apagaría una llave recién prendida).
 let _bankFeaturesShown = {};
@@ -16912,6 +16919,7 @@ async function loadBankFeatures() {
     // Las tarjetas aparecen / desaparecen según la llave (cada una vuelve a preguntarle al server).
     try { loadDniCbuCard(); } catch (_) {}
     try { loadPepepayCard(); } catch (_) {}
+    try { loadSharedLedger(); } catch (_) {}
 }
 async function saveBankFeatures() {
     const features = {};
@@ -16925,16 +16933,78 @@ async function saveBankFeatures() {
         const r = await authFetch('/api/admin/features', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ features }) });
         const j = await r.json().catch(() => ({})); if (!r.ok) { showToast(j.error || 'No se pudo guardar', 'error'); return; }
         const after = j.features || {}; const changed = Array.isArray(j.changed) ? j.changed : [];
-        showToast(changed.length ? ('Guardado: ' + changed.map((k) => (k === 'dniCbu' ? 'CBU por DNI' : (k === 'pepepay' ? 'PEPEPAY' : k)) + ' ' + (after[k] ? 'prendido' : 'apagado')).join(', ')) : 'Sin cambios', 'success');
+        showToast(changed.length ? ('Guardado: ' + changed.map((k) => (k === 'dniCbu' ? 'CBU por DNI' : (k === 'pepepay' ? 'PEPEPAY' : (k === 'sharedLedger' ? 'Registro compartido' : k))) + ' ' + (after[k] ? 'prendido' : 'apagado')).join(', ')) : 'Sin cambios', 'success');
         // Se dibuja con lo que devolvió el POST (la verdad recién escrita), sin releer (otra instancia puede tener memoria vieja).
         if (j.features) { applyFeatureNav(after); _renderBankFeatures(after, _bankFeaturesLabels, _bankFeaturesKeys); }
         // Solo se recarga la tarjeta cuya llave cambió (no se pierde lo que se estaba escribiendo en la otra).
         if (changed.includes('dniCbu')) { try { loadDniCbuCard(); } catch (_) {} }
         if (changed.includes('pepepay')) { try { loadPepepayCard(); } catch (_) {} }
+        if (changed.includes('sharedLedger')) loadSharedLedger();
     } catch (_) { showToast('Error de conexión', 'error'); }
     finally { if (btn) btn.disabled = false; }
 }
 window.loadBankFeatures = loadBankFeatures; window.saveBankFeatures = saveBankFeatures;
+
+// ====== #251 🔗 Registro compartido entre apps · #252 ⚡ Carga sin comprobante (solo admin general, con su llave prendida) ======
+function _cardShow(id, on) { for (const s of ['Form', 'Header']) { const el = document.getElementById(id + s); if (el) el.style.display = on ? '' : 'none'; } }
+async function loadSharedLedger() {
+    try {
+        const r = await authFetch('/api/admin/shared-ledger');
+        if (!r.ok) { _cardShow('sharedLedger', false); return; }
+        const j = await r.json(); _cardShow('sharedLedger', true);
+        document.getElementById('sharedLedgerMode').value = j.mode;
+        const st = document.getElementById('sharedLedgerState');
+        const conn = !j.configured ? '🔴 Falta la dirección de la base común (<code>BANK_SHARED_URI</code> en los secrets).'
+            : (!j.app ? '🔴 Falta <code>PUBLIC_BASE_URL</code>: sin eso esta app no tiene nombre.' : (j.connected ? '🟢 Conectado' : '🔴 Sin conexión: ' + escapeHtml(j.error || 'no contesta')));
+        st.innerHTML = conn + (j.app ? ' · esta app es <b>' + escapeHtml(j.app) + '</b>' : '') + (j.connected ? ' · historial ' + (j.peopleReady ? 'listo' : 'cargándose…') : '') +
+            ((j.apps || []).length ? '<br>Apps conectadas: ' + j.apps.map((a) => '<b>' + escapeHtml(a.app) + '</b> (' + (a.mode === 'block' ? 'frena' : 'aviso') + ', ' + escapeHtml(fmtFechaHoraAR(a.at)) + ')').join(' · ') : '');
+        document.getElementById('sharedLedgerEvents').innerHTML = (j.events || []).length ? '<b>Últimos avisos</b><br>' + j.events.map((e) =>
+            escapeHtml(fmtFechaHoraAR(e.at)) + ' · <b>' + escapeHtml(e.kind) + '</b> · ' + escapeHtml(e.app) + (e.username ? ' @' + escapeHtml(e.username) : '') + ' ↔ ' + escapeHtml(e.other || '?') + (e.otherUser ? ' @' + escapeHtml(e.otherUser) : '') + (e.amount ? ' · $' + Number(e.amount).toLocaleString('es-AR') : '')).join('<br>') : '';
+    } catch (_) { _cardShow('sharedLedger', false); }
+}
+async function saveSharedLedger() {
+    const mode = document.getElementById('sharedLedgerMode').value;
+    if (mode === 'block' && !confirm('Desde ahora una transferencia que ya cargó otra app NO se va a poder cargar acá. ¿Confirmás?')) return;
+    const btn = document.getElementById('sharedLedgerSaveBtn'); btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/shared-ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) });
+        const j = await r.json().catch(() => ({}));
+        showToast(r.ok ? (mode === 'block' ? '⛔ Frena las repetidas' : '👀 Modo aviso') : (j.error || 'No se pudo guardar'), r.ok ? 'success' : 'error');
+        loadSharedLedger();
+    } catch (_) { showToast('Error de conexión', 'error'); } finally { btn.disabled = false; }
+}
+async function sharedRelease(movementId) {
+    if (!confirm('Otra app tomó esta transferencia y no la terminó de cargar.\n\n¿Verificaste en esa app que NO se cargó? Al soltarla se va a poder cargar acá.')) return;
+    try {
+        const r = await authFetch('/api/admin/shared-ledger/release', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ movementId }) });
+        const j = await r.json().catch(() => ({}));
+        showToast(!r.ok ? (j.error || 'No se pudo') : (j.released ? 'Suelta: ya la podés asignar' : 'No se soltó: ya figura cargada o la tomaron hace menos de 30 minutos'), r.ok && j.released ? 'success' : 'error');
+    } catch (_) { showToast('Error de conexión', 'error'); }
+}
+async function loadKnownSender() {
+    try {
+        const r = await authFetch('/api/admin/known-sender');
+        if (!r.ok) { _cardShow('knownSender', false); return; }
+        const j = await r.json(), c = j.config, s = j.stats; _cardShow('knownSender', true);
+        document.getElementById('knownMode').value = c.mode; document.getElementById('knownMax').value = c.maxAmount;
+        document.getElementById('knownName').checked = c.allowName; document.getElementById('knownSole').checked = c.soleApp;
+        document.getElementById('knownSenderStats').innerHTML = '<b>Últimos 30 días:</b> reconoció ' + s.total + ' · acertó ' + s.bien + ' · <b style="color:' + (s.mal ? '#dc3545' : 'inherit') + ';">se equivocó ' + s.mal + '</b> · sin confirmar ' + s.sinConfirmar + ' · cargadas solas ' + s.cargadas +
+            '<br>De esas, solo por nombre: acertó ' + s.porNombre.bien + ', se equivocó ' + s.porNombre.mal + '.' + (j.sharedReady ? '' : '<br>⚠️ El 🔗 Registro compartido todavía no está frenando: sin eso no se puede cargar de verdad, salvo que ninguna otra app use estas cuentas.');
+    } catch (_) { _cardShow('knownSender', false); }
+}
+async function saveKnownSender() {
+    const body = { mode: document.getElementById('knownMode').value, maxAmount: Number(document.getElementById('knownMax').value), allowName: document.getElementById('knownName').checked, soleApp: document.getElementById('knownSole').checked };
+    if (body.mode === 'auto' && !confirm('Se va a acreditar plata SIN comprobante, hasta $' + body.maxAmount.toLocaleString('es-AR') + ' por transferencia. ¿Confirmás?')) return;
+    const btn = document.getElementById('knownSaveBtn'); btn.disabled = true;
+    try {
+        const r = await authFetch('/api/admin/known-sender', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        showToast(r.ok ? 'Guardado' : (j.error || 'No se pudo guardar'), r.ok ? 'success' : 'error');
+        if (r.ok) loadKnownSender();
+    } catch (_) { showToast('Error de conexión', 'error'); } finally { btn.disabled = false; }
+}
+window.loadSharedLedger = loadSharedLedger; window.saveSharedLedger = saveSharedLedger; window.sharedRelease = sharedRelease;
+window.loadKnownSender = loadKnownSender; window.saveKnownSender = saveKnownSender;
 
 // ====== #233 🧠 DATOS IA: clave propia (réplica del #116 de VIPCARGAS, adaptada). Solo admin general. ======
 // La clave se pide una vez por pestaña (sessionStorage `datos_pin`) y viaja en el header `x-datos-pin` (lo agrega authFetch).

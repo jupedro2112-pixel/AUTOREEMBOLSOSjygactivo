@@ -885,6 +885,25 @@
                             </div>
                         </div>
 
+                        <!-- #252 CARGA SIN COMPROBANTE a clientes conocidos (solo admin general y con la función prendida) -->
+                        <div class="panel-subheader" style="margin-top: 24px; display:none;" id="knownSenderHeader">
+                            <h3>⚡ Carga sin comprobante (clientes conocidos)</h3>
+                        </div>
+                        <div class="cbu-form" id="knownSenderForm" style="display:none;">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                Entra una transferencia de alguien que <b>ya cargó antes con comprobante</b> y hay <b>un solo cliente posible</b>: al minuto se le carga sola. Ante cualquier duda queda en la bandeja, como siempre.<br>
+                                <b>👀 Modo aviso</b>: no carga nada; deja una nota interna diciendo a quién se lo habría cargado.
+                            </p>
+                            <div id="knownSenderStats" style="font-size:12.5px;line-height:1.6;margin-bottom:10px;"></div>
+                            <div style="display:flex;flex-direction:column;gap:10px;">
+                                <select id="knownMode" style="width:auto;align-self:flex-start;"><option value="shadow">👀 Modo aviso (no carga)</option><option value="auto">⚡ Cargar de verdad</option></select>
+                                <label style="margin:0;">Hasta cuánto se carga sola ($) <input type="number" id="knownMax" min="1000" max="10000000" step="1000" style="width:150px;"></label>
+                                <label style="margin:0;display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="knownName" style="width:auto;"> Aceptar también cuando solo coincide el NOMBRE (menos seguro: puede haber dos personas con el mismo nombre)</label>
+                                <label style="margin:0;display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="knownSole" style="width:auto;"> Ninguna otra app usa estas cuentas de banco (no exigir el registro compartido)</label>
+                                <button type="button" class="btn-primary" id="knownSaveBtn" style="align-self:flex-start;" onclick="saveKnownSender()">💾 Guardar</button>
+                            </div>
+                        </div>
+
                         <!-- #233 clave propia de Datos IA (solo admin general y con la función prendida; oculta de fábrica) -->
                         <div class="panel-subheader" style="margin-top: 24px; display:none;" id="datosPinHeader">
                             <h3>🔒 Clave de Datos IA</h3>
@@ -988,6 +1007,25 @@
                         </div>
 
                         <!-- #242 CBU por DNI (solo admin general y con la función prendida; oculta de fábrica) -->
+                        <!-- #251 REGISTRO COMPARTIDO entre apps (solo admin general y con la función prendida) -->
+                        <div class="panel-subheader" style="margin-top: 24px; display:none;" id="sharedLedgerHeader">
+                            <h3>🔗 Registro compartido entre apps</h3>
+                        </div>
+                        <div class="cbu-form" id="sharedLedgerForm" style="display:none;">
+                            <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
+                                Las apps que comparten banco anotan en una base común qué transferencia ya cargaron, para que la misma <b>no se cargue en dos apps</b>.<br>
+                                <b>👀 Modo aviso</b>: se carga como siempre y, si otra app ya la cargó, avisa en el chat. <b>⛔ Frenar</b>: no la deja cargar por segunda vez.<br>
+                                Solo cubre las apps conectadas, y no ve las fichas cargadas directo en el panel de la plataforma.
+                            </p>
+                            <div id="sharedLedgerState" style="font-size:12.5px;line-height:1.6;margin-bottom:10px;"></div>
+                            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                                <select id="sharedLedgerMode" style="width:auto;"><option value="warn">👀 Modo aviso (no frena)</option><option value="block">⛔ Frenar las repetidas</option></select>
+                                <button type="button" class="btn-primary" id="sharedLedgerSaveBtn" onclick="saveSharedLedger()">💾 Guardar</button>
+                                <button type="button" class="btn btn-secondary" onclick="loadSharedLedger()">🔄 Probar conexión</button>
+                            </div>
+                            <div id="sharedLedgerEvents" style="font-size:12px;line-height:1.6;margin-top:12px;"></div>
+                        </div>
+
                         <div class="panel-subheader" style="margin-top: 24px; display:none;" id="dniCbuHeader">
                             <h3>🪪 CBU por DNI</h3>
                         </div>

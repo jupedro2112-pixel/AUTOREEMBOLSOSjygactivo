@@ -33,6 +33,8 @@ const DEFAULTS = Object.freeze({
   autopilot: false, // #239 (réplica RECORTADA del #118 de VIPCARGAS): 🤖 Piloto automático — UN aviso de servicio por día, SIN regalo, a un grupo que rota (tope por cliente por día y por mes, solo de 19 a 21 h)
   dniCbu: false, // #242: 🪪 CBU por DNI — a los clientes con DNI en un rango (o marcados a mano) se les muestra un CBU especial, sin carga automática
   pepepay: false, // #243: 🟢 PEPEPAY — tercer banco con API (cuentas, avisos de transferencias y cargas). Apagado = nada de PEPEPAY se lee, se guarda ni se procesa
+  sharedLedger: false, // #251: 🔗 Registro compartido de transferencias entre apps (base aparte, BANK_SHARED_URI)
+  knownSender: false, // #252: ⚡ Carga sin comprobante a un cliente conocido (nace en modo aviso: no carga nada)
   receiptAsk: false // #250: 🧾 Pedir solo el comprobante completo — si la imagen es un comprobante pero faltan datos para la carga automática, se lo pide al cliente
 });
 
@@ -47,11 +49,13 @@ const LABELS = Object.freeze({
   autopilot: 'Piloto automático (tarjeta 🤖 en Cronograma, solo admin general): manda SOLO un aviso de servicio por día, SIN regalo, a las 19 h (hora argentina; nunca después de las 21) a un grupo de clientes con la app instalada que va rotando. Cada cliente recibe a lo sumo 1 por día y el tope por mes que elijas (cuenta también los lotes hechos a mano). No crea bonos ni regala nada. Apagarlo corta al instante, también lo que estuviera saliendo',
   dniCbu: 'CBU por DNI (tarjeta 🪪 en 🏛️ Bancos — Configuración, solo admin general): a los clientes cuyo DNI cae en el rango que elijas (o a los que el equipo marque a mano) la app y el chat les muestran un CBU ESPECIAL, distinto del de todos. El DNI se toma solo: del CUIT/CUIL de quien transfiere (lo informa el banco) y del comprobante. Esa cuenta especial NO tiene carga automática: se acredita a mano, y el cajero ve un cartel "🏦 CBU ESPECIAL" en el chat. Además de esta llave hay que cargar el rango y la cuenta en la tarjeta. Apagado: todos ven el CBU de siempre y no se guarda ni se pide ningún dato nuevo',
   pepepay: 'PEPEPAY — tercer banco con API (bloque 🟢 PEPEPAY en 🏛️ Bancos — Configuración, solo admin general): se cargan hasta 3 cuentas PEPEPAY y sus avisos de transferencias entran a la bandeja del 🏦 Banco, con el MISMO matcheo, candados y bonos que hgcash y Finpro. Las cargas automáticas tienen además su propio interruptor y arrancan en modo SOMBRA (avisan el match pero no acreditan). Todavía NO paga retiros ni entra en la rotación de cuentas. Apagado: los avisos de PEPEPAY se rechazan y nada de PEPEPAY se guarda ni se procesa',
+  sharedLedger: 'Registro compartido entre apps (tarjeta 🔗 en 🏛️ Bancos — Configuración, solo admin general): todas las apps que compartan banco anotan en una base común qué transferencia ya cargaron, para que la misma no se cargue en dos apps. Arranca en MODO AVISO (avisa, no frena). Necesita la dirección de la base común en los secrets (BANK_SHARED_URI)',
+  knownSender: 'Carga sin comprobante (tarjeta ⚡ en COMANDOS, solo admin general): cuando entra una transferencia de una persona que ya cargó antes con comprobante y hay UN solo cliente posible, se le carga sola. Arranca en MODO AVISO: no carga nada, solo anota a quién se lo habría cargado',
   receiptAsk: 'Pedir solo el comprobante completo: cuando un cliente manda una imagen que ES un comprobante pero no se leen los datos que hacen falta para la carga automática (monto y quién envía o código de la transferencia), el chat le contesta solo pidiéndole el comprobante completo. No contesta a otras imágenes (capturas de ayuda, errores, fotos). Como mucho 2 pedidos seguidos; después queda la nota interna para que lo atienda el equipo. Los textos se cambian en /sys_receipt_incomplete y /sys_receipt_incomplete_2. Necesita la lectura de comprobantes con IA prendida'
 });
 
 // #245: llaves que se prenden desde 🏛️ Bancos — Configuración (el panel las saca de la lista de COMANDOS).
-const BANK_KEYS = Object.freeze(['dniCbu', 'pepepay']);
+const BANK_KEYS = Object.freeze(['dniCbu', 'pepepay', 'sharedLedger']);
 
 let _cache = { at: 0, v: null };
 

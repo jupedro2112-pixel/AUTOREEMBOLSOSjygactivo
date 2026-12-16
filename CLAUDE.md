@@ -292,6 +292,15 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   solo escribe en el chat; no tocarle plata ni estados de comprobantes, y llamarla SIN `await`. `_receiptMissing` sigue las condiciones
   fuertes de `_comprobanteMatchesMovement` (monto + titular o COELSA): si cambia una, revisar la otra. Textos en `/sys_receipt_incomplete` y `_2`. No renombrar
   `// ===== #250 PEDIR COMPROBANTE COMPLETO` / su `fin`. Test: `node scripts/test-receipt-ask.js`.
+- **Registro compartido entre apps (#251; APAGADO de fábrica, llave `sharedLedger` + `Config['sharedLedger'].mode` `warn`|`block`):** todo camino
+  NUEVO que acredite una transferencia del banco llama a `_sharedClaim` justo antes de `plat.depositToUser` y suelta (`_sharedRelease`) SOLO
+  si la carga seguro no salió. El registro decide solo ENTRE apps: no reemplaza a `claiming` ni a `HgcashCharge`. `BANK_SHARED_URI` va en
+  los secrets, nunca en el repo, el panel ni un log. Cada app necesita un nombre distinto. No renombrar `// ===== #251 REGISTRO COMPARTIDO` / su
+  `fin`. Detalle en `docs/ARCHITECTURE.md` §20. Test: `node scripts/test-shared-ledger.js`.
+- **Carga sin comprobante (#252; APAGADO de fábrica, llave `knownSender`, nace en modo aviso = NO carga):** es plata sin comprobante: no aflojar
+  `_knownDecide` (un solo cliente posible, antecedente con comprobante, nombre coincidente) ni los frenos de `_knownOne` sin el owner. Una
+  `auto_known` nunca sirve de antecedente ni enseña DNI. No renombrar `// ===== #252 CARGA SIN COMPROBANTE` / su `fin`. Detalle en
+  `docs/ARCHITECTURE.md` §21. Mismo test.
 - **Reservas de transferencias (`matchStatus:'claiming'`) — #246b/#246c:** la carga manual sin transferencia elegida la RESERVA
   antes de `plat.depositToUser` (`_hgManualPreClaim`). Todo reclamo NUEVO a `claiming` guarda `claimingAt: new Date()` (sin eso el
   barrido `_bankStaleClaimSweep` no lo ve). El barrido manda a `needs_review` (nunca a `pending`, nunca acredita) a los 30 min:
@@ -415,7 +424,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 - **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU,
   etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una llave o tarjeta nueva de banco / CBU va en esa
-  sección (llaves: sumar a `featureFlags.BANK_KEYS`, bloque "🔌 Funciones de banco"), nunca en COMANDOS. Hoy: CBU por DNI y PEPEPAY (#245).
+  sección (llaves: sumar a `featureFlags.BANK_KEYS`, bloque "🔌 Funciones de banco"), nunca en COMANDOS. Hoy: CBU por DNI, PEPEPAY (#245) y el registro compartido (#251). Excepción pedida por el owner: la carga sin comprobante (#252) va en COMANDOS.
 - **Tope del bono de historia (owner, 2026-12-06):** "máximo 30, pero se puede subir hasta 100% en el panel, obvio todo modificable, pero de base q este tope 30%". El % máximo del bono de una historia es configurable desde el panel (solo admin general), de fábrica 30, entre 1 y 100 — nunca más de 100. Vale SOLO para el bono de historia: el tope de 30% del resto de lo automático no se toca. No cambiar el valor de fábrica ni el máximo sin que lo pida.
 - **CBU por DNI (owner, 2026-12-06):** el DNI del cliente se guarda SIEMPRE como DNI (nunca CUIT/CUIL) y solo del documento de QUIEN
   ENVÍA (nunca del titular / banco que recibe); ante la duda no se guarda nada. El comprobante es fuente válida y activa el CBU especial

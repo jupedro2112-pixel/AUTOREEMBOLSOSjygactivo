@@ -8,6 +8,24 @@
 
 ## Sesión 2026-12-16
 
+### 251 / 252. 🔗 Registro compartido entre apps y ⚡ carga sin comprobante (los dos APAGADOS de fábrica)
+
+Pedido del owner (2026-12-16): las apps comparten banco y ninguna sabía si la transferencia ya se había cargado en otra; y que a un
+cliente que ya cargó con comprobante se le cargue solo cuando vuelve a transferir. "si arranca con esas cosas en autoreembolsos".
+
+- **#251 (llave `sharedLedger`, 🏛️ Bancos — Configuración):** base de Mongo chica y aparte (`BANK_SHARED_URI` en los secrets; nombre
+  de la app: dominio de `PUBLIC_BASE_URL` o `BANK_SHARED_APP`). Toda carga reclama la transferencia ahí antes de ir a la plataforma;
+  un ciclo por minuto anota todo lo ya cargado por cualquier camino. Modo `warn` (de fábrica: avisa y carga igual) o `block` (frena).
+  Con la base caída: la automática va a revisión (solo en `block`) y la manual sale con advertencia.
+- **#252 (llave `knownSender`, COMANDOS):** al minuto de entrar, si hay UN solo cliente posible, se carga sola. Modo `shadow` (de
+  fábrica: NO carga, anota a quién se lo habría cargado y mide aciertos / errores) o `auto`. El `auto` exige el #251 frenando, con otra
+  app conectada y los historiales leídos, y que esa persona no cargue en otra app (salvo la marca "ninguna otra app usa estas cuentas").
+- **Qué NO cubre:** CBU sin API (especial por DNI, manual), fichas cargadas directo en la plataforma, apps no conectadas, lo anterior
+  a prenderlo (salvo los últimos 3 días) y una carga manual sin transferencia ni comprobante legible.
+- Detalle en `docs/ARCHITECTURE.md` §20 y §21. Test: `node scripts/test-shared-ledger.js` (64). Panel v115.
+- **Pendiente:** el owner crea la base común y prueba en modo aviso; recién después replicar a las otras apps (sin otra app conectada
+  el registro no compara con nadie).
+
 ### 250. 🧾 Pedir solo el comprobante completo (llave `receiptAsk`, APAGADA de fábrica)
 
 **Pedido del owner:** si la imagen ES un comprobante pero no se leen los datos para la carga automática, que el chat conteste solo

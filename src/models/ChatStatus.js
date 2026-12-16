@@ -78,7 +78,10 @@ const chatStatusSchema = new mongoose.Schema({
   lastAuditAt: { type: Date, default: null },
   lastAuditMsgAt: { type: Date, default: null },   // hasta qué mensaje se auditó (el próximo tramo arranca ahí)
   lastRuleAlertAt: { type: Date, default: null },  // throttle de alertas de reglas (30 min)
-  ratingRequestedAt: { type: Date, default: null } // última encuesta 👍👎 enviada (tope 6 h)
+  ratingRequestedAt: { type: Date, default: null }, // última encuesta 👍👎 enviada (tope 6 h)
+  // ===== #250 Pedir el comprobante completo (sin default: solo se escriben con la función prendida) =====
+  receiptAskAt: { type: Date },      // último pedido automático (también es el candado entre instancias)
+  receiptAskCount: { type: Number }  // pedidos seguidos dentro de la ventana
 }, {
   timestamps: true
 });

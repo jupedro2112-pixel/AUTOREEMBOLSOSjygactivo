@@ -1527,6 +1527,95 @@ async function _emitAdminOnlyChatNote(userId, username, content) {
   }
 }
 
+// ===== #250 PEDIR COMPROBANTE COMPLETO =====
+// Pedido del dueño (2026-12-16): si el cliente manda una imagen que ES un comprobante pero no se leen los datos que necesita la
+// carga automática, el chat le pide solo el comprobante completo (así no termina en una carga a mano). Llave `receiptAsk`
+// (COMANDOS → 🧩 Funciones nuevas), APAGADA de fábrica. Nunca mueve plata ni cambia el estado de un comprobante.
+// Espera unos segundos antes de escribir: en ese rato pudo entrar la carga, llegar una foto mejor o contestar un agente.
+const RECEIPT_ASK_WAIT_MS = 20 * 1000;
+const RECEIPT_ASK_GAP_MS = 2 * 60 * 1000;          // varias fotos juntas = un solo pedido
+const RECEIPT_ASK_WINDOW_MS = 3 * 60 * 60 * 1000;  // pasado esto sin pedidos, la cuenta arranca de cero
+const RECEIPT_ASK_MAX = 2;
+const RECEIPT_ASK_TEXT = '¡Hola! 🙏 No llego a ver completo el comprobante, me falta {faltan}.\n\n¿Me lo mandás de nuevo, entero y nítido? Si podés, entrá a tu banco o billetera, abrí la transferencia y sacale captura al comprobante completo. Apenas lo vea completo seguimos con tu carga 🚀';
+const RECEIPT_ASK_TEXT_2 = 'Todavía no llego a ver {faltan} 😕\n\nProbá así: abrí tu banco o billetera → Actividad o Movimientos → tocá la transferencia → "Ver comprobante", y mandame la captura de esa pantalla entera, sin recortar.';
+
+// Qué le falta a una lectura para poder cargarse sola (mismas condiciones que `_comprobanteMatchesMovement`: monto + COELSA o
+// titular de origen). El N° de operación solo no alcanza: muchas billeteras imprimen uno interno que el banco no informa.
+function _receiptMissing(c) {
+  const out = [];
+  if (!c || !(Number(c.amount) > 0)) out.push('el monto');
+  const coelsa = String((c && c.coelsaCode) || '').trim();
+  const holder = _normName(c && c.originHolder);
+  if (coelsa.length < 18 && holder.length < 5) out.push('el nombre de quien envía o el código de la transferencia');
+  return out;
+}
+
+// { userId, username, messageId, compId, missing[] }. Fire-and-forget: nunca tira.
+async function _receiptAskMaybe({ userId, username, messageId, compId, missing }) {
+  try {
+    if (!Array.isArray(missing) || !missing.length) return 'completo';
+    await new Promise((r) => setTimeout(r, RECEIPT_ASK_WAIT_MS));
+    if (!(await featureFlags.isOn('receiptAsk'))) return 'apagado';
+    const img = await Message.findOne({ id: messageId }).select('timestamp').lean();
+    if (!img || !img.timestamp) return 'sin mensaje';
+    const since = new Date(img.timestamp);
+
+    // ¿Ya se resolvió por otro lado?
+    if (compId) {
+      const c = await Comprobante.findOne({ id: compId }).select('autoCharged bankMatchStatus').lean();
+      if (!c || c.autoCharged || !['none', 'pending'].includes(c.bankMatchStatus || 'none')) return 'resuelto';
+    }
+    if (await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: since } })) return 'ya cargado';
+    const cs = await ChatStatus.findOne({ userId }).select('status receiptAskAt').lean();
+    if (!cs) return 'sin chat';
+    if (cs.status === 'payments' || cs.status === 'comunidad') return 'lo atiende una persona';
+    // Un agente (persona) ya le escribió después de la imagen: sigue él.
+    if (await Message.exists({ receiverId: userId, senderRole: { $in: ADMIN_ROLES }, type: { $ne: 'system' }, adminOnly: { $ne: true }, timestamp: { $gt: since } })) return 'contestó un agente';
+    // Mandó otra imagen después: si todavía se está leyendo o salió completa, decide esa.
+    const newer = await Message.find({ senderId: userId, type: 'image', timestamp: { $gt: since } }).sort({ timestamp: -1 }).limit(5).select('id').lean();
+    if (newer.length) {
+      const comps = await Comprobante.find({ messageId: { $in: newer.map((m) => m.id) } }).select('messageId isComprobante amount coelsaCode originHolder').lean();
+      if (newer.some((m) => !comps.some((c) => c.messageId === m.id)) || comps.some((c) => c.isComprobante && !_receiptMissing(c).length)) return 'hay otra imagen';
+    }
+
+    // Turno ATÓMICO entre instancias: un pedido cada RECEIPT_ASK_GAP_MS y RECEIPT_ASK_MAX seguidos. Una carga acreditada después
+    // del último pedido también arranca la cuenta de cero.
+    const now = new Date();
+    const prevAt = cs.receiptAskAt ? new Date(cs.receiptAskAt) : null;
+    if (prevAt && now - prevAt < RECEIPT_ASK_GAP_MS) return 'recién pedido';
+    const fresh = !prevAt || (now - prevAt > RECEIPT_ASK_WINDOW_MS) || !!(await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: prevAt } }));
+    const got = await ChatStatus.findOneAndUpdate(
+      { userId, receiptAskAt: prevAt }, // null también vale para "sin el campo"
+      fresh ? { $set: { receiptAskAt: now, receiptAskCount: 1 } } : { $set: { receiptAskAt: now }, $inc: { receiptAskCount: 1 } },
+      { new: true }
+    ).select('receiptAskCount').lean();
+    if (!got) return 'lo tomó otra instancia';
+    const n = Number(got.receiptAskCount) || 1;
+    if (n > RECEIPT_ASK_MAX) {
+      if (n === RECEIPT_ASK_MAX + 1) await _emitAdminOnlyChatNote(userId, username, `🧾 Ya se le pidió ${RECEIPT_ASK_MAX} veces el comprobante completo y sigue faltando ${missing.join(' y ')}. No se le pide más solo: atendelo vos y verificá en el banco antes de cargar.`);
+      return 'tope';
+    }
+
+    const content = await renderSystemCommand(n === 1 ? '/sys_receipt_incomplete' : '/sys_receipt_incomplete_2', n === 1 ? RECEIPT_ASK_TEXT : RECEIPT_ASK_TEXT_2, { faltan: missing.join(' y ') });
+    if (!content) return 'texto vacío'; // comando vaciado a propósito
+    // `type:'system'` (para la auditoría y la encuesta NO es un agente) pero firmado "Soporte": el cliente lo ve como un mensaje más del chat.
+    const data = { id: uuidv4(), senderId: 'admin', senderUsername: 'Soporte', senderRole: 'admin', receiverId: userId, receiverRole: 'user', content, type: 'system', timestamp: new Date() };
+    await Message.create({ ...data, read: false });
+    io.to(`user_${userId}`).emit('new_message', data);
+    io.to(`chat_${userId}`).emit('new_message', data);
+    notifyAdmins('new_message', { message: data, userId, username });
+    User.findOne({ id: userId }).select('id username fcmToken fcmTokens').lean()
+      .then((u) => u && sendPushIfOffline(u, '💬 Soporte', content.slice(0, 120), { tag: 'chat-message' })).catch(() => {});
+    await _emitAdminOnlyChatNote(userId, username, `🤖 Se le pidió solo el comprobante completo (pedido ${n} de ${RECEIPT_ASK_MAX}; falta ${missing.join(' y ')}). Esperá a que lo mande: si se lee bien, la carga entra sola.`);
+    logger.info(`[receipt-ask] ${username}: pedido ${n}/${RECEIPT_ASK_MAX} (falta ${missing.join(' y ')})`);
+    return 'pedido';
+  } catch (e) {
+    logger.warn(`[receipt-ask] ${username}: ${e.message}`);
+    return 'error';
+  }
+}
+// ===== fin #250 PEDIR COMPROBANTE COMPLETO =====
+
 // Analiza una imagen enviada por un cliente: detecta si es comprobante, lo
 // registra (colección Comprobante) y avisa SÓLO a los admins si es duplicado o
 // no. Pensado para correr fire-and-forget: NUNCA frena la entrega del mensaje.
@@ -1536,7 +1625,10 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     // #242 CBU por DNI: SOLO con la función activa se le pide a la IA el documento del que envía y del que recibe.
     let _dcCfg = null;
     try { _dcCfg = await _dniCbuActive(); } catch (_) { _dcCfg = null; }
-    const result = await comprobanteAi.analyzeComprobante(content, _dcCfg ? { payerDoc: true } : undefined);
+    // #250: solo con la función prendida se le pregunta a la IA si la imagen PARECE un comprobante aunque no se llegue a leer.
+    let _askOn = false;
+    try { _askOn = await featureFlags.isOn('receiptAsk'); } catch (_) { _askOn = false; }
+    const result = await comprobanteAi.analyzeComprobante(content, (_dcCfg || _askOn) ? { payerDoc: !!_dcCfg, looksReceipt: _askOn } : undefined);
 
     // La IA no pudo analizar (error técnico): registrar y salir en silencio.
     if (!result.ok) {
@@ -1561,6 +1653,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
           model: result.model, createdAt: new Date()
         });
       } catch (_) {}
+      if (_askOn && result.looksReceipt) _receiptAskMaybe({ userId, username, messageId, compId: null, missing: ['los datos de la transferencia'] }); // #250: es un comprobante, pero no se lee
       return;
     }
 
@@ -1677,6 +1770,8 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
           duplicateOfComprobanteId: original.id || null
         });
       } catch (_) {}
+      // #250: volvió a mandar la MISMA imagen incompleta (y esa transferencia no se cargó): corre el pedido siguiente.
+      if (_askOn && sameUser && _receiptMissing(base).length) _receiptAskMaybe({ userId, username, messageId, compId: original.id, missing: _receiptMissing(base) });
       if (sameUser) {
         // Reenvío inmediato (mismo cliente, < 10 min): casi siempre es el doble
         // toque / "no me contestaron, lo mando de nuevo" — no un intento de
@@ -1738,6 +1833,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     if (_dcSpecial) return; // #242: destino = CBU especial ⇒ no hay nada que matchear en el banco con API
     // Banco automático: si fue al CBU con API, intentar matchear + cargar.
     hgcashMatchFromComprobante({ ...base, status }).catch(() => {});
+    if (_askOn) _receiptAskMaybe({ userId, username, messageId, compId: base.id, missing: _receiptMissing(base) }); // #250 (espera adentro: si entra la carga, no escribe)
   } catch (e) {
     // Defensa total: este análisis NUNCA debe romper nada del chat.
     logger.warn(`[comprobante] analyzeComprobanteFromMessage falló: ${e.message}`);
@@ -15776,6 +15872,18 @@ async function initializeData() {
       description: '#224 Línea que se SUMA al mensaje de carga cuando la carga llevó el BONO GENERAL de carga (COMANDOS → 🎉 Bono general de carga). Variables: {pct}, ${bonus}, {rollover} (frase del rollover, vacía si entró libre). Si lo dejás vacío, no se agrega.',
       type: 'message',
       response: '🎉 Incluye el BONO GENERAL de carga: +{pct}% = ${bonus}.{rollover}'
+    },
+    {
+      name: '/sys_receipt_incomplete',
+      description: '#250 Pedido AUTOMÁTICO del comprobante completo: el cliente mandó un comprobante pero no se leen los datos para la carga automática (se prende en 🧩 Funciones nuevas → "Pedir solo el comprobante completo"). Variable: {faltan}. Si lo dejás vacío, no se envía.',
+      type: 'message',
+      response: RECEIPT_ASK_TEXT
+    },
+    {
+      name: '/sys_receipt_incomplete_2',
+      description: '#250 SEGUNDO pedido automático del comprobante completo (el que mandó después tampoco se lee). Variable: {faltan}. Si lo dejás vacío, no se envía.',
+      type: 'message',
+      response: RECEIPT_ASK_TEXT_2
     },
     {
       name: '/sys_payout_paid',

@@ -204,6 +204,25 @@ const OUTPUT_SCHEMA_DOCS = {
   additionalProperties: false
 };
 
+// #250 Pedir el comprobante completo: SOLO con `opts.looksReceipt` (función prendida) se suma un campo que distingue "es un
+// comprobante que no se llega a leer" de "es cualquier otra imagen" (las dos dan es_comprobante=false). Sin la opción, el pedido
+// es byte a byte el de siempre.
+const USER_TEXT_LOOKS = [
+  '- parece_comprobante: true si la imagen ES un comprobante o una pantalla de una transferencia / pago hecho desde un banco o',
+  '  billetera, AUNQUE esté borrosa, cortada, tapada, sacada de lejos o le falten datos, y aunque por eso es_comprobante sea',
+  '  false. También true si es el detalle o el listado de movimientos del banco donde se ve la transferencia enviada. false para',
+  '  todo lo demás: capturas de esta app o del casino, errores, ayuda, juegos, saldo, chats, datos de una cuenta (CBU / alias)',
+  '  sin una transferencia, documentos, personas, memes. Ante la duda, false.'
+].join('\n');
+function _withLooks(schema) {
+  return {
+    type: 'object',
+    properties: Object.assign({}, schema.properties, { parece_comprobante: { type: 'boolean' } }),
+    required: schema.required.concat(['parece_comprobante']),
+    additionalProperties: false
+  };
+}
+
 // Extrae el primer objeto JSON de un texto (tolera fences ```json ... ``` o texto suelto).
 // Con salida estructurada casi nunca hace falta; queda como red de seguridad.
 function parseJsonLoose(text) {
@@ -259,6 +278,8 @@ async function _post(body, { withFallback }) {
  */
 async function analyzeComprobante(content, opts) {
   const wantDocs = !!(opts && opts.payerDoc === true); // #242
+  const wantLooks = !!(opts && opts.looksReceipt === true); // #250
+  const _schema = wantDocs ? OUTPUT_SCHEMA_DOCS : OUTPUT_SCHEMA, _text = wantDocs ? USER_TEXT_DOCS : USER_TEXT;
   const apiKey = getApiKey();
   if (!apiKey) return { ok: false, error: 'ANTHROPIC_API_KEY no configurada' };
 
@@ -273,7 +294,7 @@ async function analyzeComprobante(content, opts) {
     max_tokens: 4096,
     output_config: {
       effort: getEffort(),
-      format: { type: 'json_schema', schema: wantDocs ? OUTPUT_SCHEMA_DOCS : OUTPUT_SCHEMA }
+      format: { type: 'json_schema', schema: wantLooks ? _withLooks(_schema) : _schema }
     },
     // Bloque 1 estable (cacheable); bloque 2 = reglas extra editables desde el
     // panel (van DESPUÉS del breakpoint de cache para no invalidarlo).
@@ -283,7 +304,7 @@ async function analyzeComprobante(content, opts) {
         : []),
     messages: [{
       role: 'user',
-      content: [imageBlock, { type: 'text', text: wantDocs ? USER_TEXT_DOCS : USER_TEXT }]
+      content: [imageBlock, { type: 'text', text: wantLooks ? _text + '\n' + USER_TEXT_LOOKS : _text }]
     }]
   };
 
@@ -331,7 +352,7 @@ async function analyzeComprobante(content, opts) {
       rawOut = JSON.stringify(clean);
     }
 
-    return Object.assign(docs ? { payerDocs: docs } : {}, {
+    return Object.assign(docs ? { payerDocs: docs } : {}, wantLooks ? { looksReceipt: parsed.parece_comprobante === true } : {}, {
       ok: true,
       isComprobante: !!parsed.es_comprobante,
       confidence: typeof parsed.confianza === 'number' ? parsed.confianza : 0,

@@ -1812,3 +1812,12 @@ A los clientes cuyo DNI cae en un rango se les muestra un **CBU especial** (cuen
   (≤ 22 alfanuméricos, idempotente: repetido = 409 `E_ORIGIN_ID_DUPLICATE`); ante timeout/5xx NO reintentar a ciegas: consultar
   `/api/users/historical?origin_id=`. `GET /api/transfers/{bank_reference}` está deprecado (410). Resultado final por webhook
   `TRANSFER_OUTCOME` (COMPLETED / REJECTED).
+
+## 19. Pedir solo el comprobante completo (#250) — APAGADO de fábrica
+
+- **Llave:** `featureFlags.receiptAsk` (COMANDOS → 🧩 Funciones nuevas).
+- **Flujo:** `analyzeComprobanteFromMessage` → la IA lee la imagen (con la llave prendida suma `parece_comprobante` → `looksReceipt`) →
+  `_receiptMissing(lectura)` → `_receiptAskMaybe` sin `await`: espera 20 s, vuelve a mirar la llave, el comprobante, las cargas, el chat, los
+  agentes y las imágenes posteriores, toma el turno en `ChatStatus.receiptAskAt` (escritura condicional) y manda el mensaje.
+- **Tres entradas:** comprobante leído incompleto; imagen que parece comprobante y no se lee; la misma imagen incompleta reenviada.
+- **No es durable:** si la instancia se reinicia durante los 20 s, ese pedido se pierde y el chat queda como siempre, para el equipo.

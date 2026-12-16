@@ -8,6 +8,23 @@
 
 ## Sesión 2026-12-16
 
+### 250. 🧾 Pedir solo el comprobante completo (llave `receiptAsk`, APAGADA de fábrica)
+
+**Pedido del owner:** si la imagen ES un comprobante pero no se leen los datos para la carga automática, que el chat conteste solo
+pidiéndolo completo (como si fuera el agente), con prender / apagar desde COMANDOS, para no terminar en cargas a mano. Que no
+conteste a capturas de ayuda ni a otras fotos.
+- **Cuándo pide:** falta el monto, o faltan los dos identificadores que usa el matcheo (titular de origen o COELSA; el N° de operación
+  solo no alcanza). También si la IA dice que no es un comprobante legible pero lo PARECE (campo nuevo `parece_comprobante`, que se
+  pide solo con la llave prendida; apagada, el pedido a la IA es byte a byte el de siempre).
+- **Cuándo NO:** espera 20 s y no escribe si entró la carga, el cajero cargó, un agente ya contestó, hay otra imagen completa o
+  leyéndose, el chat está en Pagos / Comunidad, o el comprobante va a otro CBU o al CBU especial.
+- **Tope:** 2 pedidos seguidos (el segundo con otro texto), con 2 min entre pedidos; después, una nota interna para el equipo. La cuenta
+  vuelve a cero a las 3 h o con una carga acreditada. Turno atómico en `ChatStatus.receiptAskAt` / `receiptAskCount`.
+- **Textos:** `/sys_receipt_incomplete` y `/sys_receipt_incomplete_2` (variable `{faltan}`; vacío = no se envía). Sale firmado
+  "Soporte", pero con `type:'system'`: la auditoría y la encuesta no lo cuentan como agente.
+- **Límite:** un comprobante COMPLETO cuya transferencia todavía no llegó al banco no genera pedido (pedirlo de nuevo no ayuda).
+- No mueve plata ni cambia el estado de ningún comprobante. Test: `node scripts/test-receipt-ask.js` (37 OK). Panel `admin-sw.js` v114.
+
 ### 249. 🔐 Login — nadie entra a una cuenta de la JUGAYGANA vieja con la clave fija "asd123"
 
 **Hallazgo (auditoría del #279c, 2026-12-16; el owner pidió arreglarlo).**

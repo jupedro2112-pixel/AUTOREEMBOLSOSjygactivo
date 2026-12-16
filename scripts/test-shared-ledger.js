@@ -71,11 +71,11 @@ function mkApp(name, over) {
     getHgcashConfig: async () => W.hg, _bankCfgForMovement: async () => W.hg, _statusAccredited: (s) => s === 'done', _hgMovementAutoOff: () => W.autoOff || null,
     _comprobanteMatchesMovement: (c, m) => c.amount === m.amount && env._nameMatch0(c.originHolder, m.fromName), _nameMatch0: (a, b) => String(a || '').toUpperCase() === String(b || '').toUpperCase(),
     plat: { depositToUser: async (u, a) => { const r = await W.plat(u, a); if (r && r.success) W.paid.push([u, a]); return r; }, getUserBalanceWithRetry: async () => ({ success: false }) },
-    hgcashHandleChargeFailure: async (m) => { await W.mov.updateOne({ movementId: m.movementId }, { $set: { matchStatus: 'pending' } }); }, hgcashHandleMigratingWait: async () => false,
+    hgcashHandleChargeFailure: async (m) => { W.retry = (W.retry || 0) + 1; await W.mov.updateOne({ movementId: m.movementId }, { $set: { matchStatus: 'pending' } }); }, hgcashHandleMigratingWait: async () => false,
     uuidv4: () => 'tx' + Math.random(), jugaygana: { errToString: (e) => String(e) }, setInterval() {}, setTimeout: () => ({ unref() {} }), io: { to: () => ({ emit() {} }) }, connectedUsers: new Map(), metaCapi: { track: async () => {}, valueCategory: () => null }, resolveSysContent: () => null,
     getGeneralDepositBonusConfig: async () => ({ active: false }), _rouletteHasAppInstalled: () => false, HGCASH_APP_BONUS_20_UNTIL: new Date(0), getHgcashAppBonusConfig: async () => ({}), claimAutoPromoPercent: async () => ({}), getBankShown: async () => 'manual',
     _isGeneralAdminReq: (r) => r.user.role === 'admin', adminMiddleware: 0, authMiddleware: 0, depositorMiddleware: 0, _bankMultiAccountForUser: async () => null, _findBankMultiAccount: async () => null, _hgcashApplyAppBonus: async () => ({ applied: false }),
-    _dniCbuLearnFromMovement: async () => { W.learned = true; }, _alertMoneyAmbiguous: async () => {},
+    _dniCbuLearnFromMovement: async () => { W.learned = true; }, _alertMoneyAmbiguous: async () => { W.amb = (W.amb || 0) + 1; },
     app: { get: (p, ...h) => { W.routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { W.routes['POST ' + p] = h[h.length - 1]; } } };
   const scope = new Proxy(env, { has: (o, k) => k !== 'arguments' && typeof k === 'string', get: (o, k) => (k === Symbol.unscopables ? undefined : (k in o ? o[k] : (o[k] = stub()))) });
   W.F = new Function('S', 'with (S) { ' + CODE + '\n' + DEP + '\nreturn { _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _knownTick, _knownDecide, _knownLateReceipt, _knownStats, hgcashAutoCarga }; }')(scope); W.env = env;
@@ -133,6 +133,16 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   [a, b] = pair('block'); a.plat = async () => { throw Object.assign(new Error('x'), { platformNotSent: true }); }; await a.load(mk('m1'), null); await tick(); r = await b.load(mk('m1'), null); t('excepción ANTES de enviar ⇒ se suelta', r.ok);
   await a.ledger.claim('a.com', ['c:VIEJA'], {}); shared.cs.transfers.rows.find((x) => x._id === 'c:VIEJA').at = new Date(Date.now() - 3600000);
   t('salida de emergencia: un reclamo viejo sin cargar se puede soltar', (await b.ledger.forceRelease('c:VIEJA')).released === 1);
+
+  // ── #253: excepción en medio de la carga ──
+  const one = async (prep) => { [a, b] = pair(); a.flags.sharedLedger = false; a.comp.rows.push({ ...comp }); prep(a); return a.load(mk('m1'), comp); };
+  r = await one((x) => { x.plat = async () => { throw new Error('corte'); }; });
+  t('#253: se corta después de llamar a la plataforma ⇒ revisión con aviso, candado puesto, SIN reintento', r.reason === 'ambiguous' && a.m('m1').matchStatus === 'needs_review' && a.amb === 1 && !a.retry && a.charge.rows.length === 1 && a.comp.rows[0].bankMatchStatus === 'needs_review', [r, a.m('m1')]);
+  a.plat = async () => ({ success: true, data: {} }); r = await a.load(a.m('m1'), comp); t('#253: …y un reenvío del aviso no la carga otra vez', a.paid.length === 0);
+  r = await one((x) => { x.plat = async () => { throw Object.assign(new Error('x'), { platformNotSent: true }); }; }); t('#253: seguro no salió ⇒ se suelta y reintenta como siempre', r.reason === 'exception' && a.retry === 1 && a.charge.rows.length === 0 && !a.amb);
+  r = await one((x) => { x.env._findBankMultiAccount = async () => { throw new Error('base'); }; }); t('#253: falla ANTES de la plataforma ⇒ reintenta', r.reason === 'exception' && a.retry === 1 && a.paid.length === 0 && a.charge.rows.length === 0);
+  r = await one((x) => { const u = x.mov.updateOne; let n = 0; x.mov.updateOne = async (q, z) => { if (x.paid.length && !n++) throw new Error('base'); return u(q, z); }; });
+  t('#253: la plataforma confirmó y falló al anotarla ⇒ queda CARGADA, sin reintento y con nota', r.ok && a.paid.length === 1 && a.m('m1').matchStatus === 'auto_charged' && !a.retry && a.charge.rows.length === 1 && /se ACREDITÓ/.test(a.notes.join()), [r, a.m('m1')]);
 
   // ── sincronización ──
   [a, b] = pair('block'); await a.load(mk('m1'), null); await a.F._sharedSyncTick(); b.mov.rows.push(mk('m1'), mk('m9', { coelsaCode: 'AAAAAAAAAAAAAAAAAAAAA9', matchStatus: 'needs_review', chargeError: 'AMBIGUO: verificar en JUGAYGANA' }));

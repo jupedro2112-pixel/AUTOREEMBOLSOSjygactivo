@@ -8,6 +8,15 @@
 
 ## Sesión 2026-12-16
 
+### 253. 🏦 Carga automática: un corte en medio de la carga ya no se reintenta solo
+
+Autorizado por el owner ("si corregi ese reintento en autoreembolsos"). En `hgcashAutoCarga`, cualquier excepción borraba `HgcashCharge`,
+devolvía la transferencia a `pending` y reintentaba a los 90 s, aunque la carga pudiera haber entrado (contra la regla #226). Ahora:
+- **Falló antes de la plataforma o `platformNotSent`:** se suelta y reintenta, como siempre.
+- **Se cortó después de llamarla:** como un resultado ambiguo: candado conservado, a revisión, nota + Telegram. No reintenta.
+- **La plataforma confirmó y falló la base al anotarlo:** queda cargada (sin Transaction) con nota + Telegram. Antes también reintentaba.
+Vale para automática, asignada y sin comprobante, en los tres bancos. NO se tocó la carga manual. Solo en AUTOREEMBOLSOS: falta replicar.
+
 ### 251c / 252c. Segunda vuelta de la auditoría
 
 Veredicto: se puede desplegar apagado y prender los dos modos aviso. Corregido lo que quedaba para frenar / cargar de verdad: sin CUIT de
@@ -29,8 +38,7 @@ por caso (`scripts/test-shared-ledger.js`, 85):
   no consume la transferencia que se dijo que no era (M5); una carga hecha le gana a un reclamo sin terminar (M6); si falla la lectura del
   modo vale el último conocido (B5); al volver a prender relee el historial (B2); botón para sacar una app que ya no se usa.
 - Las consultas nuevas usan el índice `direction + matchStatus + createdAt` (M1, M2).
-- **Ya existía y NO se tocó (decide el owner):** en `hgcashAutoCarga`, una excepción sin `platformNotSent` borra el candado y reintenta a
-  los 90 s (contra la regla #226); la carga manual no mira `HgcashCharge`.
+- **Ya existía:** el reintento tras una excepción en `hgcashAutoCarga` (corregido en #253); la carga manual no mira `HgcashCharge` (sin tocar).
 - **Límite:** en Finpro sin COELSA y con un id distinto en cada app no hay clave común: no se detecta la repetida.
 
 ### 251 / 252. 🔗 Registro compartido entre apps y ⚡ carga sin comprobante (los dos APAGADOS de fábrica)

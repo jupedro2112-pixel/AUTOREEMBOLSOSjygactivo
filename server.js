@@ -3469,6 +3469,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
   // Modo auto: cargar de verdad en JUGAYGANA.
   let charged = false; // true una vez que la acreditación se confirmó (evita reintentos que dupliquen)
   let _sh = null; // #251: reclamo en el registro compartido
+  let _sent = false, _entered = false; // #253: ya se llamó a la plataforma / la plataforma confirmó
   try {
     // Saldo PREVIO a la carga (decisión owner 2026-08-19): con más de $500 en la
     // cuenta, la carga entra igual pero SIN el bono del 20%. Se lee ANTES de
@@ -3534,6 +3535,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       return { ok: false, reason: _sh.taken ? 'shared_taken' : 'shared_unavailable', error: _sh.taken ? `Esta transferencia está ${why}. No se cargó.` : 'No se pudo consultar si otra app ya la cargó. Si ya lo verificaste, podés forzarla.' };
     }
 
+    _sent = true;
     const result = await plat.depositToUser(user.username, Number(amount), assign ? `Carga asignada desde bandeja (${_bk}) por ${agentLabel}` : `Carga automática (${_bk})`, user.jugayganaUserId || null, { reference: `vip-hg-${chargeKey || movement.movementId}` }); // #197: misma transferencia = misma reference
     if (!result.success && result.ambiguous) {
       // #151 AMBIGUO: NO liberar el candado ni reintentar (podría duplicar la carga).
@@ -3556,6 +3558,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       return { ok: false, reason: 'deposit_failed', error: jugaygana.errToString(result.error || 'fallo deposit') };
     }
 
+    _entered = true;
     const txId = uuidv4();
     await BankMovement.updateOne({ movementId: movement.movementId }, {
       $set: Object.assign(
@@ -3789,9 +3792,27 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       // NO reintentar (sería doble carga). Solo dejamos constancia.
       logger.error(`[hgcash] carga OK pero falló paso posterior user=${user.username}: ${e.message}`);
       return { ok: true, txId: null, warning: e.message };
+    } else if (_entered) {
+      // #253: la plataforma CONFIRMÓ y falló la base al anotarlo. La plata entró: queda CARGADA (nunca reintentable) y con aviso.
+      const why = 'ACREDITADA, pero falló al anotarla: NO volver a cargar (puede faltar en el historial)';
+      logger.error(`[hgcash] carga ACREDITADA sin anotar user=${user.username} $${amount} mov=${movement.movementId}: ${e.message}`);
+      await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: assign ? 'manual_charged' : 'auto_charged', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargedAt: new Date(), chargeSource: assign ? 'assigned' : (known ? 'auto_known' : 'auto'), chargeError: why } }).catch(() => {}); // si tampoco se puede, la toma el barrido #246c → revisión
+      if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'auto_charged', matchedMovementId: movement.movementId, autoCharged: true } }).catch(() => {});
+      await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⚠️ La transferencia de $${Number(amount).toLocaleString('es-AR')} se ACREDITÓ, pero falló al anotarla (puede faltar en el historial). NO la cargues de nuevo: mirá el saldo.`).catch(() => {});
+      try { if (telegramAlert.isEnabled()) { const x = telegramAlert.esc; await telegramAlert.send(`⚠️ <b>${x(_projectLabel())}</b> — carga ACREDITADA sin anotar\n$${Number(amount).toLocaleString('es-AR')} a @${x(user.username)} · NO volver a cargar`); } } catch (_) {}
+      return { ok: true, txId: null, warning: e.message };
+    } else if (_sent && !(e && e.platformNotSent === true)) {
+      // #253 (regla #226): excepción DESPUÉS de llamar a la plataforma ⇒ la carga pudo haber entrado. Igual que un resultado ambiguo:
+      // candado y reclamo compartido conservados, a REVISIÓN con aviso. Nunca se reintenta sola (la JUGAYGANA vieja no deduplica).
+      const set = { matchStatus: 'needs_review', matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargeError: 'AMBIGUO: se cortó durante la carga, verificar en la plataforma si entró' };
+      await BankMovement.updateOne({ movementId: movement.movementId }, { $set: set }).catch(() => {});
+      if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'needs_review', matchedMovementId: movement.movementId } }).catch(() => {});
+      await _alertMoneyAmbiguous(assign ? 'Carga asignada (bandeja)' : `Carga automática ${_bk}`, user.id, user.username, amount, e.message);
+      _emitHgcashUpdate('ambiguo', movement.movementId);
+      return { ok: false, reason: 'ambiguous', error: e.message };
     } else {
-      // La carga no llegó a confirmarse → liberar el candado y dejarlo reintentable.
-      if (e && e.platformNotSent === true) await _sharedRelease(_sh); // #251: en la duda queda tomada (para las OTRAS apps)
+      // La carga SEGURO no salió (falló antes de la plataforma, o `platformNotSent`) → liberar y dejarla reintentable.
+      await _sharedRelease(_sh); // #251
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       await hgcashHandleChargeFailure(movClaim || movement, comprobante, e.message, dataDesc, user);
       logger.error(`[hgcash] auto-carga excepción user=${user.username}: ${e.message}`);

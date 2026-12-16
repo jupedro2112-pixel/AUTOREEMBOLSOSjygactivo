@@ -301,6 +301,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `_knownDecide` (un solo cliente posible, antecedente con comprobante, nombre coincidente) ni los frenos de `_knownOne` sin el owner. Una
   `auto_known` nunca sirve de antecedente ni enseña DNI. No renombrar `// ===== #252 CARGA SIN COMPROBANTE` / su `fin`. Detalle en
   `docs/ARCHITECTURE.md` §21. Mismo test.
+- **Excepción en `hgcashAutoCarga` (#253):** solo se suelta el candado y se reintenta si la carga SEGURO no salió (`!_sent` o `platformNotSent`);
+  después de llamar a la plataforma va a revisión con aviso, y si la plataforma confirmó (`_entered`) queda cargada. No volver a un
+  `catch` que reintente todo.
 - **Reservas de transferencias (`matchStatus:'claiming'`) — #246b/#246c:** la carga manual sin transferencia elegida la RESERVA
   antes de `plat.depositToUser` (`_hgManualPreClaim`). Todo reclamo NUEVO a `claiming` guarda `claimingAt: new Date()` (sin eso el
   barrido `_bankStaleClaimSweep` no lo ve). El barrido manda a `needs_review` (nunca a `pending`, nunca acredita) a los 30 min:

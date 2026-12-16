@@ -8,6 +8,15 @@
 
 ## Sesión 2026-12-16
 
+### 251c / 252c. Segunda vuelta de la auditoría
+
+Veredicto: se puede desplegar apagado y prender los dos modos aviso. Corregido lo que quedaba para frenar / cargar de verdad: sin CUIT de
+persona en el aviso, coincidir por CBU vale como "solo por nombre" y un antecedente de empresa no sirve (N1); la búsqueda de cargas a mano
+llega a 7 h (N2); soltar un reclamo se ESPERA antes de devolver la transferencia (N3); un reclamo reusado renueva su hora (N4); pausa de
+30 s si la base común no contesta (N5); la marca del cajero se relee pegada a la plataforma (N6); con CUIT de persona no corre la lista de
+empresas (N7); `markCharged` reintenta si el reclamo cambió en el medio (N8). Panel v116. Estas últimas correcciones tienen pruebas propias,
+pero NO una tercera auditoría. "Cargar de verdad" pide antes un período en aviso con los resultados revisados.
+
 ### 251b / 252b. Auditoría independiente: correcciones
 
 Con las llaves apagadas no cambiaba la plata, pero "Cargar de verdad" (#252) podía acreditarle a otro cliente. Corregido, con una prueba
@@ -38,7 +47,7 @@ cliente que ya cargó con comprobante se le cargue solo cuando vuelve a transfer
   app conectada y los historiales leídos, y que esa persona no cargue en otra app (salvo la marca "ninguna otra app usa estas cuentas").
 - **Qué NO cubre:** CBU sin API (especial por DNI, manual), fichas cargadas directo en la plataforma, apps no conectadas, lo anterior
   a prenderlo (salvo los últimos 3 días) y una carga manual sin transferencia ni comprobante legible.
-- Detalle en `docs/ARCHITECTURE.md` §20 y §21. Test: `node scripts/test-shared-ledger.js` (64). Panel v115.
+- Detalle en `docs/ARCHITECTURE.md` §20 y §21. Test: `node scripts/test-shared-ledger.js`. Panel v115.
 - **Pendiente:** el owner crea la base común y prueba en modo aviso; recién después replicar a las otras apps (sin otra app conectada
   el registro no compara con nadie).
 

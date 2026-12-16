@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const OP_TIMEOUT_MS = 3000, CONNECT_TIMEOUT_MS = 4000, COOLDOWN_MS = 30 * 1000;
 const DAY = 24 * 3600 * 1000;
 
+let _slowUntil = 0; // la base conectada pero sin contestar: pausa, para no demorar cada carga
 let _db = null, _connecting = null, _failedAt = 0, _lastError = null, _uriUsed = null, _conn = null;
 
 async function _defaultConnector(uri) {
@@ -31,7 +32,7 @@ let _connector = _defaultConnector;
 // Nunca se muestra ni se loguea la dirección de la base (lleva la clave adentro).
 function _clean(e) { return String((e && e.message) || e || 'error').replace(/mongodb(\+srv)?:\/\/\S+/gi, '(dirección oculta)').slice(0, 160); }
 function _timeout(p, ms) {
-  let t; const lim = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('la base compartida no contestó a tiempo')), ms); });
+  let t; const lim = new Promise((_, rej) => { t = setTimeout(() => rej(Object.assign(new Error('la base compartida no contestó a tiempo'), { slow: true })), ms); });
   return Promise.race([p, lim]).finally(() => clearTimeout(t));
 }
 const uri = () => String(process.env.BANK_SHARED_URI || '').trim();
@@ -59,9 +60,11 @@ async function _get() {
   }
   return _connecting;
 }
-async function _run(fn) {
-  try { const db = await _get(); return await _timeout(fn(db), OP_TIMEOUT_MS); }
-  catch (e) { _lastError = _clean(e); return { unavailable: true, error: _lastError }; }
+async function _run(fn, always) { // always: se intenta aunque esté en pausa (soltar un reclamo)
+  try {
+    if (!always && Date.now() < _slowUntil) throw new Error('la base compartida no contesta (en pausa)');
+    const db = await _get(); return await _timeout(fn(db), OP_TIMEOUT_MS);
+  } catch (e) { if (e && e.slow) _slowUntil = Date.now() + COOLDOWN_MS; _lastError = _clean(e); return { unavailable: true, error: _lastError }; }
 }
 const _dup = (e) => !!(e && e.code === 11000);
 
@@ -97,6 +100,7 @@ async function claim(app, keys, meta) {
           const cur = await col.findOne({ _id: k });
           if (!cur) continue; // la soltaron recién: otra vuelta
           if (cur.app !== app) return { taken: { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at } };
+          await col.updateOne({ _id: k, app, state: 'claimed' }, { $set: { at: new Date() } }); // sigue en uso: "Soltar" no lo toca
           done = true;
         }
       }
@@ -104,24 +108,26 @@ async function claim(app, keys, meta) {
     }
     return { ok: true, token };
   });
-  if (!r.ok) { st.dead = true; await release(app, keys, token); }
+  if (!r.ok) { st.dead = true; const p = release(app, keys, token); if (r.taken) await p; }
   return r;
 }
 /** Suelta un reclamo propio que NO terminó en carga. Nunca borra algo ya cargado ni de otra app. */
 function release(app, keys, token) {
-  return _run(async (db) => { await db.collection('transfers').deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { ok: true }; });
+  return _run(async (db) => { await db.collection('transfers').deleteMany({ _id: { $in: keys }, app, token, state: 'claimed' }); return { ok: true }; }, true);
 }
 /** Anota una carga HECHA (si otra app solo la tenía tomada, pasa a nombre de quien la cargó). { ok } | { conflict:{ app, … } } si la transferencia ya era de otra app (posible carga doble). */
 function markCharged(app, keys, meta) {
   return _run(async (db) => {
     const col = db.collection('transfers'); let conflict = null;
-    for (const k of keys) {
-      try { await col.updateOne({ _id: k, app }, { $set: Object.assign({}, meta, { state: 'charged' }), $setOnInsert: { at: new Date() } }, { upsert: true }); }
+    for (const k of keys) for (let i = 0; i < 2; i++) {
+      try { await col.updateOne({ _id: k, app }, { $set: Object.assign({}, meta, { state: 'charged' }), $setOnInsert: { at: new Date() } }, { upsert: true }); break; }
       catch (e) {
         if (!_dup(e)) throw e;
         const cur = await col.findOne({ _id: k });
-        if (cur && cur.app !== app && cur.state === 'claimed') await col.updateOne({ _id: k, app: cur.app, state: 'claimed' }, { $set: Object.assign({}, meta, { app, state: 'charged', token: null, takenFrom: cur.app }) });
-        if (cur && cur.app !== app) conflict = { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at };
+        if (!cur) continue; // la soltaron recién: otra vuelta
+        const tk = cur.app !== app && cur.state === 'claimed' && await col.updateOne({ _id: k, app: cur.app, state: 'claimed' }, { $set: Object.assign({}, meta, { app, state: 'charged', token: null, takenFrom: cur.app }) });
+        if (cur.app !== app) conflict = { app: cur.app, state: cur.state, username: cur.username || null, at: cur.at };
+        if (!tk || tk.matchedCount) break; // si cambió en el medio, otra vuelta
       }
     }
     return conflict ? { conflict } : { ok: true };
@@ -199,6 +205,6 @@ function forceRelease(key) {
 }
 
 function status() { return { configured: configured(), connected: !!_db && _uriUsed === uri(), error: configured() ? _lastError : null }; }
-function _reset(connector) { try { if (_conn) _conn.close().catch(() => {}); } catch (_) {} _db = null; _conn = null; _connecting = null; _failedAt = 0; _lastError = null; _uriUsed = null; _connector = connector || _defaultConnector; }
+function _reset(connector) { try { if (_conn) _conn.close().catch(() => {}); } catch (_) {} _db = null; _conn = null; _connecting = null; _failedAt = 0; _lastError = null; _uriUsed = null; _slowUntil = 0; _connector = connector || _defaultConnector; }
 
 module.exports = { DAY, configured, status, hash, normCoelsa, transferKeys, claim, release, markCharged, lookup, sameHolder, receipt, receiptElsewhere, removeApp, addUnlinked, findUnlinked, touchPeople, peopleElsewhere, event, events, heartbeat, apps, forceRelease, _reset };

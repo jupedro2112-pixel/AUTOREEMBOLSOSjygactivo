@@ -3509,6 +3509,15 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     }
     const _genGo = !!(_genDec && _genDec.apply);
 
+    // #252: ¿un cajero empezó a cargarla a mano recién? La marca se relee acá, pegada a la plataforma.
+    if (known) {
+      const mu = await User.findOne({ id: user.id }).select('manualChargeAt manualChargeAmount').lean();
+      if (mu && mu.manualChargeAt && Date.now() - new Date(mu.manualChargeAt).getTime() < 10 * 60 * 1000 && _amountsEqual(mu.manualChargeAmount, amount)) {
+        if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
+        await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending', claimingAt: null } });
+        return { ok: false, reason: 'manual_in_progress' };
+      }
+    }
     // #251 REGISTRO COMPARTIDO: ¿otra app ya cargó (o está cargando) esta misma transferencia? Pegado a la plataforma a propósito.
     _sh = await _sharedClaim(movement, user, assign ? 'asignada' : (known ? 'sin comprobante' : 'automática'));
     if (!_sh.go && _sh.unavailable && assign && assign.force) {
@@ -3537,7 +3546,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       return { ok: false, reason: 'ambiguous', error: result.error };
     }
     if (!result.success) {
-      _sharedRelease(_sh); // #251: seguro no entró
+      await _sharedRelease(_sh); // #251: seguro no entró
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       // #201: cuenta mudándose → no se movió nada; esperar a la mudanza sin gastar intentos.
       if (result.code === 'migrating' && await hgcashHandleMigratingWait(movClaim || movement, comprobante, user, { mode, assign })) {
@@ -3782,7 +3791,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       return { ok: true, txId: null, warning: e.message };
     } else {
       // La carga no llegó a confirmarse → liberar el candado y dejarlo reintentable.
-      if (e && e.platformNotSent === true) _sharedRelease(_sh); // #251: en la duda queda tomada (para las OTRAS apps)
+      if (e && e.platformNotSent === true) await _sharedRelease(_sh); // #251: en la duda queda tomada (para las OTRAS apps)
       if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
       await hgcashHandleChargeFailure(movClaim || movement, comprobante, e.message, dataDesc, user);
       logger.error(`[hgcash] auto-carga excepción user=${user.username}: ${e.message}`);
@@ -14105,9 +14114,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         bonusError: bonusRequested && !bonusActuallyApplied ? jugaygana.errToString(bonusJgResult?.error || 'sin respuesta') : null
       });
     } else {
+      await _sharedRelease(_shDep); // #251: antes de devolverla a la bandeja
       await _bankRelease(); // #155: la transferencia vuelve a la bandeja
       await _preRelease(); // #246b: la reservada antes de acreditar vuelve a su estado (la carga NO entró)
-      _sharedRelease(_shDep); // #251
       logger.error(`[deposit] FAIL admin=${req.user?.username} user=${user.username} amount=$${amount} bonus=$${bonus || 0} error=${result.error || 'sin error'}`);
       res.status(400).json({ error: result.error });
     }
@@ -14117,7 +14126,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // elegir se marca CARGADA MANUAL (es la verdad); en cualquier otro caso queda para REVISIÓN (nunca vuelve a 'pending': un
     // aviso del banco la acreditaría otra vez).
     const _notSent = !_platSent || (error && error.platformNotSent === true);
-    if (_notSent) _sharedRelease(_shDep); // #251
+    if (_notSent) await _sharedRelease(_shDep); // #251
     const _reviewNote = { chargeError: _credited
       ? 'carga manual ACREDITADA pero falló un paso posterior: NO volver a cargar sin mirar el saldo'
       : 'carga manual con error: verificar en la plataforma si entró antes de volver a cargar' };
@@ -29114,7 +29123,9 @@ async function _sharedClaim(movement, user, via) {
   logger.warn(`[shared] registro compartido sin respuesta (${mode}): ${r.error}`);
   return { go: mode !== 'block', mode, unavailable: true, error: r.error };
 }
-function _sharedRelease(sh) { if (sh && sh.token) sharedLedger.release(_sharedApp(), sh.keys, sh.token).catch(() => {}); }
+// SIEMPRE con await y ANTES de devolver la transferencia a la bandeja: si no, un reintento inmediato encuentra el reclamo todavía puesto,
+// no anota nada, y el borrado tardío deja esa carga sin registrar. Nunca tira; como mucho demora ~3 s.
+async function _sharedRelease(sh) { if (sh && sh.token) await sharedLedger.release(_sharedApp(), sh.keys, sh.token).catch(() => {}); }
 // En otra app cargaron A MANO, sin transferencia, el mismo monto al mismo titular: se avisa (no frena: pueden ser dos transferencias).
 async function _sharedWarnUnlinked(movement, user, app) {
   const r = await sharedLedger.findUnlinked(app, [_sharedNameHash(movement.fromName)].filter(Boolean), Number(movement.amount), new Date(Date.now() - sharedLedger.DAY));
@@ -29285,7 +29296,7 @@ app.post('/api/admin/shared-ledger/release', authMiddleware, adminMiddleware, as
 // ES PLATA SIN COMPROBANTE: ante cualquier duda no carga y queda en la bandeja, como siempre. No aflojar estas reglas sin el dueño:
 //   · UN solo cliente posible: si ese titular (CUIT, CBU o nombre) tocó dos usuarios, no.
 //   · Se aprende SOLO de cargas automáticas hechas con comprobante (nunca de una asignada a mano ni de otra sin comprobante).
-//   · Identidad fuerte = CUIT de persona o CBU de origen, y además el nombre tiene que coincidir. Solo por nombre: `allowName`, nombre y
+//   · Identidad fuerte = CUIT de persona (o su CBU, con CUIT de persona en el aviso), y además el nombre tiene que coincidir. Solo por nombre: `allowName`, nombre y
 //     apellido y 2 cargas confirmadas.
 //   · En 'auto' hace falta el registro compartido funcionando y que esa persona no cargue en otra app (o `soleApp`).
 const KNOWN_KEY = 'knownSender';
@@ -29295,7 +29306,7 @@ const KNOWN_MAX_AGE_MS = 30 * 60 * 1000;  // más vieja que esto no se carga sol
 const KNOWN_MAX_BANK_AGE_MS = 6 * 3600 * 1000; // fecha del BANCO (la de hgcash viene corrida 3 h): un aviso atrasado puede ser plata ya cargada a mano
 const KNOWN_APP_ALIVE_MS = 5 * 60 * 1000;
 // Nombres de empresas, billeteras y recaudadoras: por esa cuenta transfieren muchas personas distintas.
-const KNOWN_COMPANY_RE = /(^| )(SA|S A|SAU|S A U|SRL|S R L|SAS|S A S|SCA|SACI|SACIF|SACIFIA|LTDA|COOP|COOPERATIVA|MUTUAL|FUNDACION|ASOCIACION|BANCO|BILLETERA|COBROS|COBRANZAS|PAGO|PAGOS|RECAUDADORA|RECAUDACIONES|DIGITALES|SERVICIOS|MERCADO|FINTECH|WALLET|EXCHANGE)( |$)/;
+const KNOWN_COMPANY_RE = /(^| )(SA|S A|SAU|S A U|SRL|S R L|SAS|S A S|SCA|SACI|SACIF|SACIFIA|LTDA|COOP|COOPERATIVA|MUTUAL|FUNDACION|ASOCIACION|BANCO|BILLETERA|COBROS|COBRANZAS|PAGO|PAGOS|RECAUDADORA|RECAUDACIONES|DIGITALES|SERVICIOS|MERCADO PAGO|MERCADO LIBRE|MERCADOPAGO|MERCADOLIBRE|FINTECH|WALLET|EXCHANGE)( |$)/;
 const KNOWN_MEMORY_MS = 180 * 24 * 3600 * 1000;
 async function _knownCfg() {
   const c = (await getConfig(KNOWN_KEY, null)) || {}, max = Number(c.maxAmount);
@@ -29315,7 +29326,8 @@ async function _knownDecide(m) {
   const name = _bankFromKey(m.fromName);
   if (!name || name.split(' ').length < 2) return no('sin nombre y apellido');
   const rawCuit = (x) => { const d = _digits(x && x.fromCUIT); return d.length === 11 ? d : null; };
-  if (KNOWN_COMPANY_RE.test(name) || (rawCuit(m) && !/^(20|23|24|25|26|27)/.test(rawCuit(m)))) return no('la cuenta de origen es de una empresa o billetera');
+  const company = (x) => { const d = rawCuit(x); return d ? !/^(20|23|24|25|26|27)/.test(d) : KNOWN_COMPANY_RE.test(_normName(x.fromName)); }; // con CUIT manda el CUIT
+  if (company(m)) return no('la cuenta de origen es de una empresa o billetera');
   if (m.date && Date.now() - new Date(m.date).getTime() > KNOWN_MAX_BANK_AGE_MS) return no('el banco la avisó tarde: puede estar cargada a mano');
   const cfg = await getHgcashConfig(), cbu = _knownCbu(m), cuit = _knownCuit(m);
   if ((cbu && (cfg.ownCbus || []).includes(cbu)) || (cuit && cuit === _digits(m.toCUIT)) || _nameMatch(m.fromName, m.toName)) return no('viene de una cuenta nuestra');
@@ -29323,6 +29335,7 @@ async function _knownDecide(m) {
   const prev = await BankMovement.find({ $or: _bankIdentityOr(m), direction: 'Inbound', movementId: { $ne: m.movementId }, matchedUserId: { $ne: null }, matchStatus: { $in: BANK_IDENTITY_STATES } })
     .sort({ createdAt: -1 }).limit(300).select('fromName fromKey fromCBU fromCUIT fromCUITSource provider matchedUserId matchStatus chargeSource chargedAt createdAt').lean();
   if (!prev.length) return no('no lo conocemos');
+  if (prev.some(company)) return no('la cuenta de origen es de una empresa o billetera');
   const users = new Set(prev.map((p) => String(p.matchedUserId)));
   if (users.size !== 1) return no('ese titular cargó en más de un usuario');
   if (m.matchedUserId && String(m.matchedUserId) !== [...users][0]) return no('ya la habían asignado a otro usuario');
@@ -29331,14 +29344,14 @@ async function _knownDecide(m) {
   if (!conf.length) return no('nunca cargó con comprobante (o hace más de 6 meses)');
   let basis = null;
   if (cuit && conf.some((p) => _knownCuit(p) === cuit)) basis = 'cuit';
-  else if (cbu && conf.some((p) => _knownCbu(p) === cbu)) basis = 'cbu';
+  else if (cbu && cuit && conf.some((p) => _knownCbu(p) === cbu)) basis = 'cbu'; // sin CUIT de persona puede ser una billetera: cuenta como "solo por nombre"
   else if (conf.filter((p) => (p.fromKey || _bankFromKey(p.fromName)) === name).length >= 2) basis = 'nombre';
   if (!basis) return no('solo coincide el nombre y tiene menos de 2 cargas confirmadas');
   const user = await User.findOne({ id: [...users][0] });
   if (!user || user.role !== 'user' || user.isActive === false || user.isBlocked) return no('el usuario no existe o está bloqueado');
   if (user.manualChargeAt && Date.now() - new Date(user.manualChargeAt).getTime() < 10 * 60 * 1000 && _amountsEqual(user.manualChargeAmount, m.amount)) return no('un cajero la está cargando a mano');
-  // Una carga a mano del mismo monto, sin transferencia, en la última hora: puede ser justo esta.
-  const recent = await Transaction.find({ userId: user.id, type: 'deposit', amount: Number(m.amount), timestamp: { $gte: new Date(Date.now() - 60 * 60 * 1000) } }).select('metadata').lean();
+  // Una carga a mano del mismo monto, sin transferencia, en las últimas 7 h (más que KNOWN_MAX_BANK_AGE_MS): puede ser justo esta.
+  const recent = await Transaction.find({ userId: user.id, type: 'deposit', amount: Number(m.amount), timestamp: { $gte: new Date(Date.now() - KNOWN_MAX_BANK_AGE_MS - 60 * 60 * 1000) } }).select('metadata').lean();
   if (recent.some((t) => !(t.metadata && t.metadata.movementId))) return no('ya tiene una carga a mano del mismo monto');
   return { ok: true, user, basis };
 }

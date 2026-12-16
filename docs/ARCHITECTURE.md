@@ -482,6 +482,16 @@ NUNCA asumir respuesta inmediata; reusar estos clientes.
   es el candado atómico contra doble cobro; si el crédito falla se borra la reserva;
   ver #96). RefundClaim guarda `tier`. Config admin: `GET/POST /api/admin/refund-tiers`
   (reemplazó a refund-percents).
+  **#247 lecturas del netwin (réplica #278 de BUFFALOGIROX; SOLO lecturas, no es el motor de mudanza):**
+  `plat.getUserNetwinForDateRange(..., label, opts)` acepta `opts` al final. La PANTALLA (`/api/refunds/status`) pasa
+  `_refundScreenReadOpts` = `{staleOk:true}`: jugaygana.io contesta con la última lectura buena al instante (refresco de fondo de
+  50 s si tiene > 10 min, 3 min de enfriamiento si falla; sin lectura guardada, UNA lectura larga de fondo por clave que la
+  pantalla espera ~18 s → `code:'pending'`), y la JUGAYGANA vieja usa la memoria `_oldNetLastGood` de la fachada (< 10 min sin
+  llamar; si la lectura falla, la última buena marcada `stale`). Un status con alguna lectura fallida no entra en el cache de 3 min.
+  Los RECLAMOS pasan `_refundClaimReadOpts` = UN intento de `REFUND_CLAIM_STATS_TIMEOUT_MS` (35 s, 5–40) con ≤ 5 s de cola hacia
+  jugaygana.io (la vieja ya es UN intento de 30 s); el diario y el semanal leen el período y el mes del rango EN PARALELO, y la
+  fachada lee las dos partes de un mudado en paralelo. ⚠️ **Un valor `stale` nunca llega a un pago:** `staleOk` + `fresh` = lectura
+  normal, y ningún reclamo pasa `staleOk`. Las memorias son por instancia (se pierden al desplegar). Test: `node scripts/test-refund-slow.js`.
 - **Referidos**: preview/calculate (delta incremental sobre ledger de payouts) /
   payout (acredita con `jugayganaService.bonus`). Ver §4 y gotchas. **#168:** tablero vivo
   `GET /api/referrals/dashboard` (server.js; NETWIN del mes por referido con cache 15 min),

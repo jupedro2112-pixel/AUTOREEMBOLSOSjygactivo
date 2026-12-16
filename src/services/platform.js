@@ -552,23 +552,73 @@ function _fail(error) { return { success: false, error, totalGgr: 0 }; }
 const OLD_NETWIN_CUTOFF_MS = Date.parse('2027-01-01T00:00:00-03:00');
 function oldNetwinCut() { return Date.now() >= OLD_NETWIN_CUTOFF_MS; }
 
-async function getUserNetwinForDateRange(username, jugayganaUserId, fromDate, toDate, periodLabel = 'custom') {
+// ------------------------------------------------------------
+// #247 REEMBOLSO-LENTO (réplica #278 de BUFFALOGIROX) — SOLO LECTURA, no es el motor de mudanza.
+// `opts` (opcional, al final): sin opts = lo de siempre (jugaygana.io con `fresh:true` y reintentos; la vieja, una lectura).
+//   · `opts.staleOk` (SOLO la pantalla /api/refunds/status): jugaygana.io contesta con su última lectura buena al instante
+//     (giroxService), y la vieja: lectura buena de < 10 min sin llamar, si no la lectura de siempre y, si falla, la última buena
+//     marcada `stale`. ⚠️ NUNCA se pasa en un reclamo: un valor viejo no puede llegar a un pago (staleOk + fresh = sin staleOk).
+//   · `opts.timeoutMs` / `opts.retryable` / `opts.maxQueueWaitMs` (reclamos): viajan a `girox.getPlayerStats` (UN intento
+//     acotado para que lectura + crédito entren en los 60 s de nginx). La vieja ya es UN intento de 30 s (referralRevenueService).
+// Las dos partes de un mudado (jugaygana.io + tramo viejo) se leen EN PARALELO (antes, una detrás de la otra: 35 s + 30 s
+// pasaban los 60 s). Si cualquiera falla, falla todo, como siempre. El corte #204 no cambia.
+// ------------------------------------------------------------
+const _oldNetLastGood = new Map(); // formato|jgId|desde|hasta → { data, ts }
+const OLD_NET_LAST_GOOD_MAX = 10000;
+const OLD_NET_SCREEN_FRESH_MS = 10 * 60 * 1000;
+function _staleOk(opts) { return !!(opts && opts.staleOk && !opts.fresh); }
+function _oldNetKey(jgId, fromDate, toDate) {
+  let fmt = ''; try { fmt = referralRevenueService.getDateFormat(); } catch (_) {}
+  return `${fmt}|${jgId}|${new Date(fromDate).getTime()}|${new Date(toDate).getTime()}`;
+}
+async function _oldNetwin(username, jgId, fromDate, toDate, periodLabel, opts) {
+  const key = _oldNetKey(jgId, fromDate, toDate);
+  const staleOk = _staleOk(opts);
+  if (staleOk) {
+    const lg = _oldNetLastGood.get(key);
+    if (lg && Date.now() - lg.ts < OLD_NET_SCREEN_FRESH_MS) return lg.data;
+  }
+  const r = await referralRevenueService.getUserNetwinForDateRange(username, jgId, fromDate, toDate, periodLabel);
+  if (r && r.success) {
+    _oldNetLastGood.delete(key); _oldNetLastGood.set(key, { data: r, ts: Date.now() });
+    if (_oldNetLastGood.size > OLD_NET_LAST_GOOD_MAX) _oldNetLastGood.delete(_oldNetLastGood.keys().next().value);
+    return r;
+  }
+  if (staleOk) {
+    const lg = _oldNetLastGood.get(key);
+    if (lg) return Object.assign({}, lg.data, { stale: true, staleAt: lg.ts });
+  }
+  return r;
+}
+function _partnerStatsOpts(opts) {
+  if (_staleOk(opts)) return { staleOk: true };
+  const o = { fresh: true };
+  if (opts && opts.retryable === false) o.retryable = false;
+  if (opts && Number(opts.timeoutMs) > 0) o.timeoutMs = Number(opts.timeoutMs);
+  if (opts && opts.maxQueueWaitMs != null) o.maxQueueWaitMs = opts.maxQueueWaitMs;
+  return o;
+}
+
+async function getUserNetwinForDateRange(username, jugayganaUserId, fromDate, toDate, periodLabel = 'custom', opts = null) {
   const route = await routeFor(username);
   if (route.provider !== 'partner') {
-    return referralRevenueService.getUserNetwinForDateRange(username, jugayganaUserId, fromDate, toDate, periodLabel);
+    return _oldNetwin(username, jugayganaUserId, fromDate, toDate, periodLabel, opts);
   }
-  const st = await girox.getPlayerStats(username, fromDate, toDate, periodLabel, { fresh: true });
+  const migratedAt = route.user && route.user.platformMigratedAt ? new Date(route.user.platformMigratedAt) : null;
+  const jgId = jugayganaUserId != null ? jugayganaUserId : (route.user && route.user.jugayganaUserId);
+  const readOld = !oldNetwinCut() && jgId != null && (!migratedAt || fromDate < migratedAt); // #204: desde el corte no se lee la vieja
+  const [st, old] = await Promise.all([
+    girox.getPlayerStats(username, fromDate, toDate, periodLabel, _partnerStatsOpts(opts)),
+    readOld ? _oldNetwin(username, jgId, fromDate, toDate, periodLabel, opts) : Promise.resolve(null)
+  ]);
   if (!st.success) return _fail(`jugaygana.io: ${girox.errToString(st.error)}`);
   const newGgr = _netwinScope() === 'casino' ? st.casinoNetwin : st.netwin;
   let oldGgr = 0, oldBets = 0, oldWins = 0, oldUsed = false;
-  const migratedAt = route.user && route.user.platformMigratedAt ? new Date(route.user.platformMigratedAt) : null;
-  const jgId = jugayganaUserId != null ? jugayganaUserId : (route.user && route.user.jugayganaUserId);
-  if (!oldNetwinCut() && jgId != null && (!migratedAt || fromDate < migratedAt)) { // #204: desde el corte no se lee la vieja
-    const old = await referralRevenueService.getUserNetwinForDateRange(username, jgId, fromDate, toDate, periodLabel);
-    if (!old.success) return _fail(`JUGAYGANA (tramo anterior a la mudanza): ${jugaygana.errToString(old.error)}`);
+  if (readOld) {
+    if (!old || !old.success) return _fail(`JUGAYGANA (tramo anterior a la mudanza): ${jugaygana.errToString(old && old.error)}`);
     oldGgr = Number(old.totalGgr) || 0; oldBets = Number(old.totalBets) || 0; oldWins = Number(old.totalWins) || 0; oldUsed = true;
   }
-  return {
+  const out = {
     success: true, username, period: periodLabel, currency: 'ARS',
     totalBets: oldBets + (Number(st.wagered) || 0),
     totalWins: oldWins + (Number(st.payout) || 0),
@@ -577,6 +627,8 @@ async function getUserNetwinForDateRange(username, jugayganaUserId, fromDate, to
     individualRevenueFound: true, usedGlobalAggregate: false, revenueScope: 'perUser',
     platform: 'partner', platformParts: { old: oldUsed ? oldGgr : null, partner: Number(newGgr) || 0 }
   };
+  if (st.stale || (old && old.stale)) out.stale = true; // #247: solo puede pasar con staleOk (pantalla)
+  return out;
 }
 // ------------------------------------------------------------
 // #225 SORTEOS — LO APOSTADO por jugador (solo lectura; no mueve plata). El motor de sorteos

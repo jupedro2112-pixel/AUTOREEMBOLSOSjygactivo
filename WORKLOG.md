@@ -4,7 +4,37 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-15**
+> **Última actualización: 2026-12-16**
+
+## Sesión 2026-12-16
+
+### 247. ⏱️ Reembolsos: la pantalla muestra la última lectura buena (no $0) y el cobro, UN intento que entra en los 60 s (réplica #278 de BUFFALOGIROX)
+
+- **Problema (visto en BUFFALOGIROX):** para los jugadores que más juegan, la lectura de stats del mes entero de jugaygana.io pasaba
+  los 20 s ⇒ `/api/refunds/status` mostraba $0, y el reclamo (lectura `fresh` con reintentos 2/5/15 s ≈ 100 s) fallaba una y otra
+  vez o pasaba el corte de 60 s de nginx (el cliente veía "error" aunque la plata entraba; sin pago doble por candado + índice único).
+  Acá además el diario y el semanal leían el mes del rango DESPUÉS del período (2 lecturas en serie) y la fachada leía la parte de
+  jugaygana.io y el tramo viejo de un mudado también en serie.
+- **giroxService.js:** `_request` acepta `timeoutMs` y `maxQueueWaitMs` (→ `_acquireSlot`); `getPlayerStats` acepta
+  `opts.staleOk` / `timeoutMs` / `retryable` / `maxQueueWaitMs` y guarda la última lectura buena por clave (`_statsLastGood`, tope
+  20.000). Con `staleOk` (y sin `fresh`): lectura guardada al instante (refresco de fondo de 50 s si tiene > 10 min, 3 min de
+  enfriamiento si falla); sin lectura guardada, UNA lectura larga de fondo por clave que la pantalla espera ~18 s → `code:'pending'`.
+- **platform.js — SOLO la lectura `getUserNetwinForDateRange` (NO es el motor de mudanza; no hace falta el protocolo de despliegue
+  del motor):** nuevo `opts` al final. Sin opts = lo de siempre. Hacia jugaygana.io: `staleOk` → `{staleOk:true}`; si no, `{fresh:true}`
+  + `retryable/timeoutMs/maxQueueWaitMs`. La JUGAYGANA vieja (`referralRevenueService`, ya era UN intento de 30 s sin reintentos:
+  no sufría la cascada de reintentos, solo el corte) suma una memoria `_oldNetLastGood` (formato de fecha|jgId|desde|hasta, tope
+  10.000) que solo usa la pantalla: < 10 min sin llamar, y si la lectura falla la última buena marcada `stale`. Las dos partes de un
+  mudado se leen EN PARALELO (antes 35 s + 30 s en serie). Si una falla, falla todo, como siempre; el corte #204 no cambia.
+- **server.js:** pantalla con `_refundScreenReadOpts` (las 4 lecturas, incluida la del mes en curso para el rango); un status con
+  alguna lectura fallida NO se guarda en el cache de 3 min (si no, el $0 quedaba 3 min). Reclamos con `_refundClaimReadOpts`
+  (`retryable:false`, `REFUND_CLAIM_STATS_TIMEOUT_MS` 35 s, 5–40, cola ≤ 5 s); diario y semanal lanzan la lectura del mes del rango
+  EN PARALELO con la del período (`_tierP`, con `.catch` para que un retorno temprano no deje un rechazo suelto).
+- **Regla:** un valor `stale` NUNCA llega a un pago — `staleOk` + `fresh` = lectura normal y ningún reclamo pasa `staleOk`.
+- **Diferencias con BUFFALOGIROX:** dos plataformas (fachada + memoria propia para la vieja), 4 lecturas en la pantalla (el mes en
+  curso para el rango), el cache de 3 min del status, las lecturas del rango en paralelo en los reclamos.
+- **Límites:** las memorias viven por instancia (se pierden al desplegar). La lectura de la vieja en un reclamo sigue siendo 30 s +
+  lo que tarde `ensureSession()` si hay que loguear (no se tocó el cliente viejo). Referidos (`ref-dashboard`) sin cambios (sin opts).
+- Test: `node scripts/test-refund-slow.js` (21 OK). Suite completa OK salvo `test-sorteos-server.js` (falla previa, igual sin el cambio).
 
 ## Sesión 2026-12-15
 

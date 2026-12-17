@@ -16962,6 +16962,20 @@ async function loadSharedLedger() {
             escapeHtml(fmtFechaHoraAR(e.at)) + ' · <b>' + escapeHtml(e.kind) + '</b> · ' + escapeHtml(e.app) + (e.username ? ' @' + escapeHtml(e.username) : '') + ' ↔ ' + escapeHtml(e.other || '?') + (e.otherUser ? ' @' + escapeHtml(e.otherUser) : '') + (e.amount ? ' · $' + Number(e.amount).toLocaleString('es-AR') : '')).join('<br>') : '';
     } catch (_) { _cardShow('sharedLedger', false); }
 }
+async function loadSharedRepeats() {
+    const box = document.getElementById('sharedRepeats'), btn = document.getElementById('sharedRepeatsBtn'); btn.disabled = true; box.textContent = 'Buscando…';
+    const who = (x) => escapeHtml(x.app || '?') + (x.username ? ' <b>@' + escapeHtml(x.username) + '</b>' : ' (sin usuario)');
+    const money = (n) => '$' + Number(n || 0).toLocaleString('es-AR');
+    try {
+        const r = await authFetch('/api/admin/shared-ledger/repeats'), j = await r.json().catch(() => ({}));
+        if (!r.ok) { box.textContent = j.error || 'No se pudo cargar la lista.'; return; }
+        box.innerHTML = '<p style="color:#aaa;font-size:12px;margin:0 0 8px;">Cuentas que mandaron un mismo comprobante en dos o más apps, o el de una transferencia que otra app ya tenía (hasta 6 meses). <b>Es solo para mirar: no se bloquea a nadie.</b> Puede ser un error, o alguien que usó el comprobante de otra persona: mirá el detalle antes de acusar.</p>' +
+            (!(j.people || []).length ? 'Todavía no hay nadie en la lista.' : '<b>' + j.total + (j.total === 1 ? ' persona o grupo' : ' personas o grupos') + '</b>' + (j.total > j.people.length ? ' (se muestran ' + j.people.length + ')' : '') + (j.capped ? ' · solo los casos más recientes' : '') + j.people.map((p) =>
+                '<details style="border:1px solid rgba(255,255,255,.15);border-radius:8px;padding:8px 10px;margin-top:8px;"><summary style="cursor:pointer;">' + (p.times > 1 ? '🚨 ' : '') + p.accounts.map(who).join(' ↔ ') + '<br><b>' + p.times + (p.times === 1 ? ' comprobante' : ' comprobantes') + '</b> · ' + money(p.amount) + ' · última ' + escapeHtml(fmtFechaHoraAR(p.last)) + '</summary>' +
+                p.cases.map((c) => '<div style="margin-top:6px;">' + escapeHtml(fmtFechaHoraAR(c.at)) + ' · ' + (c.amount ? money(c.amount) : 'sin monto') + (c.sent ? ' · primero en ' + who(c.first) + ', después en ' + who(c.then) : ' · la transferencia ya la tenía ' + who(c.first) + '; el comprobante llegó a ' + who(c.then)) + '</div>').join('') +
+                (p.cases.length >= 50 ? '<div style="margin-top:6px;">Se muestran los 50 casos más recientes.</div>' : '') + '</details>').join(''));
+    } catch (_) { box.textContent = 'Error de conexión.'; } finally { btn.disabled = false; }
+}
 async function saveSharedLedger() {
     const mode = document.getElementById('sharedLedgerMode').value;
     if (mode === 'block' && !confirm('Desde ahora una transferencia que ya cargó otra app NO se va a poder cargar acá. ¿Confirmás?')) return;

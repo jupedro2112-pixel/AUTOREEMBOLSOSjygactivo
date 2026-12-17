@@ -8,6 +8,15 @@
 
 ## Sesión 2026-12-16
 
+### 👥 Registro compartido: lista de quiénes usan el mismo comprobante en varias apps (2026-12-17)
+
+Pedido del owner: ver quiénes son, SIN bloquear a nadie. Botón en la tarjeta del registro (🏛️ Bancos — Configuración), solo admin general:
+`GET /api/admin/shared-ledger/repeats` → `sharedLedger.repeats()`. Es la misma lista en todas las apps conectadas. Sale de los avisos
+(`events`, 60 días) y de la colección nueva `repeats` (180 días) de la base común. Cuenta comprobantes (`ref`), no avisos; distingue "lo mandaron
+en las dos" de "la transferencia ya la tenía la otra app"; las devueltas no entran. Solo lectura: no colgarle bloqueos sin que el owner lo
+pida. No cubre: dos cuentas de la MISMA app, ni la segunda cuenta de una app con un comprobante ya repetido ahí (eso sale como nota en el chat).
+Auditado; las correcciones de la auditoría se probaron pero no se re-auditaron. Sin probar contra un Mongo real ni en un navegador.
+
 ### 🔗 Registro compartido: avisa al llegar el comprobante si esa transferencia ya se cargó en otra app (2026-12-17)
 
 Prueba del owner: el mismo comprobante en PICAROJA (23:29) y en PAUTANUEVA (23:46), los dos en "frenar": la segunda no avisó y decía "cargá a

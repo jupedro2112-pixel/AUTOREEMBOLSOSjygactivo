@@ -29249,13 +29249,14 @@ async function _sharedReceiptCheck(comp) {
     if (tk) {
       const st = tk.state !== 'charged' ? 'está tomada (sin terminar)' : tk.via === 'devolución' ? 'ya se DEVOLVIÓ' : 'YA SE CARGÓ';
       await _emitAdminOnlyChatNote(comp.userId, comp.username, `🔗 ⛔ La transferencia de este comprobante ${st} en ${tk.app}${tk.username ? ' (@' + tk.username + ')' : ''}. NO la cargues a mano sin verificarlo en esa app.`);
-      sharedLedger.event(app, 'comprobante ya cargado en otra app', { other: tk.app, otherUser: tk.username || null, username: comp.username, amount: comp.amount || null }).catch(() => {});
+      const sent = (r.others || []).find((o) => o.app === tk.app); // ¿allá también mandaron el comprobante, o solo está la transferencia?
+      sharedLedger.event(app, tk.via === 'devolución' ? 'comprobante de una devuelta' : sent ? 'comprobante repetido' : 'comprobante ya cargado en otra app', { ref: 'c:' + c, other: tk.app, otherUser: (sent && sent.username) || tk.username || null, username: comp.username, amount: comp.amount || null }).catch(() => {});
       return;
     }
     if (!r.others || !r.others.length) return;
     const who = r.others.map((o) => `${o.app}${o.username ? ' (@' + o.username + ')' : ''}`).join(', ');
     await _emitAdminOnlyChatNote(comp.userId, comp.username, `🔗 🚨 Este MISMO comprobante también lo mandaron en ${who}. La transferencia se carga UNA sola vez: verificá antes de cargar a mano.`);
-    sharedLedger.event(app, 'comprobante repetido', { other: r.others[0].app, otherUser: r.others[0].username || null, username: comp.username, amount: comp.amount || null }).catch(() => {});
+    sharedLedger.event(app, 'comprobante repetido', { ref: c ? 'c:' + c : ids[0], other: r.others[0].app, otherUser: r.others[0].username || null, username: comp.username, amount: comp.amount || null }).catch(() => {});
   } catch (e) { logger.warn(`[shared] comprobante: ${e.message}`); }
 }
 // Cada minuto: (A) anota TODO lo cargado acá, por el camino que sea; (B) marca lo pendiente que ya cargó otra app; (C) completa las
@@ -29349,6 +29350,16 @@ app.post('/api/admin/shared-ledger', authMiddleware, adminMiddleware, async (req
     if (!(await setConfig(SHARED_KEY, { mode, by: req.user.username, at: new Date() }))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
     logger.info(`[shared] modo ${mode} por ${req.user.username}`);
     res.json({ success: true, mode });
+  } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
+});
+// Quiénes mandaron el mismo comprobante en dos apps. SOLO LECTURA: no bloquea, no marca ni frena a nadie.
+app.get('/api/admin/shared-ledger/repeats', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
+    if ((await _sharedMode()) === 'off') return res.status(404).json({ error: 'Registro compartido apagado.', code: 'FEATURE_OFF' });
+    const r = await sharedLedger.repeats();
+    if (r.unavailable) return res.status(503).json({ error: 'Sin conexión con la base común. Probá de nuevo en un rato.' });
+    res.json({ success: true, people: r.people, total: r.total, capped: r.capped });
   } catch (e) { res.status(500).json({ error: 'Error del servidor' }); }
 });
 app.post('/api/admin/shared-ledger/remove-app', authMiddleware, adminMiddleware, async (req, res) => {

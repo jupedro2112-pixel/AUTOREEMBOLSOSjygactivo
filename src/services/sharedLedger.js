@@ -44,7 +44,7 @@ async function _ensureIndexes(db) {
     ix('transfers', { at: 1 }, { expireAfterSeconds: 180 * 86400 }), ix('transfers', { holder: 1, at: -1 }),
     ix('receipts', { at: 1 }, { expireAfterSeconds: 180 * 86400 }),
     ix('unlinked', { at: 1 }, { expireAfterSeconds: 3 * 86400 }), ix('unlinked', { holders: 1, at: -1 }),
-    ix('events', { at: 1 }, { expireAfterSeconds: 60 * 86400 })
+    ix('events', { at: 1 }, { expireAfterSeconds: 60 * 86400 }), ix('repeats', { at: 1 }, { expireAfterSeconds: 180 * 86400 })
   ]);
 }
 async function _get() {
@@ -195,7 +195,43 @@ function peopleElsewhere(app, hashes) {
   });
 }
 
-function event(app, kind, data) { return _run(async (db) => { await db.collection('events').insertOne(Object.assign({}, data, { app, kind, at: new Date() })); return { ok: true }; }); }
+// Mismo comprobante en dos apps: además del aviso (60 días) queda 180 días en `repeats`, para la lista del panel.
+const REPEAT_KINDS = ['comprobante repetido', 'comprobante ya cargado en otra app'];
+function event(app, kind, data) {
+  const doc = Object.assign({}, data, { _id: crypto.randomBytes(12).toString('hex'), app, kind, at: new Date() });
+  return _run(async (db) => { await db.collection('events').insertOne({ ...doc }); if (REPEAT_KINDS.includes(kind)) await db.collection('repeats').insertOne({ ...doc }); return { ok: true }; });
+}
+/** Quiénes mandaron el MISMO comprobante en dos apps (solo lectura): { people:[{ accounts, times, amount, last, cases }], total, capped }. */
+function repeats() {
+  return _run(async (db) => {
+    const q = { kind: { $in: REPEAT_KINDS } }, get = (c) => db.collection(c).find(q).sort({ at: -1 }).limit(3000).toArray();
+    const [a, b] = await Promise.all([get('repeats'), get('events')]); // `events` trae los de antes de que existiera `repeats`
+    const people = groupRepeats([...new Map([...a, ...b].map((r) => [String(r._id), r])).values()]);
+    return { people: people.slice(0, 300), total: people.length, capped: a.length >= 3000 || b.length >= 3000 };
+  }, { ms: 10000 });
+}
+/** Junta las cuentas unidas por un comprobante en común (A con B y B con C ⇒ los tres). Sin usuario no se une con nadie. `times` y
+ * `amount` cuentan COMPROBANTES (`ref`), no avisos: el mismo en tres apps, o leído dos veces, es uno. */
+function groupRepeats(rows) {
+  const up = new Map(), info = new Map();
+  const root = (k) => { while (up.get(k) !== k) { up.set(k, up.get(up.get(k))); k = up.get(k); } return k; };
+  const add = (app, username) => { if (!app || !username) return null; const k = app + '|' + String(username).toLowerCase(); if (!up.has(k)) { up.set(k, k); info.set(k, { app, username }); } return k; };
+  const links = rows.map((r) => { const a = add(r.app, r.username), b = add(r.other, r.otherUser); if (a && b && root(a) !== root(b)) up.set(root(a), root(b)); return [r, a || b]; });
+  const out = new Map();
+  for (const [r, k] of links) {
+    if (!k) continue;
+    const g = out.get(root(k)) || { accounts: [], times: 0, amount: 0, last: r.at, cases: [], seen: new Set() }; out.set(root(k), g);
+    const one = r.ref ? [r.ref, r.app, String(r.username).toLowerCase()].join('|') : null;
+    if (one && g.seen.has(one)) continue;
+    if (!r.ref || !g.seen.has(r.ref)) { g.times++; g.amount += Number(r.amount) || 0; }
+    if (one) g.seen.add(one).add(r.ref);
+    if (r.at > g.last) g.last = r.at;
+    g.cases.push({ sent: r.kind === REPEAT_KINDS[0], at: r.at, amount: r.amount || null, first: { app: r.other || null, username: r.otherUser || null }, then: { app: r.app, username: r.username || null } });
+  }
+  for (const [k, v] of info) out.get(root(k)).accounts.push(v);
+  for (const g of out.values()) { delete g.seen; g.cases = g.cases.sort((x, y) => y.at - x.at).slice(0, 50); }
+  return [...out.values()].sort((x, y) => y.times - x.times || y.last - x.last);
+}
 function events(limit) { return _run(async (db) => ({ rows: await db.collection('events').find({}).sort({ at: -1 }).limit(limit || 20).toArray() })); }
 function heartbeat(app, meta) { return _run(async (db) => { await db.collection('apps').updateOne({ _id: app }, { $set: Object.assign({}, meta, { at: new Date() }) }, { upsert: true }); return { ok: true }; }); }
 /** Saca del registro una app que ya no se usa (sin latido hace más de 1 h). Sus cargas anotadas quedan. */
@@ -209,4 +245,4 @@ function forceRelease(key) {
 function status() { return { configured: configured(), connected: !!_db && _uriUsed === uri(), error: configured() ? _lastError : null }; }
 function _reset(connector) { try { if (_conn) _conn.close().catch(() => {}); } catch (_) {} _db = null; _conn = null; _connecting = null; _failedAt = 0; _lastError = null; _uriUsed = null; _slowUntil = 0; _connector = connector || _defaultConnector; }
 
-module.exports = { DAY, configured, status, hash, normCoelsa, transferKeys, claim, release, markCharged, lookup, sameHolder, receipt, receiptElsewhere, removeApp, addUnlinked, findUnlinked, touchPeople, peopleElsewhere, event, events, heartbeat, apps, forceRelease, _reset };
+module.exports = { DAY, configured, status, hash, normCoelsa, transferKeys, claim, release, markCharged, lookup, sameHolder, receipt, receiptElsewhere, removeApp, addUnlinked, findUnlinked, touchPeople, peopleElsewhere, event, events, repeats, heartbeat, apps, forceRelease, _reset };

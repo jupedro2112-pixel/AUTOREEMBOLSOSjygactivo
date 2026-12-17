@@ -29244,6 +29244,14 @@ async function _sharedReceiptCheck(comp) {
     const ids = [comp.imageHash ? 'i:' + comp.imageHash : null, c ? 'c:' + c : null].filter(Boolean);
     if (!ids.length) return;
     const r = await sharedLedger.receipt(app, ids, { username: comp.username });
+    // ¿Esa transferencia YA SE CARGÓ (o está tomada) en otra app? Se mira aparte: el comprobante pudo llegar allá antes de prender el registro.
+    const tk = c ? ((await sharedLedger.lookup(app, ['c:' + c])).rows || [])[0] : null;
+    if (tk) {
+      const st = tk.state !== 'charged' ? 'está tomada (sin terminar)' : tk.via === 'devolución' ? 'ya se DEVOLVIÓ' : 'YA SE CARGÓ';
+      await _emitAdminOnlyChatNote(comp.userId, comp.username, `🔗 ⛔ La transferencia de este comprobante ${st} en ${tk.app}${tk.username ? ' (@' + tk.username + ')' : ''}. NO la cargues a mano sin verificarlo en esa app.`);
+      sharedLedger.event(app, 'comprobante ya cargado en otra app', { other: tk.app, otherUser: tk.username || null, username: comp.username, amount: comp.amount || null }).catch(() => {});
+      return;
+    }
     if (!r.others || !r.others.length) return;
     const who = r.others.map((o) => `${o.app}${o.username ? ' (@' + o.username + ')' : ''}`).join(', ');
     await _emitAdminOnlyChatNote(comp.userId, comp.username, `🔗 🚨 Este MISMO comprobante también lo mandaron en ${who}. La transferencia se carga UNA sola vez: verificá antes de cargar a mano.`);

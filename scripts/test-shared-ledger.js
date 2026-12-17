@@ -304,5 +304,8 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   r = await w.call('POST /api/admin/shared-ledger', { mode: 'block' }, 'depositor'); t('solo el admin general cambia el modo', r.code === 403);
   w.flags.sharedLedger = false; r = await w.call('POST /api/admin/known-sender', { mode: 'auto', maxAmount: 50000 }); t('cargar de verdad exige el registro frenando', r.code === 400);
   [a] = pair(); sharedDown = true; r = await a.call('POST /api/admin/shared-ledger', { mode: 'block' }); t('no deja pasar a FRENAR sin conexión', r.code === 400 && !/CLAVE/.test(r.j.error)); sharedDown = false;
+  for (const [st, re] of [['charged', /YA SE CARGÓ en a\.com \(@ana\)/], ['claimed', /está tomada \(sin terminar\) en a\.com/]]) { // el comprobante llegó a la otra app ANTES de prender el registro: allá no quedó anotado, la transferencia sí
+    const [x, y] = pair('block'), cz9 = 'D4RO172VPXOW8MKD2KJ3QE'; if (st === 'charged') await x.ledger.markCharged('a.com', ['c:' + cz9], { username: 'ana' }); else await x.ledger.claim('a.com', ['c:' + cz9], { username: 'ana' });
+    await y.F._sharedReceiptCheck({ imageHash: 'zz', coelsaCode: cz9, userId: 'u2', username: 'otro2', amount: 7700 }); t(`comprobante de una transferencia que otra app tiene (${st}) ⇒ avisa al llegar`, y.notes.filter((n) => re.test(n)).length === 1 && y.notes.length === 1, y.notes); }
   console.log(`\n${ok} OK, ${fail} fallas`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

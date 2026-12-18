@@ -407,8 +407,14 @@ async function makeWithdrawal(username, amount, description = '') {
 // ============================================
 
 async function getUserBalance(username) {
-  const userInfo = await jugaygana.getUserInfoByName(username);
-
+  // #256: tri-estado. Antes "JUGAYGANA no respondió" (sesión caída, proxy sin datos, HTML) salía como "Usuario no encontrado".
+  const lk = typeof jugaygana.lookupUserOrError === 'function'
+    ? await jugaygana.lookupUserOrError(username)
+    : await jugaygana.getUserInfoByName(username).then((u) => (u ? { status: 'found', user: u } : { status: 'not_found' }));
+  if (lk && lk.status === 'error') {
+    return { success: false, transient: true, error: `no se pudo consultar (${jugaygana.errToString ? jugaygana.errToString(lk.error) : lk.error})` };
+  }
+  const userInfo = lk && lk.status === 'found' ? lk.user : null;
   if (!userInfo) {
     return { success: false, error: 'Usuario no encontrado' };
   }

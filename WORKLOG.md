@@ -8,6 +8,23 @@
 
 ## Sesión 2026-12-16
 
+### #256 INCIDENTE: el PROXY de la JUGAYGANA vieja se quedó sin datos (2026-12-17 15:25 AR → seguía el 18 a las 15:30) + aviso
+
+Logs de AWS (2 instancias): desde el 17/12 18:25 UTC TODO login a la vieja contesta `HTTP 402 "Bandwidth limit reached. Please upgrade to
+continue using the proxy."` (1.775 logins fallidos; 0 buenos el 18). Es el plan del proxy de `PROXY_URL`, no la app ni JUGAYGANA. Efectos:
+la mudanza no avanza ("Falló: Usuario no encontrado" era ESTO: el lector de saldo confundía "no respondió" con "no existe"), fallan cargas y
+retiros de los NO mudados (77 cargas intentadas), la réplica de clave ("No hay sesión válida con JUGAYGANA admin") y la lectura de lo jugado
+en la vieja para reembolsos (3.000+ avisos). **Lo arregla el owner: renovar / ampliar el proxy o cambiar `PROXY_URL` (variable de entorno de EB).**
+- Código: `jugaygana.getLoginHealth()` + vigilante en server.js (`_oldPlatformDownDue` / `_oldPlatformDownMsg`): 3 logins fallidos seguidos y
+  10 min sin uno bueno ⇒ Telegram (1 por hora por instancia), nombrando al proxy si contesta 402. `jugaygana-movements.getUserBalance` es
+  tri-estado (`lookupUserOrError`): "no se pudo consultar (…)" + `transient:true` en vez de "Usuario no encontrado". Test: `node scripts/test-old-platform-down.js`.
+- Se RETIRA la propuesta del #255 de "dar por mudado al que no existe en la vieja": la lista de "no encontrado" era el proxy caído.
+- Otros hallazgos de los mismos logs, SIN tocar: (a) `rate limit local saturado (30/min)` de giroxService: 16.000 líneas, picos el 7/12 (10.011) y
+  el 14/12 (4.539), casi todo lecturas de reembolsos, pero también `session` 312 (botón del casino), `getPlayer` 1.740, `gift` 220, `deposit` 33,
+  `withdraw` 7 — el owner había dicho no tocarlo; (b) 9/12: 14 cargas / regalos rechazados por `insufficient_funds` (agente de un equipo sin
+  fichas); (c) frenadas reales: 19 nombres con punto (jugaygana.io los rechaza por API), nombres que existen bajo otro agente (traspasar), y
+  "ya tiene saldo en jugaygana.io" (Mudar ahora).
+
 ### #255 Todo usuario NUEVO nace en jugaygana.io: también los del panel y los de publicistas (2026-12-18)
 
 Pedido del owner ("que todo lo nuevo salga de jugaygana.io"). La tilde `newUsersOnPartner` solo valía para el registro público; las altas del

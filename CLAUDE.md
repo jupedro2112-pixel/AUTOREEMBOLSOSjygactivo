@@ -237,6 +237,8 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `OLD_NETWIN_CUTOFF_MS` en `platform.js`, hardcodeado a pedido del owner ("irremovible"). No convertirlo en config ni moverlo sin que lo pida.
 - **JWT_SECRET y otros secrets** se cargan desde AWS SSM en el bootstrap async, NO al
   `require()`. Por eso hay lazy getters en `src/middlewares/auth.js` y rutas.
+- **La JUGAYGANA vieja se alcanza por un PROXY con plan de datos (`PROXY_URL`, #256):** si se agota contesta 402 y cae TODO lo de la vieja
+  (cargas / retiros de los no mudados, mudanza, lecturas). Ante "no encontrado" / "sin sesión" masivo, mirar primero el proxy. Hay aviso por Telegram.
 - **JUGAYGANA es flaky** (Cloudflare → responde HTML). Hay auto-retry + manejo de HTML
   en los clientes. No asumir respuestas inmediatas; reusar los clientes existentes.
 - **Alta de un jugador desde el panel (#255):** toda ruta nueva de alta hecha por el personal llama a `_staffCreateOnPartner` ANTES de `User.create`

@@ -8948,6 +8948,33 @@ function _rollNote(credit) {
 // Disparos de la mudanza + tick (cada instancia; todo es idempotente por candados atómicos).
 setInterval(() => { plat.migrationTick().catch(() => {}); }, 60 * 1000);
 
+// #256: aviso cuando la app NO puede entrar a la JUGAYGANA vieja (incidente 2026-12-17: el proxy se quedó sin datos, contestó 402
+// "Bandwidth limit reached" un día entero y nadie se enteró: sin la vieja no hay cargas / retiros de los no mudados ni mudanza).
+// Por instancia: 3 logins fallidos seguidos y más de 10 min sin uno bueno ⇒ Telegram, como mucho una vez por hora.
+let _oldDownAlertAt = 0;
+function _oldPlatformDownMsg(h) {
+  const proxy = h.status === 402 || /bandwidth|proxy/i.test(h.detail || '');
+  const since = h.okAt ? `Último ingreso bueno: hace ${Math.round((Date.now() - h.okAt) / 60000)} min.` : 'Desde que arrancó el servidor no pudo entrar nunca.';
+  return (proxy
+    ? '🚨 La app NO puede entrar a la JUGAYGANA vieja: el PROXY se quedó sin datos o rechaza la conexión. Hay que renovar / ampliar el plan del proxy (o cambiar PROXY_URL).'
+    : '🚨 La app NO puede entrar a la JUGAYGANA vieja (falla el ingreso del usuario admin).')
+    + ` Respuesta: ${h.status != null ? 'HTTP ' + h.status + ' ' : ''}${h.detail || 'sin detalle'}. ${since}`
+    + ' Mientras tanto fallan las cargas y retiros de los usuarios que todavía NO se mudaron, y la mudanza no avanza.';
+}
+function _oldPlatformDownDue(h, now, lastAlertAt) {
+  return !!(h && h.streak >= 3 && h.failAt && now - h.failAt < 10 * 60 * 1000 && now - (h.okAt || 0) > 10 * 60 * 1000 && now - lastAlertAt >= 60 * 60 * 1000);
+}
+setInterval(async () => {
+  try {
+    const h = jugaygana.getLoginHealth();
+    if (!_oldPlatformDownDue(h, Date.now(), _oldDownAlertAt)) return;
+    _oldDownAlertAt = Date.now();
+    const msg = _oldPlatformDownMsg(h);
+    logger.error(`[jugaygana-caida] ${msg}`);
+    if (telegramAlert.isEnabled()) await telegramAlert.send(`<b>${telegramAlert.esc(_projectLabel())}</b>\n${telegramAlert.esc(msg)}`);
+  } catch (_) {}
+}, 2 * 60 * 1000).unref();
+
 /** ¿Los usuarios NUEVOS se crean directo en la plataforma nueva? */
 async function _newUsersOnPartner() {
   try {

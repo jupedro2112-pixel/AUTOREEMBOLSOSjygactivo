@@ -9061,13 +9061,17 @@ async function _newUsersOnPartner() {
 // solo si además está en $0 (cubre el reintento de un alta que quedó a medias, sin dejarle tomar una cuenta con saldo).
 async function _staffCreateOnPartner(username, password, opts = {}) {
   if (!(await _newUsersOnPartner())) return { on: false };
-  if (!plat.isValidPartnerUsername(username)) {
-    return { on: true, ok: false, status: 400, error: 'En jugaygana.io el usuario tiene que tener entre 3 y 18 caracteres: solo letras, números y guion bajo (sin punto ni guion).' };
+  // #259 (owner 2026-12-18: "que haga la prueba y vea que rechaza"): un nombre fuera de la regla del manual (punto, guion, hasta 30)
+  // se le MANDA igual a jugaygana.io y decide ella; el cartel muestra SU respuesta. Solo lo que ni siquiera se puede mandar se corta acá.
+  const _odd = !plat.isValidPartnerUsername(username);
+  if (_odd && !/^[A-Za-z0-9_.-]{3,30}$/.test(String(username || ''))) {
+    return { on: true, ok: false, status: 400, error: 'El usuario tiene que tener entre 3 y 30 caracteres, sin espacios ni símbolos raros.' };
   }
   const base = () => ({ platform: 'partner', platformMigratedAt: new Date(), partnerTeam: plat.teamForUsername(username), jugayganaSyncStatus: 'not_applicable' });
   let pr;
-  try { pr = await girox.createPlatformUser({ username, password }); }
+  try { pr = await girox.createPlatformUser({ username, password, loose: _odd }); }
   catch (e) { pr = { success: false, error: e && e.message, httpStatus: null }; }
+  if (_odd) logger.info(`[alta-personal] nombre fuera de la regla (${username}) probado en jugaygana.io: ${pr && pr.success ? 'CREADO' : 'rechazado (HTTP ' + (pr && pr.httpStatus) + ')'}`);
   if (pr && pr.success) return { on: true, ok: true, fields: Object.assign(base(), { partnerPasswordSynced: true }) };
   if (pr && pr.alreadyExists) {
     let lk = null;
@@ -9088,7 +9092,7 @@ async function _staffCreateOnPartner(username, password, opts = {}) {
   }
   const st = pr ? pr.httpStatus : null;
   if (st == null || st === 429 || st >= 500) return { on: true, ok: false, status: 503, error: 'jugaygana.io no respondió. El usuario NO quedó creado en la app: probá de nuevo en 1-2 minutos con el mismo nombre.' };
-  return { on: true, ok: false, status: 400, error: `jugaygana.io no dejó crear el usuario: ${girox.errToString(pr.error)}`.slice(0, 300) };
+  return { on: true, ok: false, status: 400, error: `jugaygana.io rechazó crear ese usuario (probado recién): ${girox.errToString(pr.error)}`.slice(0, 300) };
 }
 
 // Lo que necesita la PWA para el botón del casino: si este usuario ya entra con link directo.

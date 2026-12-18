@@ -8,6 +8,15 @@
 
 ## Sesión 2026-12-16
 
+### #259 Alta desde el panel: un nombre con punto se PRUEBA en jugaygana.io (2026-12-18)
+
+El owner creó `probando.santi` desde el panel y vio el cartel "entre 3 y 18 caracteres…": era un chequeo LOCAL (no se le preguntaba a la
+plataforma). Pidió "que haga la prueba y vea que rechaza". `_staffCreateOnPartner` ahora manda igual a jugaygana.io un nombre fuera de la regla
+(letras, números, `_`, `.`, `-`, 3–30; `createPlatformUser({ loose:true })`) y muestra SU respuesta ("jugaygana.io rechazó crear ese usuario
+(probado recién): …"); si la plataforma lo acepta, se crea. Solo se corta acá lo que ni se puede mandar (espacios, símbolos). Deja una línea en
+el log. El registro PÚBLICO del cliente sigue con la regla estricta local (no se tocó). No toca el motor. Test: `node scripts/test-staff-create-partner.js` (24 OK).
+Sin auditor (cambio de 3 líneas en un alta que ya cortaba ante cualquier rechazo de la plataforma).
+
 ### #258 Mudanza: el que NO existe en la JUGAYGANA vieja pasa directo a jugaygana.io (2026-12-18) — TOCA EL MOTOR
 
 Con el proxy ya funcionando quedaron ~6 en "Falló: Usuario no encontrado" (`triMauro753`, `ignitejavier447`, `giroxmarcos932`…). En los logs,

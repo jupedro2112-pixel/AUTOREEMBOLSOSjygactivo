@@ -8,7 +8,7 @@ const st = { on: true, create: null, lookup: null, calls: [] };
 const plat = { isValidPartnerUsername: (u) => /^[A-Za-z0-9_]{3,18}$/.test(u), teamForUsername: (u) => (u.toLowerCase().startsWith('tri') ? 'TRIBET' : 'general') };
 const girox = { errToString: (e) => String(e || ''), createPlatformUser: async (x) => { st.calls.push(['create', x.username, x.loose]); if (st.create instanceof Error) throw st.create; return st.create; }, lookupPlayer: async (u) => { st.calls.push(['lookup', u]); return st.lookup; } };
 const _newUsersOnPartner = async () => st.on;
-const warns = []; const logger = { warn: (m) => warns.push(m) };
+const warns = []; const logger = { warn: (m) => warns.push(m), info() {} };
 const fn = new Function('plat', 'girox', '_newUsersOnPartner', 'logger', src.slice(a, b) + '\nreturn _staffCreateOnPartner;')(plat, girox, _newUsersOnPartner, logger);
 (async () => {
   st.on = false; let r = await fn('TriJuan123', 'clave123', { link: 'any' });
@@ -16,9 +16,19 @@ const fn = new Function('plat', 'girox', '_newUsersOnPartner', 'logger', src.sli
   st.on = true; st.create = { success: true };
   r = await fn('TriJuan123', 'clave123', { link: 'empty' });
   t('creado en jugaygana.io ⇒ nace como usuario de la nueva, en su equipo', r.ok && r.fields.platform === 'partner' && r.fields.partnerTeam === 'TRIBET' && r.fields.partnerPasswordSynced === true && r.fields.jugayganaSyncStatus === 'not_applicable' && !r.linked, r);
-  t('se manda sin `loose` (regla estricta)', st.calls.some((c) => c[0] === 'create' && c[2] === undefined));
-  st.calls = []; r = await fn('con.punto', 'clave123', { link: 'any' });
-  t('nombre con punto ⇒ rechazado antes de llamar', r.on && !r.ok && r.status === 400 && st.calls.length === 0, r);
+  t('se manda sin `loose` si el nombre es normal', st.calls.some((c) => c[0] === 'create' && c[2] !== true));
+  // #259: un nombre con punto se le MANDA a la plataforma (loose) y el cartel trae SU respuesta
+  { const prev = st.create; st.calls = []; st.create = { success: false, httpStatus: 422, error: 'El usuario solo puede tener letras, números y guion bajo.' };
+    r = await fn('con.punto', 'clave123', { link: 'any' });
+    t('nombre con punto ⇒ se PRUEBA en la plataforma y se muestra su rechazo', r.on && !r.ok && r.status === 400 && st.calls.length === 1 && st.calls[0][2] === true && /rechazó/.test(r.error) && /guion bajo/.test(r.error), r);
+    st.calls = []; st.create = { success: true };
+    r = await fn('con.punto', 'clave123', { link: 'any' });
+    t('nombre con punto que la plataforma ACEPTA ⇒ creado', r.on && r.ok && r.fields.platform === 'partner', r);
+    st.calls = []; r = await fn('con espacio', 'clave123', { link: 'any' });
+    t('nombre que ni se puede mandar (espacio) ⇒ rechazado sin llamar', r.on && !r.ok && r.status === 400 && st.calls.length === 0, r);
+    st.calls = []; r = await fn('normal_1', 'clave123', { link: 'any' });
+    t('nombre normal ⇒ sin loose', st.calls[0] && st.calls[0][2] === false, st.calls);
+    st.create = prev; }
   st.create = { success: false, error: 'timeout', httpStatus: null };
   r = await fn('TriJuan123', 'clave123', { link: 'any' });
   t('plataforma caída ⇒ 503, no se crea nada', !r.ok && r.status === 503 && !r.fields, r);

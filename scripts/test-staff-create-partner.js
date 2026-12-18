@@ -8,7 +8,8 @@ const st = { on: true, create: null, lookup: null, calls: [] };
 const plat = { isValidPartnerUsername: (u) => /^[A-Za-z0-9_]{3,18}$/.test(u), teamForUsername: (u) => (u.toLowerCase().startsWith('tri') ? 'TRIBET' : 'general') };
 const girox = { errToString: (e) => String(e || ''), createPlatformUser: async (x) => { st.calls.push(['create', x.username, x.loose]); if (st.create instanceof Error) throw st.create; return st.create; }, lookupPlayer: async (u) => { st.calls.push(['lookup', u]); return st.lookup; } };
 const _newUsersOnPartner = async () => st.on;
-const fn = new Function('plat', 'girox', '_newUsersOnPartner', src.slice(a, b) + '\nreturn _staffCreateOnPartner;')(plat, girox, _newUsersOnPartner);
+const warns = []; const logger = { warn: (m) => warns.push(m) };
+const fn = new Function('plat', 'girox', '_newUsersOnPartner', 'logger', src.slice(a, b) + '\nreturn _staffCreateOnPartner;')(plat, girox, _newUsersOnPartner, logger);
 (async () => {
   st.on = false; let r = await fn('TriJuan123', 'clave123', { link: 'any' });
   t('tilde apagada ⇒ alta de siempre, no se llama a la plataforma', r.on === false && st.calls.length === 0, r);
@@ -30,6 +31,7 @@ const fn = new Function('plat', 'girox', '_newUsersOnPartner', src.slice(a, b) +
   t('ya existe bajo otro agente ⇒ rechazado (admin)', !r.ok && r.status === 400 && /otro agente/.test(r.error), r);
   st.lookup = { state: 'found', player: { balance: 5000 } }; r = await fn('TriJuan123', 'clave123', { link: 'any' });
   t('ya existe en su equipo ⇒ el admin lo vincula; la clave se replica al entrar', r.ok && r.linked && r.fields.partnerPasswordSynced === false, r);
+  t('el vínculo queda en el registro con quién lo hizo', warns.length === 1 && /VINCULÓ a TriJuan123/.test(warns[0]), warns);
   r = await fn('TriJuan123', 'clave123', { link: 'empty' });
   t('ya existe con saldo ⇒ el publicista NO lo puede tomar', !r.ok && r.status === 400, r);
   st.lookup = { state: 'found', player: { balance: 0 } }; r = await fn('TriJuan123', 'clave123', { link: 'empty' });

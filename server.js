@@ -8962,7 +8962,8 @@ function _oldPlatformDownMsg(h) {
     + ' Mientras tanto fallan las cargas y retiros de los usuarios que todavía NO se mudaron, y la mudanza no avanza.';
 }
 function _oldPlatformDownDue(h, now, lastAlertAt) {
-  return !!(h && h.streak >= 3 && h.failAt && now - h.failAt < 10 * 60 * 1000 && now - (h.okAt || 0) > 10 * 60 * 1000 && now - lastAlertAt >= 60 * 60 * 1000);
+  // lleva fallando 10 min (desde la PRIMERA falla de la racha: un corte de segundos no avisa) y sigue fallando ahora
+  return !!(h && h.streak >= 3 && h.failAt && now - h.failAt < 10 * 60 * 1000 && h.firstFailAt && now - h.firstFailAt > 10 * 60 * 1000 && now - lastAlertAt >= 60 * 60 * 1000);
 }
 setInterval(async () => {
   try {

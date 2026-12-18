@@ -412,7 +412,9 @@ async function getUserBalance(username) {
     ? await jugaygana.lookupUserOrError(username)
     : await jugaygana.getUserInfoByName(username).then((u) => (u ? { status: 'found', user: u } : { status: 'not_found' }));
   if (lk && lk.status === 'error') {
-    return { success: false, transient: true, error: `no se pudo consultar (${jugaygana.errToString ? jugaygana.errToString(lk.error) : lk.error})` };
+    // sin direcciones (un error de red puede traer la IP / el host del proxy y este texto llega a pantallas)
+    const det = String(jugaygana.errToString ? jugaygana.errToString(lk.error) : lk.error).replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '…').replace(/(ENOTFOUND|EAI_AGAIN)\s+\S+/g, '$1').slice(0, 120);
+    return { success: false, transient: true, error: `no se pudo consultar (${det})` };
   }
   const userInfo = lk && lk.status === 'found' ? lk.user : null;
   if (!userInfo) {
@@ -431,9 +433,10 @@ async function getUserBalance(username) {
 // transitorio post-depósito/retiro causaba que el server mostrara "saldo $0"
 // engañoso al usuario, cuando en realidad la operación sí se había acreditado.
 async function getUserBalanceWithRetry(username, { maxAttempts = 3, baseDelayMs = 500 } = {}) {
-  let lastError = null;
+  let lastError = null, lastTransient = false;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const result = await getUserBalance(username);
+    lastTransient = !!(result && result.transient);
     if (result.success) {
       if (attempt > 1) {
         console.log(`✅ getUserBalanceWithRetry: ${username} OK en intento ${attempt}/${maxAttempts}`);
@@ -447,7 +450,7 @@ async function getUserBalanceWithRetry(username, { maxAttempts = 3, baseDelayMs 
       await new Promise(r => setTimeout(r, delay));
     }
   }
-  return { success: false, error: lastError, attemptsExhausted: true };
+  return { success: false, error: lastError, attemptsExhausted: true, ...(lastTransient ? { transient: true } : {}) };
 }
 
 // ============================================

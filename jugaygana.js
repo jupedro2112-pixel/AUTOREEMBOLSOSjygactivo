@@ -181,9 +181,9 @@ async function logProxyIP() {
 
 // Login y obtener token
 // #256: salud del login contra JUGAYGANA (para avisar cuando la app NO puede entrar: p. ej. el proxy sin datos contesta 402).
-const _loginHealth = { okAt: 0, failAt: 0, streak: 0, status: null, detail: '' };
+const _loginHealth = { okAt: 0, failAt: 0, firstFailAt: 0, streak: 0, status: null, detail: '' };
 function _loginFailNote(status, detail) {
-  _loginHealth.failAt = Date.now(); _loginHealth.streak++;
+  _loginHealth.failAt = Date.now(); if (!_loginHealth.streak) _loginHealth.firstFailAt = _loginHealth.failAt; _loginHealth.streak++;
   _loginHealth.status = status == null ? null : Number(status);
   _loginHealth.detail = String(detail || '').replace(/\s+/g, ' ').slice(0, 160);
 }
@@ -215,6 +215,7 @@ async function loginAndGetToken() {
 
     let data = parsePossiblyWrappedJson(resp.data);
     if (isHtmlBlocked(data)) {
+      _loginFailNote(resp.status, 'respuesta HTML (posible bloqueo de IP / Cloudflare / proxy)'); // #256
       console.error('❌ Login bloqueado: respuesta HTML (posible bloqueo de IP)');
       console.error('   HTTP status:', resp.status);
       console.error('   URL usada:', API_URL);
@@ -246,7 +247,7 @@ async function loginAndGetToken() {
     SESSION_LAST_LOGIN = Date.now();
     
     console.log('✅ Login exitoso. Parent ID:', SESSION_PARENT_ID);
-    _loginHealth.okAt = Date.now(); _loginHealth.streak = 0;
+    _loginHealth.okAt = Date.now(); _loginHealth.streak = 0; _loginHealth.firstFailAt = 0;
     return true;
   } catch (error) {
     console.error('❌ Error en login:', error.message);

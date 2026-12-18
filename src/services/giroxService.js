@@ -672,6 +672,12 @@ async function createPlatformUser({ username, password, loose }) {
   // Username ya tomado → la API lo devuelve como 422 de validación. Lo tratamos como
   // "ya existe" (no es un error para syncUserToPlatform).
   if (r.httpStatus === 422 && /username/i.test(JSON.stringify(r.body || {}))) {
+    // #259b: un 422 del campo username también es "ese nombre no se permite" (punto / guion: "El usuario solo puede tener letras,
+    // números y guion bajo."). Eso NO es "ya existe": antes se confundían y el panel decía "ya está tomado" de un nombre libre.
+    const _txt = JSON.stringify(r.body || {});
+    if (!/en uso|ya existe|taken|already|exists/i.test(_txt) && /solo puede|letras|caracter|formato|inv[aá]lid|must|only|format/i.test(_txt)) {
+      return { success: false, error: r.error, code: 'invalid_username', nameRejected: true, httpStatus: 422 };
+    }
     return { success: false, error: r.error, code: 'username_taken', alreadyExists: true, httpStatus: 422 };
   }
   return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };

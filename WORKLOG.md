@@ -17,6 +17,16 @@ plataforma). Pidió "que haga la prueba y vea que rechaza". `_staffCreateOnPartn
 el log. El registro PÚBLICO del cliente sigue con la regla estricta local (no se tocó). No toca el motor. Test: `node scripts/test-staff-create-partner.js` (24 OK).
 Sin auditor (cambio de 3 líneas en un alta que ya cortaba ante cualquier rechazo de la plataforma).
 
+### #259b El rechazo por el punto ya no se confunde con "ese nombre ya está tomado" (2026-12-18)
+
+Probado por el owner en producción: crear `prueba.santi` desde el panel dio "Ese nombre ya está tomado en jugaygana.io y la key de su equipo
+no lo ve", y en el panel de jugaygana.io ese nombre NO existía. Causa: `girox.createPlatformUser` trataba TODO 422 del campo `username` como
+`alreadyExists`; el rechazo por formato ("El usuario solo puede tener letras, números y guion bajo.") es también un 422 de `username`. Ahora
+ese caso devuelve `code:'invalid_username', nameRejected:true` (sin `alreadyExists`) y el panel muestra el texto de la plataforma. Ante un
+texto desconocido sigue siendo "ya existe" (lo más prudente: nadie vincula ni crea). Sin test directo del cliente (los 5 tests de alta /
+mudanza siguen en verde). Medido el mismo día: el PANEL de jugaygana.io sí creó `prueba.santi2` (con punto); la API no.
+#258 visto funcionando en producción: los 6 quedaron "👻 No existía en la JUGAYGANA vieja" y otros más.
+
 ### #258 Mudanza: el que NO existe en la JUGAYGANA vieja pasa directo a jugaygana.io (2026-12-18) — TOCA EL MOTOR
 
 Con el proxy ya funcionando quedaron ~6 en "Falló: Usuario no encontrado" (`triMauro753`, `ignitejavier447`, `giroxmarcos932`…). En los logs,

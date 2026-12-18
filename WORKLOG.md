@@ -8,6 +8,29 @@
 
 ## Sesión 2026-12-16
 
+### #258 Mudanza: el que NO existe en la JUGAYGANA vieja pasa directo a jugaygana.io (2026-12-18) — TOCA EL MOTOR
+
+Con el proxy ya funcionando quedaron ~6 en "Falló: Usuario no encontrado" (`triMauro753`, `ignitejavier447`, `giroxmarcos932`…). En los logs,
+ANTES de la caída, la vieja contestaba para ellos `{"success":false,"error":{"code":93,"message":"no users found"}}`: usuarios de la app que
+nunca se crearon ahí (alta del panel `POST /api/admin/users`, que no sincronizaba; se creaban recién en su primera carga). Owner: "si no
+existen en el viejo, que muden a la nueva directo".
+- `jugaygana.lookupUserOrError` devuelve `explicit` junto a `not_found`: true solo con el code 93 / "no users found", o con una lista real de
+  OTROS usuarios (1–49 filas completas) que no lo trae. Lista vacía, formato raro, otro error, página llena, fila sin id ⇒ false.
+- `platform.js` paso 3: si la lectura de saldo falla SIN `transient`, no hay memoria de retiro dudoso, no hay rastro local de vida en la vieja
+  (`_oldLifeEvidence`: `jugayganaUserId`, saldo viejo en el libro, o una Transaction de carga / retiro; si no se puede mirar = hay rastro) y
+  `_oldConfirmsAbsent` da dos `not_found` explícitos separados 1,5 s ⇒ se muda con $0 por el camino de siempre. Libro: `oldAbsent:true` +
+  `oldLocked:true` (no hay cuenta que cerrar). Panel: "👻 No existía en la JUGAYGANA vieja".
+- Red de seguridad: el control de residuos (10 min / 1 h / 1 día / 1 semana / 1 mes) sigue mirando a esos usuarios; si después APARECEN en la
+  vieja (una carga / regalo los creó en el medio de la mudanza) se les saca la marca, se cierra esa cuenta y el saldo se traslada solo. Un
+  "no existía" que sigue sin existir no se revisa cada hora para siempre.
+- Peor caso de un "inexistente" equivocado: la plata queda intacta en la vieja (no se pierde ni se duplica).
+- Auditado (M1–M3 y B1 corregidos y con test; no re-auditado). Tests: `node scripts/test-platform-migration.js` (bloque #258) y
+  `node scripts/test-old-platform-down.js` (`explicit`). **Desplegar como cambio de MOTOR** (pausar → esperar → todo de una → revisar → reanudar).
+- Supuestos sin comprobar: que el code 93 signifique solo "no existe" (y no "fuera de tu árbol" / oculto) y que `viewtype:'tree'` abarque los
+  sub-agentes de publicistas. Por eso el rastro local y el control de residuos.
+- Medido el 18/12: `adrianmecanico.` (con punto, creado a mano en el panel de jugaygana.io y traspasado al agente de su key) SE MUDÓ con $7,02:
+  la API rechaza CREAR nombres con punto pero sí los busca y les carga. Los demás con punto: crearlos a mano bajo el agente correcto + "Mudar ahora".
+
 ### #257 Referido de un EQUIPO ⇒ se crea bajo el agente de ESE equipo (2026-12-18; port del #279 de BUFFALOGIROX)
 
 Owner: "que TODOS los referidos se creen desde el agente que refirió" (si no, la venta queda en el General aunque la trajo un equipo). Acá el

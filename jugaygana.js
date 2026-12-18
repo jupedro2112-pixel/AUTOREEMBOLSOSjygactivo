@@ -480,6 +480,16 @@ async function lookupUserOrError(username) {
       console.warn(`⚠️ lookupUserOrError(${username}): respuesta 2xx sin array de usuarios. Asumiendo vacía → not_found. Preview: ${preview}`);
       list = [];
     }
+    // #258: ¿la plataforma lo dijo en CLARO? `explicit:true` solo si contestó su "no users found" (code 93, lo medido en
+    // producción) o una lista REAL con otros usuarios (búsqueda parcial) que entró entera en la página y no trae a este.
+    // Un arreglo vacío, un error con otra forma, una página llena o una fila con ese nombre pero sin id NO son explícitos.
+    const _isObj = data && typeof data === 'object' && !Array.isArray(data);
+    const _e93 = _isObj && data.success === false && data.error
+      && (Number(data.error.code) === 93 || /no users found/i.test(String(data.error.message || '')));
+    const _rows = _isObj && data.success !== false && !data.error && (Array.isArray(data.users) || Array.isArray(data.data) || Array.isArray(data.result))
+      && list.length > 0 && list.length < 50 && list.every((u) => u && u.user_id && u.user_name);
+    const _sameName = list.some((u) => String(u && u.user_name).toLowerCase().trim() === String(username).toLowerCase().trim());
+    const _explicit = !!(_e93 || (_rows && !_sameName));
 
     const found = list.find(u =>
       String(u.user_name).toLowerCase().trim() === String(username).toLowerCase().trim()
@@ -488,7 +498,7 @@ async function lookupUserOrError(username) {
     if (!found?.user_id) {
       // API respondió OK pero el usuario no está en la lista → genuinamente
       // no existe (o no es visible en esta página). Caller puede crear.
-      return { status: 'not_found', user: null };
+      return { status: 'not_found', user: null, explicit: _explicit };
     }
 
     let balanceRaw = Number(found.user_balance ?? found.balance ?? found.balance_amount ?? found.available_balance ?? 0);

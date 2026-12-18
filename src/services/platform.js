@@ -1311,7 +1311,16 @@ async function migrateUser(userId, opts = {}) {
     if (user.partnerTeam !== team) { await User.updateOne({ id: userId }, { $set: { partnerTeam: team } }); _forgetTeam(user.username); }
 
     // 3) Saldo en la vieja.
-    const bal = await jugayganaMovements.getUserBalanceWithRetry(user.username);
+    let bal = await jugayganaMovements.getUserBalanceWithRetry(user.username);
+    // #258 (owner 2026-12-18: "si no existen en el viejo, que muden a la nueva directo"): hay usuarios de la app que nunca se
+    // crearon en la vieja (altas del panel sin sincronizar). Si la vieja CONFIRMA que no existe (`_oldConfirmsAbsent`), nunca
+    // tuvo vida ahí según la app (`_oldLifeEvidence`) y no hay memoria de un retiro dudoso, se muda con $0: no hay plata
+    // que mover ni cuenta que cerrar. Cualquier otro caso sigue como siempre (falla blanda y reintento).
+    let oldAbsent = false;
+    if ((!bal || !bal.success) && !(bal && bal.transient) && !(wfAmount >= MIN_MOVE_ARS) && !(await _oldLifeEvidence(user, started)) && await _oldConfirmsAbsent(user.username)) {
+      oldAbsent = true; bal = { success: true, balance: 0 };
+      logger.info(`[platform] ${user.username}: la JUGAYGANA vieja confirma que no existe ahí — se muda sin mover plata`);
+    }
     if (!bal || !bal.success) { _apiFail('JUGAYGANA'); return await _failSoft(user, `JUGAYGANA no respondió al leer el saldo: ${jugaygana.errToString(bal && bal.error)}`, null, ctx); }
     const oldBalance = Number(bal.balance) || 0;
     const amount = _floor2(oldBalance);
@@ -1371,7 +1380,8 @@ async function migrateUser(userId, opts = {}) {
       const okW = await _ownerWithdrawn(user, { oldBalance, amount, reference }, String((w.data && (w.data.transfer_id || w.data.transferId)) || '') || null);
       if (!okW) return { touched: false, status: 'busy' };
     } else {
-      const t = await _migIf(userId, { status: 'running', phase: 'check' }, Object.assign({ phase: 'withdrawn', oldBalance, amount: 0, reference, withdrawnAt: new Date(), wdFailBalance: 0, wdFailAmount: 0 }, gapSet || {}));
+      const t = await _migIf(userId, { status: 'running', phase: 'check' }, Object.assign({ phase: 'withdrawn', oldBalance, amount: 0, reference, withdrawnAt: new Date(), wdFailBalance: 0, wdFailAmount: 0 }, gapSet || {},
+        oldAbsent ? { oldAbsent: true, oldLocked: true, oldLockedAt: new Date(), oldLockError: 'No existía en la JUGAYGANA vieja' } : {}));
       if (!t) return await _lostTurn(user, lockAt);
       stage = 'withdrawn';
       await gapAlert();
@@ -1507,6 +1517,31 @@ async function wouldMigrate(user) {
   try { return _eligible(await getMigrationConfig(), user, false) === null; } catch (_) { return false; }
 }
 const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// #258: ¿la JUGAYGANA vieja CONFIRMA que este jugador no existe ahí? Dos consultas separadas, las dos con respuesta explícita de
+// la plataforma ("no users found" / lista real sin él). Cualquier duda (error, sin sesión, HTML, formato raro, página llena) ⇒ false.
+async function _oldConfirmsAbsent(username) {
+  if (typeof jugaygana.lookupUserOrError !== 'function') return false;
+  for (let i = 0; i < 2; i++) {
+    if (i) await _sleep(1500);
+    let lk = null;
+    try { lk = await jugaygana.lookupUserOrError(username); } catch (_) { return false; }
+    if (!lk || lk.status !== 'not_found' || lk.explicit !== true) return false;
+  }
+  return true;
+}
+// #258 (auditoría M3): ¿hay rastro LOCAL de que este usuario tuvo vida en la vieja? (`jugayganaUserId` solo lo guardan las altas:
+// un jugador que la vieja creó en su primera carga no lo tiene). Rastro = un libro con saldo viejo anotado, o una carga / retiro
+// registrado. Con rastro no se lo da por inexistente aunque la vieja diga "no users found" (sesión de otro agente, usuario oculto).
+// Si no se puede mirar, se asume que SÍ hay rastro.
+async function _oldLifeEvidence(user, book) {
+  if (user.jugayganaUserId) return true;
+  if (book && (Number(book.oldBalance) > 0 || Number(book.amount) > 0 || Number(book.wdFailAmount) > 0)) return true;
+  try {
+    const Transaction = require('../models/Transaction');
+    const t = await Transaction.findOne({ type: { $in: ['deposit', 'withdrawal'] }, $or: [{ userId: user.id }, { username: user.username }] }).select('_id').lean();
+    return !!t;
+  } catch (_) { return true; }
+}
 /**
  * Botón del casino: muda al usuario si le toca y ESPERA a que termine (hasta ~20 s), para no
  * abrirle la plataforma vieja con el saldo ya retirado.
@@ -1692,6 +1727,12 @@ async function migrationTick() {
       const c = await PlatformMigration.findOneAndUpdate({ userId: m.userId, oldRecheckAt: m.oldRecheckAt }, { $set: { oldRecheckAt: next, oldRecheckCount: n } });
       if (!c) continue;
       const b = await jugayganaMovements.getUserBalance(m.username).catch(() => null);
+      // #258 (auditoría M1): se lo dio por inexistente en la vieja y ahora SÍ aparece (una carga / regalo lo creó en el medio):
+      // se saca la marca para que el tick cierre esa cuenta y el panel diga la verdad. El saldo, si tiene, lo traslada lo de abajo.
+      if (m.oldAbsent && b && b.success) {
+        await PlatformMigration.updateOne({ userId: m.userId, oldAbsent: true }, { $set: { oldAbsent: false, oldLocked: false, oldLockedAt: null, oldLockError: null, oldLockNextAt: null } });
+        logger.warn(`[platform] ${m.username} figuraba "no existía en la vieja" y ahora aparece ahí (saldo ${_money(b.balance)}): se le saca la marca`);
+      }
       if (b && b.success && Number(b.balance) >= MIN_MOVE_ARS) {
         await PlatformMigration.updateOne({ userId: m.userId }, { $set: { oldResidual: Number(b.balance) } });
         const cfgR = await getMigrationConfig();
@@ -1704,7 +1745,7 @@ async function migrationTick() {
         }
       } else if (b && b.success && m.oldResidual) {
         await PlatformMigration.updateOne({ userId: m.userId }, { $set: { oldResidual: 0 } });
-      } else if ((!b || !b.success) && next === null) {
+      } else if ((!b || !b.success) && next === null && !(m.oldAbsent && !(b && b.transient))) { // #258: un "no existía" que sigue sin existir no se revisa cada hora para siempre
         // La última revisión no pudo leer el saldo: se reprograma (no se da por revisado sin haber mirado).
         await PlatformMigration.updateOne({ userId: m.userId }, { $set: { oldRecheckAt: new Date(now + 60 * 60 * 1000), oldRecheckCount: RECHECK_DELAYS_MS.length - 1 } });
       }

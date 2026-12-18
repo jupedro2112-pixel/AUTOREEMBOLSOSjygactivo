@@ -83,7 +83,9 @@ const platformMigrationSchema = new mongoose.Schema({
   oldLockedAt: { type: Date, default: null },
   oldLockNextAt: { type: Date, default: null },  // próximo intento (null = cuanto antes)
   oldLockAttempts: { type: Number, default: 0 },
-  oldLockError: { type: String, default: null }
+  oldLockError: { type: String, default: null },
+  // #258: al mudarlo, la JUGAYGANA vieja confirmó que el jugador NO existía ahí (se mudó sin mover plata y sin cuenta que cerrar).
+  oldAbsent: { type: Boolean, default: false }
 }, { timestamps: true });
 
 platformMigrationSchema.index({ status: 1, updatedAt: -1 });

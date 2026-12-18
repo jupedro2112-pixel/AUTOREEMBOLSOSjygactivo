@@ -33,5 +33,18 @@ const mov = require('../jugaygana-movements.js'); Module._load = origLoad;
   t('de verdad no existe ⇒ "Usuario no encontrado"', !r.success && r.error === 'Usuario no encontrado' && !r.transient, r);
   st.lk = { status: 'found', user: { id: 7, username: 'ana', balance: 150 } }; r = await mov.getUserBalance('ana');
   t('existe ⇒ saldo', r.success && r.balance === 150 && r.userId === 7, r);
+  // #258: cuándo la vieja dice EN CLARO que un usuario no existe (`explicit`). Se recorta el cálculo de jugaygana.js.
+  const js = fs.readFileSync(path.join(__dirname, '..', 'jugaygana.js'), 'utf8');
+  const x1 = js.indexOf('const _isObj = data && typeof data'); const x2 = js.indexOf('\n', js.indexOf('const _explicit = ', x1));
+  const ex = (data, username) => { let list = null; if (Array.isArray(data && data.users)) list = data.users; else if (Array.isArray(data && data.data)) list = data.data; else if (Array.isArray(data && data.result)) list = data.result; else if (Array.isArray(data)) list = data; if (list === null) list = []; return new Function('data', 'list', 'username', js.slice(x1, x2) + '\nreturn _explicit;')(data, list, username); };
+  const row = (n, id) => ({ user_id: id === undefined ? 5 : id, user_name: n });
+  t('explícito: "no users found" (code 93)', x1 > 0 && ex({ success: false, error: { code: 93, message: 'no users found' } }, 'ana') === true);
+  t('explícito: lista real con OTROS usuarios y sin este', ex({ users: [row('anabel'), row('anita')] }, 'ana') === true);
+  t('NO explícito: lista vacía', ex({ users: [] }, 'ana') === false && ex([], 'ana') === false);
+  t('NO explícito: respuesta sin formato conocido', ex({ success: true }, 'ana') === false && ex('<html>', 'ana') === false && ex(null, 'ana') === false);
+  t('NO explícito: otro error', ex({ success: false, error: { code: 7, message: 'invalid token' } }, 'ana') === false && ex({ success: false, error: { code: 7 }, data: [] }, 'ana') === false);
+  t('NO explícito: página llena (50)', ex({ users: Array.from({ length: 50 }, (_, i) => row('ana' + i)) }, 'ana') === false);
+  t('NO explícito: está su nombre pero sin id', ex({ users: [row('Ana ', null), row('anabel')] }, 'ana') === false);
+  t('NO explícito: un error que además trae filas', ex({ success: false, error: { code: 1 }, users: [row('anabel')] }, 'ana') === false);
   console.log(`${ok} OK · ${bad} fallas`); process.exit(bad ? 1 : 0);
 })();

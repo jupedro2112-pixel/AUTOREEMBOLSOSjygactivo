@@ -95,6 +95,7 @@ const girox = {
   getUserBalanceWithRetry: async (u) => ({ success: true, username: u, balance: neu.bal[u] || 0, available: neu.bal[u] || 0 })
 };
 
+const txWorld = { has: [], fail: false }; // #258: cargas / retiros registrados (rastro de vida en la vieja)
 const stubs = {
   uuid: { v4: () => 'u' + Math.random().toString(36).slice(2) },
   [path.resolve(__dirname, '../src/utils/logger.js')]: { info() {}, warn() {}, error() {}, debug() {} },
@@ -107,7 +108,8 @@ const stubs = {
   [path.resolve(__dirname, '../src/services/giroxService.js')]: girox,
   [path.resolve(__dirname, '../src/models/User.js')]: User,
   [path.resolve(__dirname, '../src/models/Config.js')]: Config,
-  [path.resolve(__dirname, '../src/models/PlatformMigration.js')]: PM
+  [path.resolve(__dirname, '../src/models/PlatformMigration.js')]: PM,
+  [path.resolve(__dirname, '../src/models/Transaction.js')]: { findOne: (q) => ({ select: () => ({ lean: async () => { if (txWorld.fail) throw new Error('db'); const ids = (q.$or || []).map((x) => x.userId || x.username); return txWorld.has.some((n) => ids.includes(n)) ? { _id: 1 } : null; } }) }) }
 };
 const origResolve = Module._resolveFilename, origLoad = Module._load;
 Module._load = function (request, parent, ...rest) {
@@ -1599,6 +1601,72 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     r = await plat.migrateUser('id-normal_254');
     ok(r.touched === true && looseSeen === false, '#254: un nombre normal no cambia');
     girox.createPlatformUser = _cr;
+  }
+
+  // ── #258: usuario que la JUGAYGANA vieja CONFIRMA que no tiene ⇒ se muda sin mover plata ──
+  {
+    console.log('\n#258 no existe en la vieja');
+    await cfg({ mode: 'all', paused: false, pausedTeams: {}, capARS: 200000, createMissing: true, lockOldAccount: true });
+    const _bl = jugayganaMovements.getUserBalanceWithRetry, _lku = jugaygana.lookupUserOrError;
+    let lookups = 0, answer = { status: 'not_found', explicit: true }, balErr = { success: false, error: 'Usuario no encontrado', attemptsExhausted: true };
+    jugayganaMovements.getUserBalanceWithRetry = async (u) => (/^fan/.test(u) ? balErr : _bl(u));
+    jugaygana.lookupUserOrError = async () => { lookups++; return typeof answer === 'function' ? answer(lookups) : answer; };
+    const mk = (n, extra) => { const u = addUser(n, 0, false); delete old.bal[n]; delete u.jugayganaUserId; Object.assign(u, extra || {}); return u; };
+    const run = async (n, o) => { lookups = 0; const w0 = old.calls.length; const r = await plat.migrateUser('id-' + n, o); return { r, calls: old.calls.slice(w0), bk: PM.rows.find((x) => x.userId === 'id-' + n) }; };
+    // (a) confirmado dos veces ⇒ mudado con $0, sin retiro, sin intentar cerrar una cuenta que no existe
+    mk('fan1');
+    let x = await run('fan1');
+    ok(x.r.touched === true && U('fan1').platform === 'partner' && lookups === 2 && !x.calls.some((c) => c[1] === 'fan1'), '#258: la vieja confirma que no existe ⇒ mudado sin mover plata ni tocar la vieja');
+    ok(x.bk && x.bk.status === 'done' && x.bk.oldAbsent === true && x.bk.oldLocked === true && (Number(x.bk.amount) || 0) === 0 && U('fan1').platformMigrating !== true && (await plat.lockOldAccount('id-fan1')).already === true && !old.calls.some((c) => c[1] === 'fan1'), '#258: el libro queda cerrado, marcado "no existía en la vieja", sin candado');
+    // (b) la app SÍ lo tuvo en la vieja (tiene id) ⇒ no se da por inexistente
+    mk('fan2', { jugayganaUserId: 123 });
+    x = await run('fan2');
+    ok(x.r.status === 'failed' && lookups === 0 && U('fan2').platform !== 'partner', '#258: si la app lo conoció en la vieja (tiene id) ⇒ falla como siempre');
+    // (c) la vieja no respondió (transient) ⇒ nunca se da por inexistente
+    balErr = { success: false, transient: true, error: 'no se pudo consultar (No hay sesión válida)', attemptsExhausted: true };
+    mk('fan3'); x = await run('fan3');
+    ok(x.r.status === 'failed' && lookups === 0 && U('fan3').platform !== 'partner', '#258: la vieja no respondió ⇒ falla y reintenta, no se muda');
+    balErr = { success: false, error: 'Usuario no encontrado', attemptsExhausted: true };
+    // (d) "no encontrado" pero NO explícito (formato raro / página llena) ⇒ no
+    answer = { status: 'not_found', explicit: false };
+    mk('fan4'); x = await run('fan4');
+    ok(x.r.status === 'failed' && U('fan4').platform !== 'partner', '#258: respuesta no explícita ⇒ no se muda');
+    // (e) la segunda consulta ya no confirma (error, o apareció) ⇒ no
+    answer = (n) => (n === 1 ? { status: 'not_found', explicit: true } : { status: 'error', error: 'timeout' });
+    mk('fan5'); x = await run('fan5');
+    ok(x.r.status === 'failed' && lookups === 2 && U('fan5').platform !== 'partner', '#258: la segunda consulta falla ⇒ no se muda');
+    answer = (n) => (n === 1 ? { status: 'not_found', explicit: true } : { status: 'found', user: { id: 9, balance: 500 } });
+    mk('fan6'); x = await run('fan6');
+    ok(x.r.status === 'failed' && U('fan6').platform !== 'partner', '#258: en la segunda consulta aparece ⇒ no se muda');
+    // (f) con memoria de un retiro dudoso ⇒ no
+    answer = { status: 'not_found', explicit: true };
+    mk('fan7'); PM.rows.push({ id: 'bk-fan7', userId: 'id-fan7', username: 'fan7', status: 'failed', phase: 'check', wdFailAmount: 300, wdFailBalance: 300, round: 1, attempts: 1, updatedAt: new Date(Date.now() - 3 * 3600 * 1000) });
+    x = await run('fan7', { force: true });
+    ok(x.r.status === 'failed' && lookups === 0 && U('fan7').platform !== 'partner', '#258: con memoria de un retiro dudoso ⇒ no se da por inexistente');
+    // (f2) rastro local de vida en la vieja (una carga registrada / saldo viejo en el libro / no se pudo mirar) ⇒ no
+    mk('fan9'); txWorld.has = ['fan9']; x = await run('fan9');
+    ok(x.r.status === 'failed' && lookups === 0 && U('fan9').platform !== 'partner', '#258: tiene una carga registrada ⇒ no se da por inexistente');
+    txWorld.has = []; txWorld.fail = true; mk('fan10'); x = await run('fan10');
+    ok(x.r.status === 'failed' && lookups === 0, '#258: no se pudo mirar si tuvo cargas ⇒ no se da por inexistente'); txWorld.fail = false;
+    mk('fan11'); PM.rows.push({ id: 'bk-fan11', userId: 'id-fan11', username: 'fan11', status: 'failed', phase: 'check', oldBalance: 800, round: 1, attempts: 1, updatedAt: new Date(Date.now() - 3 * 3600 * 1000) });
+    x = await run('fan11', { force: true });
+    ok(x.r.status === 'failed' && lookups === 0, '#258: el libro tenía saldo viejo anotado ⇒ no se da por inexistente');
+    // (f3) M1: dado por inexistente y después APARECE en la vieja ⇒ el control de residuos le saca la marca y traslada el saldo
+    {
+      const bk1 = PM.rows.find((r) => r.userId === 'id-fan1');
+      bk1.oldRecheckAt = new Date(Date.now() - 1000);
+      const _gb = jugayganaMovements.getUserBalance;
+      jugayganaMovements.getUserBalance = async (u) => (u === 'fan1' ? { success: true, balance: 0 } : { success: false, error: 'Usuario no encontrado' });
+      await plat.migrationTick();
+      jugayganaMovements.getUserBalance = _gb;
+      const b2 = PM.rows.find((r) => r.userId === 'id-fan1');
+      ok(b2.oldAbsent === false && (b2.oldLocked === false || old.calls.some((c) => c[0] === 'password' && c[1] === 'fan1')), '#258 M1: si después aparece en la vieja, se le saca la marca "no existía" y la cuenta queda para cerrar (o ya se cerró de verdad)');
+    }
+    // (g) consulta que tira ⇒ no
+    answer = () => { throw new Error('boom'); };
+    mk('fan8'); x = await run('fan8');
+    ok(x.r.status === 'failed' && U('fan8').platform !== 'partner', '#258: la consulta tira ⇒ no se muda');
+    jugayganaMovements.getUserBalanceWithRetry = _bl; jugaygana.lookupUserOrError = _lku;
   }
 
   console.log(fails ? `\n❌ ${fails} fallas` : '\n✅ Todo OK');

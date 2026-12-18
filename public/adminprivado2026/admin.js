@@ -16548,7 +16548,8 @@ async function mudLoadList() {
                 // #198: estado de la cuenta vieja (clave al azar en JUGAYGANA)
                 let oldTxt = '';
                 if (m.status === 'done') {
-                    if (m.oldLocked) oldTxt = '🔒 Cuenta vieja cerrada' + (m.oldLockedAt ? ' (' + fmtFechaHoraAR(m.oldLockedAt) + ' hs)' : '');
+                    if (m.oldAbsent) oldTxt = '👻 No existía en la JUGAYGANA vieja (se mudó sin mover plata)';
+                    else if (m.oldLocked) oldTxt = '🔒 Cuenta vieja cerrada' + (m.oldLockedAt ? ' (' + fmtFechaHoraAR(m.oldLockedAt) + ' hs)' : '');
                     else {
                         oldTxt = '🔓 Cuenta vieja abierta' + (m.oldLockError ? ` (${m.oldLockAttempts || 0} intentos: ${m.oldLockError})` : '');
                         act += ` <button class="btn" ${mb('lockOld')}>Cerrar cuenta vieja</button>`;

@@ -76,15 +76,24 @@ VIP.auth = (function () {
     async function checkUsernameAvailability(username) {
         const resultSpan = document.getElementById('usernameCheckResult');
         try {
+            // #257: con código de referido (y sin pauta) el server revisa el usuario como va a QUEDAR (prefijo del equipo).
+            let refQ = '';
+            try {
+                const att = VIP.campaign ? VIP.campaign.getActive() : null;
+                const refEl = document.getElementById('registerReferralCode');
+                const ref = window._vipRefLocked ? String(window._vipRefLocked).toUpperCase() : ((!att && refEl) ? refEl.value.trim().toUpperCase() : '');
+                if (ref) refQ = '&ref=' + encodeURIComponent(ref);
+            } catch (_) { refQ = ''; }
             const response = await fetch(
-                `${VIP.config.API_URL}/api/auth/check-username?username=${encodeURIComponent(username)}`
+                `${VIP.config.API_URL}/api/auth/check-username?username=${encodeURIComponent(username)}${refQ}`
             );
             const data = await response.json();
+            const fin = data.finalUsername ? ' · tu usuario va a quedar: ' + data.finalUsername : '';
             if (data.available) {
-                resultSpan.textContent = '✅ Usuario disponible';
+                resultSpan.textContent = '✅ Usuario disponible' + fin;
                 resultSpan.style.color = '#00ff88';
             } else {
-                resultSpan.textContent = '❌ ' + (data.message || 'Usuario no disponible');
+                resultSpan.textContent = '❌ ' + (data.message || 'Usuario no disponible') + fin;
                 resultSpan.style.color = '#ff4444';
             }
         } catch (error) {
@@ -207,7 +216,8 @@ VIP.auth = (function () {
             if (step1) step1.style.display = 'none';
             if (step2) step2.style.display = '';
             const msg = document.getElementById('registerOtpMsg');
-            if (msg) msg.textContent = `✅ Te enviamos un código SMS a ${data.phone || phone.full}. Ingresalo para crear tu cuenta.`;
+            if (msg) msg.textContent = `✅ Te enviamos un código SMS a ${data.phone || phone.full}. Ingresalo para crear tu cuenta.`
+                + (data.finalUsername ? ` 👤 Tu usuario va a ser: ${data.finalUsername} (guardalo, es el que vas a usar para entrar).` : ''); // #257
             const code = document.getElementById('registerOtpCode');
             if (code) { code.value = ''; setTimeout(() => code.focus(), 60); }
         } catch (error) {
@@ -289,6 +299,10 @@ VIP.auth = (function () {
                 ));
 
                 VIP.ui.showToast('✅ ¡Cuenta creada y celular verificado!', 'success');
+                // #257: referido de un equipo ⇒ el usuario lleva el prefijo del equipo: que lo sepa para volver a entrar.
+                if (data.user && data.user.usernameAssigned) {
+                    try { alert('✅ Tu usuario es: ' + data.user.username + '\n\nGuardalo: es el que vas a usar para entrar.'); } catch (_) {}
+                }
             } else {
                 errorDiv.textContent = data.error || 'Error al crear cuenta';
                 errorDiv.classList.add('show');

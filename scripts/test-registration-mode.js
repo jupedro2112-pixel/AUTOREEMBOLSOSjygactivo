@@ -196,7 +196,7 @@ const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
       validateInternationalPhone: (p) => /^\+\d{11,15}$/.test(p), findUserByUsernameCI: async () => null,
       User: { findOne: () => ({ lean: async () => null }) }, normalizePhoneKey: (p) => String(p).replace(/\D/g, '').slice(-10),
       generateAndSendOTP: async (p) => { sent.push(p); return { success: true }; }, metaCapi: { track() {} },
-      _inviteOnlyBlocks: wld.api._inviteOnlyBlocks
+      _referralTeamFor: async () => null, _referralTeamUsername: (u) => u, plat: { isValidPartnerUsername: () => true }, _inviteOnlyBlocks: wld.api._inviteOnlyBlocks
     }, []);
     const rs = mkRes(); await handler({ body }, rs);
     return { res: rs, sent };
@@ -222,7 +222,7 @@ const quietLogger = { info() {}, warn() {}, error() {}, debug() {} };
       validateUsername: (u) => /^[A-Za-z0-9._-]{3,30}$/.test(u),
       validateInternationalPhone: (p) => /^\+\d{11,15}$/.test(p),
       verifyOTP: async (p, c) => { otp.push({ p, c }); return { valid: false, error: 'Código incorrecto' }; },
-      _inviteOnlyBlocks: wld.api._inviteOnlyBlocks
+      _referralTeamFor: async () => null, _referralTeamUsername: (u) => u, plat: { isValidPartnerUsername: () => true }, _inviteOnlyBlocks: wld.api._inviteOnlyBlocks
     }, []);
     const rs = mkRes(); await handler({ body }, rs);
     return { res: rs, otp };

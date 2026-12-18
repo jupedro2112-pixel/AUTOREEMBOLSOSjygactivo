@@ -8,6 +8,23 @@
 
 ## Sesión 2026-12-16
 
+### #257 Referido de un EQUIPO ⇒ se crea bajo el agente de ESE equipo (2026-12-18; port del #279 de BUFFALOGIROX)
+
+Owner: "que TODOS los referidos se creen desde el agente que refirió" (si no, la venta queda en el General aunque la trajo un equipo). Acá el
+equipo lo decide el INICIO del username, así que al registrarse con el código de un cliente de un equipo el usuario lleva adelante el prefijo
+de ese equipo (`pepe123` referido por `TriLautaro434` ⇒ `Tripepe123`, recortado a 18; si ya empieza con un prefijo del equipo queda igual).
+- `_referralTeamFor` / `_referralTeamUsername` (server.js, bloque `// ===== #257 REFERIDO DE UN EQUIPO`, no renombrar: el test lo recorta).
+  Usado en `check-username?ref=`, `send-register-otp` (devuelve `finalUsername`: la app lo muestra en el paso del código) y `register`
+  (antes de verificar el SMS; respuesta con `usernameAssigned` ⇒ cartel "Tu usuario es…").
+- No asigna equipo: referidor del General, bloqueado, que no es cliente (`role !== 'user'`), equipo sin key o sin prefijo válido, o tilde
+  `newUsersOnPartner` apagada. Si el prefijo + nombre caería en OTRO equipo se prueban los demás prefijos del equipo; si ninguno sirve, queda
+  como lo escribió (General). Con equipo resuelto el alta nunca va a la vieja (503 si la tilde se apagó en el medio).
+- Vale también si además trae una pauta (el referido se le atribuye igual). El alta pública sigue sin vincular cuentas existentes (#248).
+- Auditado (correcciones aplicadas y con test, no re-auditadas). PWA v87. Test: `node scripts/test-referral-team.js`. No toca el motor.
+- **No arregla lo ya creado:** los referidos de equipos que nacieron bajo el General siguen ahí (`partnerTeam:'default'`); pasarlos es
+  "Traspasar jugador" en el panel de la plataforma + corregir `User.partnerTeam` (no hay botón: pendiente si el owner lo pide).
+- Conocido, sin cerrar: en los primeros ~8 s tras arrancar una instancia los equipos no están cargados ⇒ un referido puede nacer en General.
+
 ### #256 INCIDENTE: el PROXY de la JUGAYGANA vieja se quedó sin datos (2026-12-17 15:25 AR → seguía el 18 a las 15:30) + aviso
 
 Logs de AWS (2 instancias): desde el 17/12 18:25 UTC TODO login a la vieja contesta `HTTP 402 "Bandwidth limit reached. Please upgrade to

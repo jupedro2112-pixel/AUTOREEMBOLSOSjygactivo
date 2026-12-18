@@ -241,6 +241,8 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   (cargas / retiros de los no mudados, mudanza, lecturas). Ante "no encontrado" / "sin sesión" masivo, mirar primero el proxy. Hay aviso por Telegram.
 - **JUGAYGANA es flaky** (Cloudflare → responde HTML). Hay auto-retry + manejo de HTML
   en los clientes. No asumir respuestas inmediatas; reusar los clientes existentes.
+- **Referido de un equipo (#257):** el equipo de un jugador lo decide el INICIO de su username; el registro con el código de un cliente de un
+  equipo le antepone ese prefijo. Toda ruta que revise / cree el usuario en el registro usa el nombre FINAL (`_referralTeamUsername`), nunca el tipeado.
 - **Alta de un jugador desde el panel (#255):** toda ruta nueva de alta hecha por el personal llama a `_staffCreateOnPartner` ANTES de `User.create`
   y corta si falla (con la tilde `newUsersOnPartner` todo jugador nuevo nace en jugaygana.io; nada nuevo se crea en la JUGAYGANA vieja).
   Vincular una cuenta existente con saldo: solo el admin general. Test: `node scripts/test-staff-create-partner.js`.

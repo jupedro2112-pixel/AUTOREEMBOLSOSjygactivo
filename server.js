@@ -6305,25 +6305,78 @@ const publisherAdminMiddleware = (req, res, next) => {
 // ============================================
 
 // Verificar disponibilidad de username
+// ===== #257 REFERIDO DE UN EQUIPO =====
+// Un cliente que se registra con el código de referido de alguien de un EQUIPO se crea en jugaygana.io bajo ESE equipo (owner
+// 2026-12-18: "que todos los referidos se creen desde el agente que refirió", para que la venta quede en el equipo que la trajo).
+// Acá el equipo lo decide el INICIO del username (`plat.teamForUsername`), así que al usuario se le pone adelante el prefijo del
+// equipo del referidor (salvo que ya empiece con uno de ese equipo). Solo con "los nuevos se crean en jugaygana.io" prendido;
+// referidor sin equipo (General), bloqueado, o equipo sin key ⇒ como siempre. Lo que viene por pauta (campaña) no cambia.
+async function _referralTeamFor(referralCode) {
+  const code = referralCode ? String(referralCode).toUpperCase().trim() : '';
+  if (!code) return null;
+  if (!(await _newUsersOnPartner())) return null;
+  const ref = await User.findOne({ referralCode: code }).select('username partnerTeam isActive role').lean();
+  if (!ref || ref.isActive === false || ref.role !== 'user') return null; // solo un CLIENTE asigna equipo (el personal también tiene código)
+  const id = plat.teamOfUserDoc(ref);
+  if (!id || id === plat.DEFAULT_TEAM) return null;
+  const t = plat.getTeam(id);
+  if (!t || !t.key) return null;
+  const prefixes = (Array.isArray(t.prefixes) ? t.prefixes : []).map((p) => String(p || '').toLowerCase().trim()).filter((p) => /^[a-z0-9_]{1,12}$/.test(p));
+  if (!prefixes.length) return null;
+  // El prefijo que usa el propio referidor (con sus mayúsculas: "Tri", "Argen"); si su nombre no lleva ninguno, el primero del equipo.
+  const low = String(ref.username || '').toLowerCase();
+  const own = prefixes.filter((p) => low.startsWith(p)).sort((a, b) => b.length - a.length)[0];
+  const prefix = own ? String(ref.username).slice(0, own.length) : prefixes[0];
+  return { id, name: t.name, prefix, prefixes };
+}
+// Usuario final (puro: se calcula ANTES de gastar el SMS). Si ya empieza con un prefijo de ese equipo queda igual; si no,
+// prefijo + lo que escribió, recortado a 18. Si el resultado NO cae en ese equipo (otro equipo tiene un inicio más largo que
+// coincide), no se toca: mejor el General que el equipo equivocado.
+function _referralTeamUsername(username, rt) {
+  const u = String(username || '').trim();
+  if (!rt || !rt.prefix) return u;
+  const low = u.toLowerCase();
+  if ((rt.prefixes || []).some((p) => p && low.startsWith(p)) && plat.teamForUsername(u) === rt.id) return u;
+  // Primero el prefijo del referidor; si con ese cae en otro equipo, se prueban los demás prefijos del mismo equipo.
+  for (const p of [rt.prefix].concat(rt.prefixes || [])) {
+    const fin = p + u.slice(0, Math.max(0, 18 - p.length));
+    if (plat.teamForUsername(fin) === rt.id) return fin;
+  }
+  return u;
+}
+// ===== fin #257 REFERIDO DE UN EQUIPO =====
+
 app.get('/api/auth/check-username', authLimiter, async (req, res) => {
   try {
-    const { username } = req.query;
+    let { username } = req.query;
     
     if (!username || username.length < 3) {
       return res.json({ available: false, message: 'Usuario muy corto' });
     }
+    // #257: con el código de un referido de un EQUIPO se revisa el usuario como va a QUEDAR (con el prefijo del equipo).
+    let _finalNote = {};
+    try {
+      const _rt = await _referralTeamFor(req.query.ref);
+      if (_rt) {
+        const fin = _referralTeamUsername(username, _rt);
+        if (fin !== String(username).trim()) _finalNote = { finalUsername: fin };
+        username = fin;
+        if (!plat.isValidPartnerUsername(username)) return res.json(Object.assign({ available: false, message: 'Usá solo letras, números y guion bajo (3 a 18 caracteres).' }, _finalNote));
+      }
+    } catch (_) { _finalNote = {}; }
     
     // Buscar case-insensitive (camino rápido indexado + fallback)
     const localExists = await findUserByUsernameCI(username);
     
     if (localExists) {
-      return res.json({ available: false, message: 'Usuario ya registrado' });
+      return res.json(Object.assign({ available: false, message: 'Usuario ya registrado' }, _finalNote));
     }
     
     try {
       const jgUser = await jugaygana.getUserInfoByName(username);
       if (jgUser) {
         return res.json({ 
+          ..._finalNote,
           available: false, 
           message: 'Este nombre de usuario no está disponible. Intenta con otro nombre.'
         });
@@ -6333,6 +6386,7 @@ app.get('/api/auth/check-username', authLimiter, async (req, res) => {
     }
     
     res.json({ 
+      ..._finalNote,
       available: true, 
       message: 'Usuario disponible'
     });
@@ -7277,7 +7331,8 @@ app.post('/api/admin/dni-cbu/backfill', ..._dniCbuAdminMw, async (req, res) => {
 // Registro de usuario
 app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) => {
   try {
-    const { username, password, email, phone, referralCode, otpCode, campaignCode, utm, fbc, fbp, landingUrl } = req.body;
+    const { username: _typedUsername, password, email, phone, referralCode, otpCode, campaignCode, utm, fbc, fbp, landingUrl } = req.body;
+    let username = _typedUsername;
 
     if (!username || !password) {
       return res.status(400).json({ error: 'Usuario y contraseña requeridos' });
@@ -7295,6 +7350,18 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
     
     // #231: registro SÓLO CON INVITACIÓN (apagado de fábrica). Va ANTES del SMS para no gastar el código.
     { const _inv = await _inviteOnlyBlocks(referralCode, campaignCode); if (_inv) return res.status(403).json({ error: _inv, code: 'INVITE_ONLY' }); }
+
+    // #257: referido por alguien de un EQUIPO ⇒ el usuario lleva el prefijo de ese equipo (así se crea bajo SU agente en
+    // jugaygana.io). Se resuelve ANTES de verificar el SMS; si la base falla, el registro corta (no se crea en el equipo equivocado).
+    let _refTeam = null;
+    try { _refTeam = await _referralTeamFor(referralCode); } // también si además trae una pauta: el referido se le atribuye igual
+    catch (e) { return res.status(503).json({ error: 'No pudimos validar tu código de referido. Probá de nuevo en un minuto.' }); }
+    if (_refTeam) {
+      username = _referralTeamUsername(String(username), _refTeam);
+      if (!plat.isValidPartnerUsername(username)) {
+        return res.status(400).json({ error: `Con el código de tu referido tu usuario queda "${username}" y no se puede usar: solo letras, números y guion bajo (3 a 18 caracteres). Elegí otro.` });
+      }
+    }
 
     // #166 (owner 2026-09-18): el SMS vuelve a ser OBLIGATORIO para crear la cuenta.
     // Sin teléfono verificado no hay cuenta → un celular = una cuenta (phoneKey único
@@ -7355,6 +7422,8 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
     // Crear usuario en JUGAYGANA PRIMERO
     // #197: con "usuarios nuevos en la plataforma nueva" prendido, el alta va a jugaygana.io.
     const _regOnPartner = await _newUsersOnPartner();
+    // #257: con equipo resuelto el alta TIENE que ir a jugaygana.io (si la tilde se apagó en el medio, no se crea un usuario con prefijo en la vieja).
+    if (_refTeam && !_regOnPartner) return res.status(503).json({ error: 'No pudimos crear tu cuenta en este momento. Probá de nuevo en un minuto.' });
     if (_regOnPartner && !plat.isValidPartnerUsername(username)) {
       return res.status(400).json({ error: 'El usuario tiene que tener entre 3 y 18 caracteres: solo letras, números y guion bajo.' });
     }
@@ -7550,6 +7619,7 @@ app.post('/api/auth/register', authLimiter, registerIpLimiter, async (req, res) 
       user: {
         id: newUser.id,
         username: newUser.username,
+        usernameAssigned: newUser.username !== String(_typedUsername).trim(), // #257: le quedó otro usuario (prefijo del equipo)
         email: newUser.email,
         phone: newUser.phone,
         phoneVerified: newUser.phoneVerified === true,
@@ -9364,8 +9434,17 @@ app.post('/api/auth/send-register-otp', sensitiveLimiter, smsIpLimiter, async (r
     { const _inv = await _inviteOnlyBlocks(req.body.referralCode, req.body.campaignCode); if (_inv) return res.status(403).json({ error: _inv, code: 'INVITE_ONLY' }); }
 
     // Validar username si fue proporcionado
+    let _otpFinalUser = null; // #257: si el usuario va a quedar distinto, se le dice en el paso del código
     if (username) {
-      const existing = await findUserByUsernameCI(String(username).trim(), { lean: true });
+      // #257: con el código de un referido de un EQUIPO se revisa el usuario como va a QUEDAR (antes de gastar un SMS).
+      let _uFinal = String(username).trim();
+      const _rtO = await _referralTeamFor(req.body.referralCode);
+      if (_rtO) {
+        _uFinal = _referralTeamUsername(_uFinal, _rtO);
+        if (!plat.isValidPartnerUsername(_uFinal)) return res.status(400).json({ error: `Con el código de tu referido tu usuario queda "${_uFinal}" y no se puede usar: solo letras, números y guion bajo (3 a 18 caracteres). Elegí otro.` });
+      }
+      if (_uFinal !== String(username).trim()) _otpFinalUser = _uFinal;
+      const existing = await findUserByUsernameCI(_uFinal, { lean: true });
       if (existing) {
         return res.status(400).json({ error: 'El nombre de usuario ya está en uso' });
       }
@@ -9398,6 +9477,7 @@ app.post('/api/auth/send-register-otp', sensitiveLimiter, smsIpLimiter, async (r
       success: true,
       pendingVerification: true,
       phone: maskedPhone,
+      ...(_otpFinalUser ? { finalUsername: _otpFinalUser } : {}),
       message: 'Te enviamos un código SMS al número indicado'
     });
   } catch (error) {

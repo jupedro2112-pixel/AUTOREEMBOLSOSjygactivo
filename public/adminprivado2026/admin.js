@@ -16733,7 +16733,7 @@ function mudProbeTeam() {
     if (!u) { out.textContent = ''; return; }
     let best = null, len = 0;
     ((_mudState && _mudState.teams) || []).forEach(t => (t.prefixes || []).forEach(p => { if (p.length > len && u.startsWith(p)) { best = t; len = p.length; } }));
-    out.textContent = '→ ' + (best ? best.name : 'General (key general)') + (/^[a-z0-9_]{3,18}$/.test(u) ? '' : ' · ⚠️ ese nombre no es válido en jugaygana.io');
+    out.textContent = '→ ' + (best ? best.name : 'General (key general)') + (/^[a-z0-9_]{3,18}$/.test(u) ? '' : (/^[a-z0-9_.-]{3,30}$/.test(u) ? ' · ⚠️ nombre fuera de la regla del manual: se prueba al mudar' : ' · ⚠️ ese nombre no es válido en jugaygana.io'));
 }
 window.mudRenderTeams = mudRenderTeams; window.mudEditTeam = mudEditTeam; window.mudSaveTeam = mudSaveTeam;
 window.mudDeleteTeam = mudDeleteTeam; window.mudResumeTeam = mudResumeTeam; window.mudProbeTeam = mudProbeTeam;

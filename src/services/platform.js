@@ -277,6 +277,11 @@ async function saveMigrationConfig(patch, by) {
 /** true si la plataforma nueva está configurada (URL + key). */
 function partnerEnabled() { return girox.isEnabled(); }
 function isValidPartnerUsername(u) { return PARTNER_USERNAME_RE.test(String(u || '')); }
+// #254: nombres fuera de la regla del MANUAL (punto, guion, hasta 30) que igual se le PRUEBAN a jugaygana.io al mudar: su panel
+// deja crear con punto. Si la plataforma lo rechaza queda frenado (sin mover plata: la creación va antes del retiro) y no se
+// le vuelve a preguntar por 6 h (el libro `held` es la memoria: vale entre instancias), salvo "Mudar ahora".
+const PARTNER_USERNAME_TRY_RE = /^[A-Za-z0-9_.-]{3,30}$/;
+const NAME_REJECT_MS = 6 * 60 * 60 * 1000;
 
 // ------------------------------------------------------------
 // Ruteo por usuario
@@ -1182,8 +1187,9 @@ async function migrateUser(userId, opts = {}) {
     // #226 (H2): fase `check` pero con un retiro ya anotado (libro reseteado por la carrera del motor anterior) ⇒ a una persona.
     if (_isResetAfterWithdraw(prev)) { const hr = await _healResetBook(prev); if (hr) return hr; }
     if (prev.status === 'held' && !force) {
-      const autoRetry = prev.reason === 'not_in_new' || prev.reason === 'cap' || prev.reason === 'team_no_key';
-      if (!autoRetry || age < HELD_RETRY_MS) return { touched: false, status: 'held', reason: prev.reason };
+      const nameRetry = prev.reason === 'invalid_username' && PARTNER_USERNAME_TRY_RE.test(String(user.username || '')); // #254
+      const autoRetry = nameRetry || prev.reason === 'not_in_new' || prev.reason === 'cap' || prev.reason === 'team_no_key';
+      if (!autoRetry || age < (nameRetry ? NAME_REJECT_MS : HELD_RETRY_MS)) return { touched: false, status: 'held', reason: prev.reason };
     }
     // #226 (N1-i): con MEMORIA pendiente no se espera el backoff largo — cada minuto que el usuario sigue operando en la vieja es
     // plata que puede quedar tapando un retiro que aterriza tarde. Solo la espera corta `_wdFailWaitMs` (el cortacorriente de
@@ -1205,9 +1211,10 @@ async function migrateUser(userId, opts = {}) {
   // #226 (regla 4): el libro NACE con latido y con su estado explícito (nunca hay un `running` sin `lockedAt`).
   const bookNew = () => ({ id: uuidv4(), userId, username: user.username, startedAt: new Date(), status: 'running', phase: 'check', lockedAt: new Date() });
 
-  if (!isValidPartnerUsername(user.username)) {
+  const oddName = !isValidPartnerUsername(user.username); // #254: fuera de la regla del manual
+  if (oddName && !PARTNER_USERNAME_TRY_RE.test(String(user.username || ''))) {
     await PlatformMigration.updateOne({ userId }, { $setOnInsert: bookNew() }, { upsert: true });
-    return _hold(user, 'invalid_username', 'El username no cumple la regla de jugaygana.io (3 a 18 caracteres, solo letras, números y guion bajo)', null);
+    return _hold(user, 'invalid_username', 'El username no se puede usar en jugaygana.io (3 a 30 caracteres, solo letras, números, punto, guion y guion bajo)', null);
   }
 
   // Equipo (API key) con el que se crea / opera este usuario en la nueva.
@@ -1250,6 +1257,11 @@ async function migrateUser(userId, opts = {}) {
 
     // 2) ¿Existe en la plataforma nueva?
     const lk = await girox.lookupPlayer(user.username);
+    if (lk.state === 'error' && oddName && [400, 422].includes(Number(lk.httpStatus))) { // #254: la plataforma no acepta ni buscar ese nombre
+      _apiOk();
+      const det = `jugaygana.io no acepta ese nombre (al buscarlo): ${girox.errToString(lk.error)}`.slice(0, 300);
+      return await _hold(user, 'invalid_username', det, null, ctx);
+    }
     if (lk.state === 'error') { _apiFail('jugaygana.io'); return await _failSoft(user, `jugaygana.io no respondió al buscar al jugador: ${girox.errToString(lk.error)}`, null, ctx); }
     _apiOk();
     let newBalance = 0;
@@ -1260,13 +1272,31 @@ async function migrateUser(userId, opts = {}) {
       // Se crea en SU equipo (la key la elige keyResolver por el inicio del username), con una
       // clave provisoria: la real se replica en su próximo inicio de sesión y entra por el botón.
       const pass = 'M' + uuidv4().replace(/-/g, '').slice(0, 14);
-      const cr = await girox.createPlatformUser({ username: user.username, password: pass });
+      const cr = await girox.createPlatformUser({ username: user.username, password: pass, loose: oddName });
       if (!cr.success) {
+        // #254: nombre fuera de la regla del manual y la plataforma contestó un rechazo de validación: queda frenado con SU
+        // respuesta (un 422 que nombra al username puede ser "formato no válido" o "ya existe": se muestra tal cual).
+        if (oddName && (cr.code === 'invalid_username' || [400, 422].includes(Number(cr.httpStatus)))) {
+          const det = `jugaygana.io rechazó crear ese nombre: ${girox.errToString(cr.error)}`.slice(0, 300);
+          return await _hold(user, 'invalid_username', det,
+            `🔤 Mudanza de @${user.username} FRENADA: jugaygana.io no dejó crear ese nombre (${girox.errToString(cr.error)}). No se movió nada. Si el nombre ya existe ahí en otro equipo, movelo desde el panel de la plataforma.`.slice(0, 600), ctx);
+        }
         if (cr.alreadyExists) {
           return await _hold(user, 'foreign', `El nombre ya existe en jugaygana.io fuera del equipo ${teamName(team)}: esa key no lo ve`,
             `🧭 Mudanza de @${user.username} FRENADA: ese nombre ya existe en jugaygana.io pero fuera del equipo ${teamName(team)} (esa key no lo ve). Revisá a qué equipo pertenece o movelo desde el panel de la plataforma.`, ctx);
         }
         return await _failSoft(user, `No se pudo crear en jugaygana.io: ${girox.errToString(cr.error)}`, null, ctx);
+      }
+      // #254 (auditoría H1): la creación manda el nombre en el cuerpo y TODO lo demás (carga, sesión, clave) en la dirección.
+      // Antes de retirar un peso de la vieja se comprueba que la plataforma devuelve a ESE jugador con ESE nombre.
+      if (oddName) {
+        const lk2 = await girox.lookupPlayer(user.username);
+        const got = lk2.state === 'found' ? String((lk2.player && lk2.player.username) || user.username) : null;
+        if (lk2.state === 'error' && ![400, 422].includes(Number(lk2.httpStatus))) { _apiFail('jugaygana.io'); return await _failSoft(user, `jugaygana.io no respondió al comprobar al jugador recién creado: ${girox.errToString(lk2.error)}`, null, ctx); }
+        if (got === null || got.toLowerCase() !== String(user.username).toLowerCase()) {
+          return await _hold(user, 'invalid_username', `jugaygana.io lo creó pero no lo devuelve con ese nombre (${got === null ? 'no lo encuentra' : 'lo guardó como ' + got})`.slice(0, 300),
+            `🔤 Mudanza de @${user.username} FRENADA: jugaygana.io lo creó pero no lo devuelve con ese nombre (${got === null ? 'no lo encuentra' : 'lo guardó como ' + got}). No se movió nada. Revisalo en el panel de la plataforma.`, ctx);
+        }
       }
     } else {
       newBalance = Number(lk.player.balance) || 0;

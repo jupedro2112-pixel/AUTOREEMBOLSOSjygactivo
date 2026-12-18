@@ -1530,6 +1530,77 @@ async function cfg(patch) { await plat.saveMigrationConfig(patch, 'test'); }
     }
   }
 
+  // ── #254: un nombre con punto se le PRUEBA a jugaygana.io (antes se frenaba sin preguntar) ──
+  {
+    console.log('\n#254 nombres con punto');
+    await cfg({ mode: 'all', paused: false, pausedTeams: {}, capARS: 200000, createMissing: true, lockOldAccount: false });
+    const _cr = girox.createPlatformUser; let looseSeen = null, creates = 0;
+    // (a) la plataforma lo acepta ⇒ se muda con su plata
+    girox.createPlatformUser = async (a) => { creates++; looseSeen = a.loose; return _cr(a); };
+    addUser('VIP.02', 500, false);
+    let r = await plat.migrateUser('id-VIP.02');
+    ok(r.touched === true && U('VIP.02').platform === 'partner' && looseSeen === true && neu.bal['VIP.02'] === 500 && !old.bal['VIP.02'], '#254: nombre con punto aceptado por la plataforma ⇒ se muda con su saldo');
+    // (b) la plataforma lo rechaza ⇒ frenado, sin tocar la plata, con SU respuesta
+    girox.createPlatformUser = async () => { creates++; return { success: false, error: 'username format is invalid', code: 'validation_error', httpStatus: 422, alreadyExists: true }; };
+    addUser('no.va', 700, false);
+    const w0 = old.calls.filter((c) => c[0] === 'withdraw').length;
+    r = await plat.migrateUser('id-no.va');
+    let bk = PM.rows.find((x) => x.userId === 'id-no.va');
+    ok(r.status === 'held' && r.reason === 'invalid_username' && old.bal['no.va'] === 700 && old.calls.filter((c) => c[0] === 'withdraw').length === w0 && U('no.va').platformMigrating !== true && U('no.va').platform !== 'partner', '#254: rechazado ⇒ frenado, sin retiro y sin candado');
+    ok(bk && /rechazó crear ese nombre: username format is invalid/.test(bk.lastError || ''), '#254: el motivo es lo que contestó la plataforma');
+    // (c) no se le vuelve a preguntar hasta las 6 h (lo recuerda el LIBRO); "Mudar ahora" sí
+    const c0 = creates;
+    r = await plat.migrateUser('id-no.va');
+    ok(r.status === 'held' && creates === c0, '#254: rechazado hace poco ⇒ no se vuelve a preguntar');
+    bk.updatedAt = new Date(Date.now() - 5 * 3600 * 1000);
+    r = await plat.migrateUser('id-no.va');
+    ok(r.status === 'held' && creates === c0, '#254: a las 5 h todavía no');
+    bk = PM.rows.find((x) => x.userId === 'id-no.va'); bk.updatedAt = new Date(Date.now() - 7 * 3600 * 1000);
+    r = await plat.migrateUser('id-no.va');
+    ok(r.status === 'held' && creates === c0 + 1, '#254: pasadas 6 h se le vuelve a preguntar una vez');
+    r = await plat.migrateUser('id-no.va', { force: true });
+    ok(r.status === 'held' && creates === c0 + 2, '#254: "Mudar ahora" vuelve a preguntar');
+    // (c2) libro frenado por la versión ANTERIOR (nunca se le preguntó a la plataforma) ⇒ se muda solo
+    girox.createPlatformUser = async (a) => { creates++; return _cr(a); };
+    addUser('viejo.01', 300, false);
+    PM.rows.push({ id: 'bk-viejo', userId: 'id-viejo.01', username: 'viejo.01', status: 'held', phase: 'check', reason: 'invalid_username', updatedAt: new Date(Date.now() - 48 * 3600 * 1000), startedAt: new Date(Date.now() - 48 * 3600 * 1000) });
+    r = await plat.migrateUser('id-viejo.01');
+    ok(r.touched === true && neu.bal['viejo.01'] === 300, '#254: un frenado de la versión anterior se vuelve a probar y se muda');
+    // (c3) un nombre que ni se prueba (espacio / signo) sigue frenado y nunca se reintenta solo
+    addUser('ma lo!', 100, false);
+    PM.rows.push({ id: 'bk-malo', userId: 'id-ma lo!', username: 'ma lo!', status: 'held', phase: 'check', reason: 'invalid_username', updatedAt: new Date(Date.now() - 48 * 3600 * 1000) });
+    const c1 = creates; r = await plat.migrateUser('id-ma lo!');
+    ok(r.status === 'held' && creates === c1 && old.bal['ma lo!'] === 100, '#254: un nombre imposible no se prueba');
+    // (c4) H1: la plataforma lo crea pero después no lo devuelve con ese nombre ⇒ frenado SIN retirar
+    const _lkH = girox.lookupPlayer;
+    girox.createPlatformUser = async () => ({ success: true });
+    addUser('se.pierde', 900, false);
+    let wH = old.calls.filter((c) => c[0] === 'withdraw').length;
+    r = await plat.migrateUser('id-se.pierde');
+    ok(r.status === 'held' && r.reason === 'invalid_username' && old.bal['se.pierde'] === 900 && old.calls.filter((c) => c[0] === 'withdraw').length === wH && U('se.pierde').platformMigrating !== true, '#254 H1: creado pero no aparece ⇒ frenado, no se retira');
+    let nLk = 0; girox.lookupPlayer = async (u) => (u === 'Otro.Nom' ? (nLk++ === 0 ? { state: 'not_found' } : { state: 'found', player: { username: 'otronom', balance: 0 } }) : _lkH(u));
+    addUser('Otro.Nom', 900, false);
+    r = await plat.migrateUser('id-Otro.Nom');
+    ok(r.status === 'held' && old.bal['Otro.Nom'] === 900 && /lo guardó como otronom/.test((PM.rows.find((x) => x.userId === 'id-Otro.Nom') || {}).lastError || ''), '#254 H1: guardado con otro nombre ⇒ frenado, no se retira');
+    // (c5) la plataforma no acepta ni buscarlo
+    girox.lookupPlayer = async (u) => (u === 'ni.busca' ? { state: 'error', error: 'invalid username', httpStatus: 422 } : _lkH(u));
+    addUser('ni.busca', 200, false);
+    r = await plat.migrateUser('id-ni.busca');
+    ok(r.status === 'held' && r.reason === 'invalid_username' && old.bal['ni.busca'] === 200 && U('ni.busca').platformMigrating !== true, '#254: rechazo al buscar ⇒ frenado');
+    girox.lookupPlayer = _lkH;
+    // (d) un fallo que NO es rechazo del nombre (caída) no lo frena como nombre inválido
+    girox.createPlatformUser = async () => ({ success: false, error: 'timeout', httpStatus: null });
+    addUser('cae.da', 100, false);
+    r = await plat.migrateUser('id-cae.da');
+    ok(r.status === 'failed' && old.bal['cae.da'] === 100, '#254: plataforma caída ⇒ fallo común, se reintenta después');
+    // (e) nombre normal: se sigue mandando sin `loose`
+    girox.createPlatformUser = async (a) => { looseSeen = a.loose; return _cr(a); };
+    addUser('normal_254', 50, false);
+    r = await plat.migrateUser('id-normal_254');
+    ok(r.touched === true && looseSeen === false, '#254: un nombre normal no cambia');
+    girox.createPlatformUser = _cr;
+  }
+
   console.log(fails ? `\n❌ ${fails} fallas` : '\n✅ Todo OK');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

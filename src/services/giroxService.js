@@ -649,8 +649,9 @@ setInterval(() => {
  * Crea un jugador en 1girox. POST /players
  * @returns { success, player } | { success:false, error, code, alreadyExists? }
  */
-async function createPlatformUser({ username, password }) {
-  const check = validateUsername(username);
+async function createPlatformUser({ username, password, loose }) {
+  // #254: `loose` (solo la mudanza) manda igual un nombre fuera de la regla del manual (punto, guion, hasta 30): decide la plataforma.
+  const check = (loose === true && /^[A-Za-z0-9_.-]{3,30}$/.test(String(username || ''))) ? { valid: true } : validateUsername(username);
   if (!check.valid) {
     return { success: false, error: `Usuario inválido para la plataforma: ${check.reason}`, code: 'invalid_username' };
   }
@@ -671,7 +672,7 @@ async function createPlatformUser({ username, password }) {
   // Username ya tomado → la API lo devuelve como 422 de validación. Lo tratamos como
   // "ya existe" (no es un error para syncUserToPlatform).
   if (r.httpStatus === 422 && /username/i.test(JSON.stringify(r.body || {}))) {
-    return { success: false, error: r.error, code: 'username_taken', alreadyExists: true };
+    return { success: false, error: r.error, code: 'username_taken', alreadyExists: true, httpStatus: 422 };
   }
   return { success: false, error: r.error, code: r.code, httpStatus: r.httpStatus };
 }
@@ -1056,7 +1057,7 @@ async function depositToUser(username, amount, description = '', reference = nul
     // Contraseña random: acá no tenemos la del usuario. No lo deja afuera (al casino
     // se entra por SSO) y la real se sincroniza en su próximo login.
     const provisional = crypto.randomBytes(12).toString('base64url');
-    const created = await createPlatformUser({ username, password: provisional });
+    const created = await createPlatformUser({ username, password: provisional, loose: true }); // #254: un mudado con punto en el nombre
     if (created.success || created.alreadyExists) {
       r = await _request({
         method: 'post',

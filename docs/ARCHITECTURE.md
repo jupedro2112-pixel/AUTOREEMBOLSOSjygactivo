@@ -904,7 +904,8 @@ en el gemelo, y §15 de `CONOCIMIENTO-EN-PRODUCCION.md` con lo medido en jugayga
 2. Candado atómico (`findOneAndUpdate` sobre `platformMigrating`); uno colgado se pisa a los 10 min. El libro nace `running` +
    `phase:'check'` + `lockedAt` (latido) en el mismo upsert (#226): no existe un `running` sin latido.
 3. Equipo por inicio (sin key → `held:team_no_key`). `lookupPlayer` en la nueva con esa key: no existe → se CREA con clave provisoria
-   (`createMissing`, default; apagado → `held:not_in_new`); nombre tomado con otra key → `held:foreign`; saldo ≥ $1 →
+   (`createMissing`, default; apagado → `held:not_in_new`); nombre tomado con otra key → `held:foreign`; nombre fuera de la regla del manual (punto, guion, hasta 30 — #254) → se prueba igual, se
+   re-busca tras crearlo y un rechazo / nombre distinto → `held:invalid_username` (reintento cada 6 h), siempre antes del retiro; saldo ≥ $1 →
    `held:new_has_balance`. Confirmado que existe → `User.partnerTeam` queda fijo.
 4. Saldo en la vieja; mayor al tope → `held:cap` + Telegram.
 5. Se persiste `phase:'withdrawing'` con una escritura CONDICIONAL a `running`+`check` (#226: el que no matchea NO retira) y recién

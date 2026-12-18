@@ -4,9 +4,24 @@
 > commit por commit está en `git log --oneline`. Esto captura decisiones, umbrales de
 > negocio y pendientes que NO se ven leyendo el código.
 >
-> **Última actualización: 2026-12-16**
+> **Última actualización: 2026-12-18**
 
 ## Sesión 2026-12-16
+
+### #254 Mudanza: los nombres con punto / guion se le PRUEBAN a jugaygana.io (2026-12-18) — TOCA EL MOTOR
+
+Un encargado mostró `VIPCARGAS.02` frenada por "nombre no válido" y el owner avisó que el panel de jugaygana.io SÍ deja crear con punto.
+El freno era NUESTRO (regla del manual de la API, 3–18 `[A-Za-z0-9_]`), anterior a preguntarle nada a la plataforma. Ahora, solo en la mudanza:
+- Un nombre `^[A-Za-z0-9_.-]{3,30}$` sigue de largo: se busca y, si no existe, se crea con `createPlatformUser({ loose:true })`.
+- Rechazo 400/422 (al buscar o al crear) ⇒ `held:invalid_username` con la respuesta de la plataforma + aviso. Todo en fase `check`: antes del retiro.
+- Recién creado se vuelve a buscar: si la plataforma no lo devuelve con ESE nombre ⇒ frenado, no se retira (la carga va con el nombre en la dirección).
+- Un `held:invalid_username` con nombre probable se reintenta solo cada 6 h (`NAME_REJECT_MS`, lo recuerda el libro) cuando el usuario abre la app
+  o carga; los frenados por la versión anterior se prueban en su próximo disparo. "Mudar ahora" pregunta siempre.
+- La creación al vuelo de `girox.depositToUser` también va con `loose`.
+- NO cambió: el registro público directo en jugaygana.io sigue pidiendo 3–18 sin punto (`server.js`, `_regOnPartner`).
+- **No comprobado contra la plataforma real:** si la API acepta el punto y si carga / sesión / clave funcionan con ese nombre. Probar primero con
+  UN usuario con punto y saldo chico por "Mudar ahora". Auditado (hallazgos corregidos y con test; no re-auditado). Test: `node scripts/test-platform-migration.js`.
+- **Desplegar como cambio de MOTOR** (pausar → esperar → todo de una → revisar → reanudar; ver CLAUDE.md).
 
 ### 👥 Registro compartido: lista de quiénes usan el mismo comprobante en varias apps (2026-12-17)
 

@@ -239,6 +239,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `require()`. Por eso hay lazy getters en `src/middlewares/auth.js` y rutas.
 - **JUGAYGANA es flaky** (Cloudflare → responde HTML). Hay auto-retry + manejo de HTML
   en los clientes. No asumir respuestas inmediatas; reusar los clientes existentes.
+- **Alta de un jugador desde el panel (#255):** toda ruta nueva de alta hecha por el personal llama a `_staffCreateOnPartner` ANTES de `User.create`
+  y corta si falla (con la tilde `newUsersOnPartner` todo jugador nuevo nace en jugaygana.io; nada nuevo se crea en la JUGAYGANA vieja).
+  Vincular una cuenta existente con saldo: solo el admin general. Test: `node scripts/test-staff-create-partner.js`.
 - **Alta pública = nunca vincular (#248, réplica #279c de BUFFALOGIROX):** un alta sin staff que recibe `alreadyExists` de la plataforma
   (JUGAYGANA vieja o jugaygana.io) rechaza ANTES de crear nada local; vincular sin la clave del jugador = robarle la cuenta. Solo vinculan
   el login (tras validar la clave) y las altas del panel. Test: `node scripts/test-signup-no-link.js`.

@@ -8,6 +8,26 @@
 
 ## Sesión 2026-12-16
 
+### #255 Todo usuario NUEVO nace en jugaygana.io: también los del panel y los de publicistas (2026-12-18)
+
+Pedido del owner ("que todo lo nuevo salga de jugaygana.io"). La tilde `newUsersOnPartner` solo valía para el registro público; las altas del
+personal (`POST /api/users`, `POST /api/admin/users`, `POST /api/admin/publisher-admin/create-user`) creaban en la JUGAYGANA vieja en segundo
+plano, y si fallaba quedaba un usuario local sin cuenta en ninguna plataforma (los "Usuario no encontrado" de 🚚 Mudanza).
+- `_staffCreateOnPartner(username, password, { link, by })` (server.js): crea PRIMERO en jugaygana.io (key del equipo por inicio del nombre) y
+  recién después el `User`, que nace `platform:'partner'`. Si la plataforma no lo crea, no se crea nada. Tilde apagada ⇒ alta de siempre.
+- Nombre que ya existe ahí: el admin general lo vincula si la key de su equipo lo ve; cualquier otro rol (y el publicista) solo si está vacío
+  (sin saldo, bono, reclamable ni promocional) — cubre el reintento de un alta a medias sin dejar tomar una cuenta con saldo. Queda en el log.
+- Con la tilde prendida el personal ya no puede crear nombres con punto, guion o más de 18 caracteres (jugaygana.io los rechaza, ver #254).
+- El jugador de un publicista ya NO cuelga de su sub-agente de la vieja (`campaign.jugayganaUsername`): va al equipo por inicio del nombre o,
+  sin coincidencia, a la key general. La atribución en la app no cambia.
+- Auditado. Test: `node scripts/test-staff-create-partner.js`. No toca el motor.
+- **PENDIENTE (ya existía, hallado por el auditor) — los usuarios a medias que YA están:** `platform:'jugaygana'` sin cuenta en la vieja
+  (`jugayganaSyncStatus` `pending` / `error`, sin `jugayganaUserId`). La mudanza no los pasa ("Usuario no encontrado", reintenta sin fin) y en su
+  primera carga `jugaygana.depositToUser` los CREA en la vieja con clave `asd123` (`jugaygana.js` ~L1074 / ~L1277). Arreglo propuesto: en
+  `migrateUser`, si la vieja confirma que no existe (tri-estado, `lookupUserOrError`) y ya existe en la nueva ⇒ pasarlo a `partner` sin mover
+  plata. Toca el MOTOR: esperar el OK del owner. También sin cerrar: `_loadPartnerCredentials` pisa la tabla de equipos con `[]` si falla la
+  lectura de la config (hasta 30 s un alta puede ir a la key general o a la vieja).
+
 ### #254 Mudanza: los nombres con punto / guion se le PRUEBAN a jugaygana.io (2026-12-18) — TOCA EL MOTOR
 
 Un encargado mostró `VIPCARGAS.02` frenada por "nombre no válido" y el owner avisó que el panel de jugaygana.io SÍ deja crear con punto.

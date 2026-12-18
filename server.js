@@ -8956,6 +8956,43 @@ async function _newUsersOnPartner() {
   } catch (_) { return false; }
 }
 
+// #255: alta de un JUGADOR hecha por el personal (panel admin o publicista) con "los nuevos se crean en jugaygana.io" prendido.
+// Se crea PRIMERO en la plataforma (con la key del equipo que le toca por el inicio del nombre) y recién después en la app:
+// si la plataforma no lo crea, no queda un usuario a medias. `{ on:false }` = tilde apagada ⇒ el alta de siempre (JUGAYGANA vieja).
+// Nombre que ya existe en jugaygana.io: `link:'any'` (admin) lo vincula si la key de su equipo lo ve; `link:'empty'` (publicista)
+// solo si además está en $0 (cubre el reintento de un alta que quedó a medias, sin dejarle tomar una cuenta con saldo).
+async function _staffCreateOnPartner(username, password, opts = {}) {
+  if (!(await _newUsersOnPartner())) return { on: false };
+  if (!plat.isValidPartnerUsername(username)) {
+    return { on: true, ok: false, status: 400, error: 'En jugaygana.io el usuario tiene que tener entre 3 y 18 caracteres: solo letras, números y guion bajo (sin punto ni guion).' };
+  }
+  const base = () => ({ platform: 'partner', platformMigratedAt: new Date(), partnerTeam: plat.teamForUsername(username), jugayganaSyncStatus: 'not_applicable' });
+  let pr;
+  try { pr = await girox.createPlatformUser({ username, password }); }
+  catch (e) { pr = { success: false, error: e && e.message, httpStatus: null }; }
+  if (pr && pr.success) return { on: true, ok: true, fields: Object.assign(base(), { partnerPasswordSynced: true }) };
+  if (pr && pr.alreadyExists) {
+    let lk = null;
+    try { lk = await girox.lookupPlayer(username); } catch (_) { lk = { state: 'error' }; }
+    if (lk && lk.state === 'error') return { on: true, ok: false, status: 503, error: 'jugaygana.io no está respondiendo. No se creó nada: probá de nuevo en 1-2 minutos.' };
+    const pl = (lk && lk.state === 'found' && lk.player) || null;
+    const bal = lk && lk.state === 'found' ? (Number(pl && pl.balance) || 0) : null;
+    // "vacío" = sin saldo, sin bono trabado, sin nada por reclamar y sin saldo promocional
+    const empty = bal !== null && [bal, pl && pl.bonusLocked, pl && pl.claimableTotal, pl && pl.wager, pl && pl.locked].every((v) => !(Number(v) >= 1));
+    if (bal !== null && (opts.link === 'any' || (opts.link === 'empty' && empty))) {
+      logger.warn(`[alta-personal] ${opts.by || '?'} VINCULÓ a ${username}, que ya existía en jugaygana.io (saldo ${bal})`);
+      // La clave elegida se replica en su próximo inicio de sesión (partnerPasswordSynced:false).
+      return { on: true, ok: true, linked: true, fields: Object.assign(base(), { partnerPasswordSynced: false }) };
+    }
+    return { on: true, ok: false, status: 400, error: bal === null
+      ? 'Ese nombre ya está tomado en jugaygana.io y la key de su equipo no lo ve (¿está bajo otro agente?). Elegí otro nombre o traspasá a ese jugador al agente de su equipo.'
+      : 'Ese nombre ya existe en jugaygana.io. Elegí otro nombre.' };
+  }
+  const st = pr ? pr.httpStatus : null;
+  if (st == null || st === 429 || st >= 500) return { on: true, ok: false, status: 503, error: 'jugaygana.io no respondió. El usuario NO quedó creado en la app: probá de nuevo en 1-2 minutos con el mismo nombre.' };
+  return { on: true, ok: false, status: 400, error: `jugaygana.io no dejó crear el usuario: ${girox.errToString(pr.error)}`.slice(0, 300) };
+}
+
 // Lo que necesita la PWA para el botón del casino: si este usuario ya entra con link directo.
 app.get('/api/platform/info', authMiddleware, async (req, res) => {
   try {
@@ -11423,6 +11460,10 @@ app.post('/api/users', authMiddleware, adminMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'El usuario ya existe' });
     }
     
+    // #255: con "los nuevos en jugaygana.io" prendido, el jugador se crea primero ahí (si falla, no se crea nada acá).
+    const _pp = role === 'user' ? await _staffCreateOnPartner(username, password, { link: req.user.role === 'admin' ? 'any' : 'empty', by: req.user.username }) : { on: false }; // #236: vincular una cuenta con saldo, solo el admin general
+    if (_pp.on && !_pp.ok) return res.status(_pp.status).json({ error: _pp.error });
+
     const userId = uuidv4();
     
     const newUser = await User.create({
@@ -11439,7 +11480,8 @@ app.post('/api/users', authMiddleware, adminMiddleware, async (req, res) => {
       isActive: true,
       jugayganaUserId: null,
       jugayganaUsername: null,
-      jugayganaSyncStatus: role === 'user' ? 'pending' : 'not_applicable'
+      jugayganaSyncStatus: role === 'user' ? 'pending' : 'not_applicable',
+      ...(_pp.on ? _pp.fields : {})
     });
 
     // NO creamos ChatStatus acá: se crea recién cuando el usuario ingresa
@@ -11447,7 +11489,7 @@ app.post('/api/users', authMiddleware, adminMiddleware, async (req, res) => {
     // usuarios que nunca entraron.
 
     // Sincronizar con JUGAYGANA solo si es usuario normal
-    if (role === 'user') {
+    if (role === 'user' && !_pp.on) {
       jugaygana.syncUserToPlatform({
         username: newUser.username,
         password: password
@@ -17850,6 +17892,11 @@ app.post('/api/admin/publisher-admin/create-user', authMiddleware, publisherAdmi
       return res.status(400).json({ error: 'El usuario ya existe' });
     }
 
+    // #255: con "los nuevos en jugaygana.io" prendido, el jugador se crea primero ahí, en el equipo que le toca por el inicio
+    // del nombre (si falla, no se crea nada acá). Ya no pasa por el sub-agente del publicista en la JUGAYGANA vieja.
+    const _pp = await _staffCreateOnPartner(username, password, { link: 'empty', by: employee.username });
+    if (_pp.on && !_pp.ok) return res.status(_pp.status).json({ error: _pp.error });
+
     const newUserId = uuidv4();
     const newUser = await User.create({
       id: newUserId,
@@ -17872,7 +17919,8 @@ app.post('/api/admin/publisher-admin/create-user', authMiddleware, publisherAdmi
       acquiredAt: new Date(),
       createdByEmployeeId: employee.id,
       createdByEmployeeUsername: employee.username,
-      acquisitionInfluencer: chosenInfluencer
+      acquisitionInfluencer: chosenInfluencer,
+      ...(_pp.on ? _pp.fields : {})
     });
 
     // NO creamos ChatStatus acá. Si lo hiciéramos, el usuario aparecería como
@@ -17886,7 +17934,7 @@ app.post('/api/admin/publisher-admin/create-user', authMiddleware, publisherAdmi
     // en la jerarquía de JUGAYGANA (y la comisión la cobre quien debe).
     // Si la campaña no tiene creds configuradas, fallback al cliente master
     // (comportamiento legacy / idéntico al de POST /api/users).
-    (async () => {
+    (_pp.on ? async () => {} : async () => {
       try {
         const hasPubCreds = !!(campaign.jugayganaUsername);
         if (hasPubCreds) {
@@ -24231,6 +24279,10 @@ app.post('/api/admin/users', authMiddleware, adminMiddleware, async (req, res) =
       return res.status(400).json({ error: 'El usuario ya existe' });
     }
     
+    // #255: con "los nuevos en jugaygana.io" prendido, el jugador se crea primero ahí (si falla, no se crea nada acá).
+    const _pp = role === 'user' ? await _staffCreateOnPartner(username, password, { link: req.user.role === 'admin' ? 'any' : 'empty', by: req.user.username }) : { on: false }; // #236: vincular una cuenta con saldo, solo el admin general
+    if (_pp.on && !_pp.ok) return res.status(_pp.status).json({ error: _pp.error });
+
     const userId = uuidv4();
     
     const newUser = await User.create({
@@ -24247,7 +24299,8 @@ app.post('/api/admin/users', authMiddleware, adminMiddleware, async (req, res) =
       isActive: true,
       jugayganaUserId: null,
       jugayganaUsername: null,
-      jugayganaSyncStatus: role === 'user' ? 'pending' : 'not_applicable'
+      jugayganaSyncStatus: role === 'user' ? 'pending' : 'not_applicable',
+      ...(_pp.on ? _pp.fields : {})
     });
     
     // NO creamos ChatStatus acá (ver nota en publisher-admin/create-user):

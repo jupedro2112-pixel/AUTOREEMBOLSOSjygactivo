@@ -907,6 +907,8 @@ en el gemelo, y §15 de `CONOCIMIENTO-EN-PRODUCCION.md` con lo medido en jugayga
    (`createMissing`, default; apagado → `held:not_in_new`); nombre tomado con otra key → `held:foreign`; nombre fuera de la regla del manual (punto, guion, hasta 30 — #254) → se prueba igual, se
    re-busca tras crearlo y un rechazo / nombre distinto → `held:invalid_username` (reintento cada 6 h), siempre antes del retiro; saldo ≥ $1 →
    `held:new_has_balance`. Confirmado que existe → `User.partnerTeam` queda fijo.
+   **Altas con `newUsersOnPartner` (#255):** registro público Y altas del personal (`_staffCreateOnPartner`: panel admin y publicistas) crean
+   primero en jugaygana.io y el `User` nace `platform:'partner'`; nunca queda un usuario local sin plataforma.
 4. Saldo en la vieja; mayor al tope → `held:cap` + Telegram.
 5. Se persiste `phase:'withdrawing'` con una escritura CONDICIONAL a `running`+`check` (#226: el que no matchea NO retira) y recién
    ahí se retira todo en la vieja (`strictUnclear`: una respuesta 200 que no es ni éxito ni rechazo explícito se verifica por saldo

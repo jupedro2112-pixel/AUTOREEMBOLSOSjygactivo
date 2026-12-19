@@ -10,6 +10,8 @@ const schema = new mongoose.Schema({
   agent: { type: String, default: null },             // quién contestó (si vino de un agente)
   count: { type: Number, default: 1 },                // veces que apareció la misma pregunta
   uses: { type: Number, default: 0 },                 // veces que el bot contestó con esta
+  autoChecked: { type: Boolean, default: false },      // #260c: la revisión automática ya la miró (no se vuelve a gastar IA)
+  autoNote: { type: String, default: '' },             // qué dijo la revisión automática
   reviewedBy: { type: String, default: null },
   reviewedAt: { type: Date, default: null }
 }, { timestamps: true });

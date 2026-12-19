@@ -18491,20 +18491,22 @@ async function loadSupportBot() {
         set('sbMode', c.mode); set('sbName', c.agentName); set('sbWaitMin', c.waitMin); set('sbWaitMax', c.waitMax); set('sbPause', c.pauseHours);
         set('sbHandoffPause', c.handoffPauseMin); set('sbMax', c.aiMaxReplies); set('sbMute', c.muteHours); set('sbExtra', c.extraInfo || '');
         const ck = document.getElementById('sbClose'); if (ck) ck.checked = c.closeOnReply !== false;
+        const ca = document.getElementById('sbAuto'); if (ca) ca.checked = c.autoApprove === true;
         const names = { 'claude-haiku-5-5': 'Haiku 5.5 (la más barata) — recomendada', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5 (la más cara)' };
         const sel = document.getElementById('sbModel');
         if (sel) { sel.innerHTML = (j.models || []).map((m) => '<option value="' + escapeHtml(m) + '">' + escapeHtml(names[m] || m) + '</option>').join(''); sel.value = c.model; }
         st.innerHTML = (c.mode === 'reply' ? '<b style="color:#4ade80">🟢 RESPONDIENDO a los clientes</b>' : '<b style="color:#fbbf24">🟡 Modo APRENDIZAJE: no le escribe a nadie</b>')
             + ' · ' + (j.aiAvailable ? (j.aiDown ? '<span style="color:#f87171">IA en pausa (sin saldo o clave rechazada)</span>' : 'IA con clave') : '<span style="color:#f87171">IA SIN clave (Config privada → IA de comprobantes)</span>')
             + ' · para aprobar: <b>' + (j.pending || 0) + '</b> · aprobadas: <b>' + (j.approved || 0) + '</b>';
-        const rows = (j.stats || []).map((s) => '<tr><td>' + escapeHtml(s.day) + '</td><td>' + (s.seen || 0) + '</td><td>' + (s.ai || 0) + '</td><td>' + (s.learned || 0) + '</td><td>' + (s.handoffs || 0) + '</td><td>' + (s.skipped || 0) + '</td><td>' + (s.errors || 0) + '</td><td>' + (s.sent || 0) + '</td><td>' + (s.agentPairs || 0) + '</td><td>US$ ' + ((s.costMicro || 0) / 1e6).toFixed(3) + '</td></tr>').join('');
-        document.getElementById('sbStats').innerHTML = rows ? '<div style="overflow:auto"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Día</th><th>Mensajes mirados</th><th>IA</th><th>Aprendidas</th><th>A una persona</th><th>No intervino</th><th>Errores</th><th>Enviados al cliente</th><th>Respuestas de agentes</th><th>Costo IA</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : 'Todavía no hay datos.';
+        const rows = (j.stats || []).map((s) => '<tr><td>' + escapeHtml(s.day) + '</td><td>' + (s.seen || 0) + '</td><td>' + (s.ai || 0) + '</td><td>' + (s.learned || 0) + '</td><td>' + (s.handoffs || 0) + '</td><td>' + (s.skipped || 0) + '</td><td>' + (s.errors || 0) + '</td><td>' + (s.sent || 0) + '</td><td>' + (s.agentPairs || 0) + '</td><td>' + (s.autoApproved || 0) + '</td><td>US$ ' + ((s.costMicro || 0) / 1e6).toFixed(3) + '</td></tr>').join('');
+        document.getElementById('sbStats').innerHTML = rows ? '<div style="overflow:auto"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Día</th><th>Mensajes mirados</th><th>IA</th><th>Aprendidas</th><th>A una persona</th><th>No intervino</th><th>Errores</th><th>Enviados al cliente</th><th>Respuestas de agentes</th><th>Aprobadas solas</th><th>Costo IA</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : 'Todavía no hay datos.';
         loadSupportBotLearned(); loadSupportBotLog();
     } catch (e) { st.innerHTML = '<span style="color:#f87171">No se pudo cargar: ' + escapeHtml(e.message) + '</span>'; }
 }
 async function saveSupportBot() {
     const v = (id) => (document.getElementById(id) || {}).value;
-    const body = { mode: v('sbMode'), agentName: v('sbName'), model: v('sbModel'), waitMin: v('sbWaitMin'), waitMax: v('sbWaitMax'), pauseHours: v('sbPause'), handoffPauseMin: v('sbHandoffPause'), aiMaxReplies: v('sbMax'), muteHours: v('sbMute'), extraInfo: v('sbExtra'), closeOnReply: !!(document.getElementById('sbClose') || {}).checked };
+    const body = { mode: v('sbMode'), agentName: v('sbName'), model: v('sbModel'), waitMin: v('sbWaitMin'), waitMax: v('sbWaitMax'), pauseHours: v('sbPause'), handoffPauseMin: v('sbHandoffPause'), aiMaxReplies: v('sbMax'), muteHours: v('sbMute'), extraInfo: v('sbExtra'), closeOnReply: !!(document.getElementById('sbClose') || {}).checked, autoApprove: !!(document.getElementById('sbAuto') || {}).checked };
+    if (body.autoApprove && (!_sbData || !(_sbData.config || {}).autoApprove) && !confirm('Vas a dejar que lo aprendido de los agentes se apruebe SOLO (lo revisa la IA). Nadie más lo va a controlar antes de que el bot lo use. ¿Seguro?')) return;
     if (body.mode === 'reply' && (!_sbData || (_sbData.config || {}).mode !== 'reply') && !confirm('Vas a pasar a modo RESPONDER: desde ahora el bot le va a escribir a los clientes. ¿Seguro?')) return;
     try {
         const r = await authFetch('/api/admin/support-bot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json();
@@ -18531,7 +18533,7 @@ async function loadSupportBotLearned() {
         if (!_sbLearn.length) { box.textContent = 'Nada por acá.'; return; }
         const src = { agent: '👤 agente', ai: '🤖 IA', manual: '✍️ a mano' };
         box.innerHTML = _sbLearn.map((it, i) => '<div style="border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;margin-bottom:8px;font-size:.85rem">'
-            + '<div style="color:#94a3b8;font-size:.75rem">' + escapeHtml(src[it.source] || it.source) + (it.agent ? ' (' + escapeHtml(it.agent) + ')' : '') + ' · apareció ' + (it.count || 1) + ' vez/veces' + (it.uses ? ' · usada ' + it.uses : '') + '</div>'
+            + '<div style="color:#94a3b8;font-size:.75rem">' + escapeHtml(src[it.source] || it.source) + (it.agent ? ' (' + escapeHtml(it.agent) + ')' : '') + ' · apareció ' + (it.count || 1) + ' vez/veces' + (it.uses ? ' · usada ' + it.uses : '') + (it.autoNote ? ' · 🤖 ' + escapeHtml(it.autoNote) : '') + '</div>'
             + '<div style="margin-top:4px">Pregunta<br><input class="form-input" style="width:100%" maxlength="300" data-sb-q="' + i + '" value="' + escapeHtml(it.question) + '"></div>'
             + '<div style="margin-top:4px">Respuesta<br><textarea class="form-input" style="width:100%" rows="2" maxlength="800" data-sb-a="' + i + '">' + escapeHtml(it.answer) + '</textarea></div>'
             + '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">'

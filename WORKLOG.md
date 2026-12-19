@@ -49,6 +49,15 @@ sepa derive a una persona; que el cliente no sepa que es un bot, que tarde unos 
   pedido ahora dice: hablar como una persona común, sin frases de call center, NO presentarse ni decir el nombre salvo que pregunten con
   quién hablan; sin nombre cargado (o "Soporte") no tiene nombre propio. "Probar" usa el nombre / IA / texto extra escritos en el
   formulario aunque no estén guardados (el owner había escrito "Carla" sin guardar). Confirmado: la llamada a la IA real funciona.
+- **#260c APROBACIÓN AUTOMÁTICA (pedido del owner 19/12: "quiero que corra solo, no chequear… que aprenda netamente con las respuestas
+  del agente").** Tilde nueva en 🤖 Soporte con IA → "Aprobar solo lo aprendido" (`Config['supportBot'].autoApprove`, APAGADA de
+  fábrica, pide confirmación). Con ella: una candidata pendiente de un AGENTE cuya pregunta apareció 2 veces (`SB_AUTO_MIN_COUNT`) va
+  UNA vez a `supportBot.judgeLearned` (la IA decide si sirve para CUALQUIER cliente y devuelve el texto listo); si aprueba y pasa
+  `learnIsSafe` + no es reclamo ⇒ `approved` (`reviewedBy:'revisión automática (IA)'`, `autoNote`). Lo que propone la IA (`source:'ai'`)
+  nunca se aprueba solo; la respuesta de un agente reemplaza a una pendiente de la IA o a una que la revisión descartó (hasta 5 veces).
+  Cola llena con la tilde: se borran las 50 pendientes más viejas. Las 15 aprobadas más usadas viajan además a la IA como "así contesta
+  el equipo" (`_sbFacts.teamAnswers`). Riesgo que el owner aceptó: nadie controla lo que se aprueba; el freno es la IA + los filtros.
+  NO auditado todavía al subirlo.
 - Sin corregir (conocido): un agente que escribe en el mismo segundo que el bot produce dos respuestas; "escribiendo…" puede quedar pegado
   si el proceso muere justo ahí; los avisos `system` (p. ej. comisión de referidos) callan al bot 2 h de más; el informe de demoras
   muestra "Soporte con IA" como un agente.

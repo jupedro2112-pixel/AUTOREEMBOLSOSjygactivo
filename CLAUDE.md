@@ -316,7 +316,8 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   en el chat: no tocarle plata ni estados de cargas / retiros / comprobantes. Todo mensaje suyo sale por `_sbSend` (relee la llave sin
   memoria y corta si escribió una persona o el cliente de nuevo) y todo pase a una persona por `_sbHandoff` (el chat queda ABIERTO). No
   aflojar sin el owner: reclamo / plata ⇒ persona; nada con CBU, link, teléfono ni @ sale ni se aprueba (`textIsSafe`); lo aprendido se usa
-  solo `approved`; si le preguntan en serio si es un bot, no lo niega; con un comprobante esperando, un retiro sin terminar o un pase sin
+  solo `approved` (lo aprueba una persona, o la revisión automática `_sbAutoReview` si el owner prendió la tilde `autoApprove`, #260c:
+  solo respuestas de AGENTES, nunca lo que propone la IA, y siempre pasando `judgeLearned` + `learnIsSafe`); si le preguntan en serio si es un bot, no lo niega; con un comprobante esperando, un retiro sin terminar o un pase sin
   atender no contesta ni cierra el chat (`_sbPendingForHuman`). Toda ruta / evento nuevo que le entregue mensajes al CLIENTE pasa por
   `_sbPublicMsg` (no le viaja la marca del bot). Un mensaje nuevo de "persona del equipo" que no sea de un rol del
   panel tiene que entrar en `_sbHumanQuery`, o el bot contesta encima. No renombrar `// ===== #260 SOPORTE CON IA` / su `fin`. Es un PILOTO
@@ -445,6 +446,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **Soporte con IA sin revisión (owner, 2026-12-19):** "quiero q corra solo, no chequear ni desp corroborar, q aprenda con las respuestas
+  del agente y aprenda netamente con eso". Por eso existe la tilde "Aprobar solo lo aprendido" (apagada de fábrica; la prende él). No
+  quitarla ni volver a exigir aprobación a mano con la tilde prendida; tampoco aflojar los filtros de esa revisión sin que lo pida.
 - **Todo lo de BANCO / CBU se activa desde 🏛️ Bancos — Configuración (owner, 2026-12-15):** "quiero que todo lo que sea BANCO, CBU,
   etc. se active desde BANCOS CONFIGURACION así está todo separado correctamente". Una llave o tarjeta nueva de banco / CBU va en esa
   sección (llaves: sumar a `featureFlags.BANK_KEYS`, bloque "🔌 Funciones de banco"), nunca en COMANDOS. Hoy: CBU por DNI, PEPEPAY (#245) y el registro compartido (#251). Excepción pedida por el owner: la carga sin comprobante (#252) va en COMANDOS.

@@ -1895,6 +1895,12 @@ Guardas duras de `reply` (además de las de arriba): comprobante esperando, reti
 `_sbPendingForHuman` (pase del bot sin atender; imagen de 24 h posterior a la última persona y sin carga después) ⇒ no contesta ni cierra.
 Topes: `_sbAiBudget` (día: `dailyAiMax`; 15 por cliente por hora, por instancia), `SB_PENDING_MAX` 500.
 
+**Aprobación automática (#260c, `autoApprove`, apagada de fábrica):** `_sbLearnSave` → `_sbAutoReview(id)` cuando una pendiente de
+`source:'agent'` llega a `count >= SB_AUTO_MIN_COUNT` (2). Turno entre instancias: `autoChecked` se marca antes de llamar a
+`supportBot.judgeLearned` (prompt estricto + `learnIsSafe` + `isComplaint` en código). Aprobada ⇒ `status:'approved'` con el texto que
+devolvió la IA. Rechazada ⇒ sigue pendiente con `autoNote`. Fallo de la IA ⇒ `autoChecked:false` (se reintenta en la próxima aparición).
+Las aprobadas más usadas van al prompt (`teamAnswers`).
+
 Trampas: el bot NO es un agente (`_isAgentMsg` lo excluye: ni auditoría ni encuesta) y su frase de espera (`metadata.kind:'handoff'`)
 no cuenta como respuesta. Al cliente el mensaje le viaja por `_sbPublicMsg` (sin `senderId:'support-bot'` ni `metadata`): toda ruta o
 evento NUEVO que le entregue mensajes al cliente tiene que pasar por ahí. Lo aprendido solo se usa `approved`; `_sbLearnSave` nunca pisa

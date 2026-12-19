@@ -17,6 +17,13 @@ plataforma). Pidió "que haga la prueba y vea que rechaza". `_staffCreateOnPartn
 el log. El registro PÚBLICO del cliente sigue con la regla estricta local (no se tocó). No toca el motor. Test: `node scripts/test-staff-create-partner.js` (24 OK).
 Sin auditor (cambio de 3 líneas en un alta que ya cortaba ante cualquier rechazo de la plataforma).
 
+### Estado de la mudanza al 2026-12-19
+- #258, #259 y #259b DESPLEGADOS en producción (AWS) el 18/12.
+- Los 18 frenados por punto en el nombre: el owner los creó A MANO en el panel de jugaygana.io y los mudó con "Mudar ahora" — todos mudados.
+- Pedido a soporte de jugaygana.io (enviado por el owner, sin respuesta aún): que `POST /players` acepte el punto como su panel. Si lo
+  habilitan no hay que tocar la app (`loose:true` ya manda el nombre tal cual).
+- Sin respuesta del owner: el tope local de 30/min hacia jugaygana.io que se satura (`rate_limited_local`).
+
 ### #259b El rechazo por el punto ya no se confunde con "ese nombre ya está tomado" (2026-12-18)
 
 Probado por el owner en producción: crear `prueba.santi` desde el panel dio "Ese nombre ya está tomado en jugaygana.io y la key de su equipo

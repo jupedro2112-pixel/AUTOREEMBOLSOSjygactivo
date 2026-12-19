@@ -13,7 +13,10 @@ const schema = new mongoose.Schema({
   sent: { type: Number, default: 0 },        // mensajes que salieron al cliente
   aiCalls: { type: Number, default: 0 },
   costMicro: { type: Number, default: 0 },   // US$ × 1.000.000
-  autoApproved: { type: Number, default: 0 },  // #260c: aprendidas que se aprobaron solas
+  autoApproved: { type: Number, default: 0 },
+  judgeCalls: { type: Number, default: 0 },    // #260d: revisiones automáticas hechas
+  cbu: { type: Number, default: 0 },           // veces que mandó (o habría mandado) el CBU
+  unknown: { type: Number, default: 0 },       // consultas que no supo y dejó para una persona  // #260c: aprendidas que se aprobaron solas
   agentPairs: { type: Number, default: 0 }   // respuestas de agentes guardadas para aprender
 });
 module.exports = mongoose.models.SupportBotStat || mongoose.model('SupportBotStat', schema);

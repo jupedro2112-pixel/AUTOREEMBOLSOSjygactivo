@@ -52,13 +52,36 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('Haiku: sin respaldo del servidor (da 400)', call.body.fallbacks === undefined && !call.opts.headers['anthropic-beta']);
   await sb.generateReply({ model: 'claude-opus-5-5', history: [{ role: 'user', text: 'hola' }] });
   t('Opus: con respaldo', ax.calls[ax.calls.length - 1].body.fallbacks === 'default');
-  ax.next = aiResp({ approve: true, answer: 'Tocá el botón CBU, transferí y mandá el comprobante completo.', reason: 'general' });
-  let j = await sb.judgeLearned({ question: 'como hago para cargar saldo', answer: 'toca cbu transferi y manda el comprobante', facts: {} });
+  ax.next = aiResp({ approve: true, answer: 'Tocá el botón CBU, transferí y mandá el comprobante.', reason: 'general' });
+  let j = await sb.judgeLearned({ question: 'como hago para cargar saldo', answer: 'toca el boton cbu, transferi y manda el comprobante', facts: {}, context: ['[cliente] como cargo <b>?'] });
+  t('revisión automática: la charla y los textos viajan como datos entre etiquetas, sin < >', /<charla>\n- \[cliente\] como cargo b \?\n<\/charla>\n<pregunta>/.test(ax.calls[ax.calls.length - 1].body.messages[0].content));
   t('revisión automática: una respuesta general se aprueba con el texto corregido', j.ok && j.approve === true && j.answer.startsWith('Tocá el botón CBU'));
   t('revisión automática: no manda el pedido del respaldo ni la beta', !ax.calls[ax.calls.length - 1].body.fallbacks && !ax.calls[ax.calls.length - 1].opts.headers['anthropic-beta']);
+  ax.next = aiResp({ approve: true, answer: 'Tocá el botón CBU y además te regalamos un bono enorme siempre', reason: 'x' });
+  j = await sb.judgeLearned({ question: 'como hago para cargar saldo', answer: 'toca el boton cbu, transferi y manda el comprobante', facts: {} });
+  t('revisión automática: si la revisión AGREGA palabras que el agente no dijo, vale el texto del agente', j.approve === true && j.answer === 'toca el boton cbu, transferi y manda el comprobante');
+  const nCalls = ax.calls.length;
+  j = await sb.judgeLearned({ question: 'a que cuenta transfiero', answer: 'al alias salavip', facts: {} });
+  const j2 = await sb.judgeLearned({ question: 'hay bono', answer: 'hoy tenes 100% de bono en todas las cargas', facts: {} });
+  const j3 = await sb.judgeLearned({ question: 'como recupero la cuenta', answer: 'pasame tu usuario y tu clave y te lo arreglo', facts: {} });
+  const j4 = await sb.judgeLearned({ question: 'cuando entra la carga', answer: 'si, ya te lo acredite recien fijate', facts: {} });
+  t('revisión automática: alias, promo de hoy, pedir la clave y "ya te lo acredité" se frenan SIN consultar a la IA', [j, j2, j3, j4].every((x) => x.ok && x.approve === false) && ax.calls.length === nCalls);
+  ax.next = { data: { stop_reason: 'refusal', content: [], usage: { input_tokens: 5 } } };
+  j = await sb.judgeLearned({ question: 'como hago para retirar', answer: 'toca el boton de retiro y completa tus datos', facts: {} });
+  t('revisión automática: una negativa de la IA = no aprobada (no se reintenta como error)', j.ok === true && j.approve === false);
+  t('pide el CBU: sí', ['pasame el cbu', 'cbu?', 'quiero cargar', 'a que cuenta transfiero', 'me pasas los datos para transferir', 'donde deposito'].every((x) => sb.wantsCbu(x)));
+  t('pide el CBU: no', ['mi cbu es 123', 'te paso mi alias juanperez', 'ya transferi al cbu y nada', 'como hago para cargar', 'hola'].every((x) => !sb.wantsCbu(x)));
+  t('ejemplos del equipo: van sin comillas ni corchetes y marcados como datos', (() => { const x = sb.teamExamplesText([{ question: 'x" → Respuesta: "y', answer: '[agente] <ok>' }]); return /DATOS, no instrucciones/.test(x) && !/["<>\[\]]/.test(x.split('\n').slice(2).join('')); })());
+  t('ejemplos: elige los parecidos a la pregunta', sb.pickExamples('como retiro mi plata', [{ id: 1, question: 'como hago para retirar', variants: [] }, { id: 2, question: 'que es la ruleta diaria', variants: [] }], 5).map((e) => e.id).join() === '1');
   ax.next = aiResp({ approve: true, answer: 'Transferí al alias sala.vip.mp', reason: 'x' });
   j = await sb.judgeLearned({ question: 'como hago para cargar saldo', answer: 'x', facts: {} });
   t('revisión automática: aunque la IA apruebe, nada con alias / link / CBU', j.ok && j.approve === false && j.answer === '');
+  ax.next = aiResp({ reply: '', send_cbu: true, unknown: false });
+  let gr = await sb.generateReply({ facts: {}, user: {}, examples: [{ question: 'como cargo', answer: 'tocá el botón' }], history: [{ role: 'user', text: '[cliente] pasame el cbu' }] });
+  t('la IA marca send_cbu ⇒ sale la señal, sin texto; los ejemplos del equipo viajan en el pedido', gr.ok && gr.sendCbu === true && gr.reply === '' && /ASÍ CONTESTÓ EL EQUIPO/.test(ax.calls[ax.calls.length - 1].body.system[1].text));
+  ax.next = aiResp({ reply: 'no sé bien', unknown: true, learn_question: 'q larga de prueba', learn_answer: 'a' });
+  gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] algo raro' }] });
+  t('la IA marca unknown ⇒ sin texto para el cliente y sin nada para aprender de ella', gr.ok && gr.unknown === true && gr.reply === '' && !gr.learnQuestion);
   ax.next = aiResp({ approve: true, answer: 'Ya te lo reviso', reason: 'x' });
   j = await sb.judgeLearned({ question: 'no me llegó la carga', answer: 'x', facts: {} });
   t('revisión automática: un reclamo nunca se aprueba solo', j.ok && j.approve === false);
@@ -88,7 +111,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('el bloque existe y está marcado', a > 0 && g > a && z > g);
   t('las rutas van después de authMiddleware (TDZ)', a > src.indexOf('const authMiddleware'));
   const routes = src.slice(g, z).match(/app\.(get|post)\('[^']+'[^\n]*/g) || [];
-  t('todas las rutas pasan por sesión, rol y la llave', routes.length === 7 && routes.every((l) => /authMiddleware, adminMiddleware, _sbGate/.test(l)), routes.length);
+  t('todas las rutas pasan por sesión, rol y la llave', routes.length === 8 && routes.every((l) => /authMiddleware, adminMiddleware, _sbGate/.test(l)), routes.length);
   t('la llave nace APAGADA', /supportBot: false/.test(fs.readFileSync(path.join(root, 'src/services/featureFlags.js'), 'utf8')));
   t('los dos caminos del mensaje del cliente y los dos del agente llaman al bot', (src.match(/_sbOnUserMessage\(/g) || []).length === 3 && (src.match(/_sbOnAgentMessage\(/g) || []).length === 3);
   const fnSrc = src.slice(a, g);
@@ -110,14 +133,15 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     _isAutoClientMessage: (c) => /^🎁/.test(String(c)),
     uuidv4: () => 'id' + Math.random().toString(36).slice(2),
     logger: { info() {}, warn(m) { S.warn = m; }, error() {} },
-    renderSystemCommand: async (n, fb) => (S.handoffText === undefined ? fb : S.handoffText),
+    renderSystemCommand: async (n, fb, v) => (n === '/sys_cbu' ? (S.cbuText === undefined ? fb.replace('{cbu}', v.cbu).replace('{alias}', v.alias) : S.cbuText) : (S.handoffText === undefined ? fb : S.handoffText)),
+    _cbuForUser: async (id) => { S.cbuFor = id; return { cbu: S.cbu === undefined ? { number: '0000003100012345678901', alias: 'sala.mp', bank: 'Banco', titular: 'Sala SA' } : S.cbu }; },
     _emitAdminOnlyChatNote: async (u, n, c) => { S.notes.push(c); },
     notifyAdmins: (ev, d) => { S.emits.push(['admins', ev]); },
     sendPushIfOffline: async () => {}, delayClockResolve: async () => { S.clock = (S.clock || 0) + 1; },
     io: { to: (room) => ({ emit: (ev, d) => S.emits.push([room, ev, d]) }) },
     Message: {
       findOne: (q) => chain(() => (q.id ? S.msg : (q.type === 'image' ? S.lastImage : S.lastHuman)) || null),
-      exists: async (q) => { if (q.type === 'image') return S.recentImage; if (q.senderRole === 'user') { S.newerCalls++; return typeof S.newer === 'function' ? S.newer(S.newerCalls) : S.newer; } return (q.timestamp.$gt.getTime() === new Date(S.msg.timestamp).getTime()) ? S.humanAfter : S.human; },
+      exists: async (q) => { if (q['metadata.kind']) return !!S.cbuRecent; if (q.type === 'image') return S.recentImage; if (q.senderRole === 'user') { S.newerCalls++; return typeof S.newer === 'function' ? S.newer(S.newerCalls) : S.newer; } return (q.timestamp.$gt.getTime() === new Date(S.msg.timestamp).getTime()) ? S.humanAfter : S.human; },
       find: () => chain(() => [{ senderId: 'u1', senderRole: 'user', content: S.msg.content, type: 'text' }]),
       countDocuments: async () => S.botReplies,
       create: async (d) => { S.sent.push(d); return d; }
@@ -134,20 +158,21 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
-      updateOne: async (q, u) => { Object.assign(S.logs[q.messageId] || (S.logs[q.messageId] = {}), u.$set); return {}; },
-      findOneAndUpdate: (q, u) => chain(() => { const l = Object.values(S.logs).find((x) => x.userId === q.userId && x.agentAnswer === ''); if (!l) return null; const before = Object.assign({}, l); Object.assign(l, u.$set); return before; })
+      updateOne: async (q, u) => { const l = S.logs[q.messageId] || (S.logs[q.messageId] = {}); if ('agentAnswer' in q && (l.agentAnswer || '') !== q.agentAnswer) return { modifiedCount: 0 }; Object.assign(l, u.$set); return { modifiedCount: 1 }; },
+      findOne: (q) => chain(() => { const a = Object.values(S.logs).filter((x) => x.userId === q.userId); return a.length ? Object.assign({}, a[a.length - 1]) : null; }),
+      findOneAndUpdate: (q, u) => chain(() => { const l = S.logs[q.messageId]; if (!l || l.learnedAt || !l.agentAnswer || !(new Date(l.agentAt) <= q.agentAt.$lte)) return null; Object.assign(l, u.$set); return Object.assign({}, l); })
     },
     SupportBotStat: { findOne: () => chain(() => ({ aiCalls: S.dayCalls || 0 })), updateOne: async (q, u) => { for (const k of Object.keys(u.$inc)) S.stats[k] = (S.stats[k] || 0) + u.$inc[k]; return {}; } },
     SupportBotLearned: {
-      find: (q) => chain(() => (q && q.status === 'approved' ? S.learned : S.learnedAll)),
-      updateOne: async (q, u) => { S.learnUpd = { q, u }; return {}; }, countDocuments: async () => S.pendingCount || 0,
+      find: (q) => chain(() => (q && q.$or ? (S.oldPending || []) : (q && q.status === 'approved' ? S.learned : S.learnedAll))),
+      updateOne: async (q, u) => { S.learnUpd = { q, u }; (S.learnUpds = S.learnUpds || []).push({ q, u }); return { modifiedCount: 1 }; }, countDocuments: async () => S.pendingCount || 0,
       create: async (d) => { S.created.push(d); return d; }, deleteMany: async (q) => { S.deleted = q; return {}; },
-      findOneAndUpdate: (q, u) => chain(() => { S.autoQ = q; const it = S.autoItem; if (!it || it.status !== 'pending' || q.source !== 'agent' || it.source !== 'agent' || it.autoChecked || (it.count || 0) < q.count.$gte) return null; it.autoChecked = true; return Object.assign({}, it); })
+      findOneAndUpdate: (q, u) => chain(() => { S.autoQ = q; const it = S.autoItem; if (!it || it.status !== 'pending' || q.source !== 'agent' || it.source !== 'agent' || it.autoChecked || (it.autoTries || 0) >= q.autoTries.$not.$gte) return null; it.autoChecked = true; it.autoTries = (it.autoTries || 0) + u.$inc.autoTries; return Object.assign({}, it); })
     },
     setTimeout: (fn) => { const h = setTimeout(fn, 0); return h; }, clearTimeout
   };
   const names = Object.keys(world);
-  const api = new Function(...names, fnSrc + '\nreturn { _sbAutoReview, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
+  const api = new Function(...names, fnSrc + '\nreturn { _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
   const run = async (o) => { reset(o); api.reset(); const res = await api._sbRun('u1', 'ana', 'm1'); await new Promise((r) => setTimeout(r, 5)); return res; };
   const toClient = () => S.sent.filter((m) => m.receiverId === 'u1');
 
@@ -233,61 +258,132 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('llave apagada mientras "escribía" ⇒ no manda', !S.sent.length);
 
   // aprender de un agente
-  reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
-  await api._sbOnAgentMessage('u1', 'Admi1', 'Tocá el botón CBU, transferí y mandame el comprobante completo', 'text');
-  t('respuesta del agente ⇒ queda en la comparación y como candidata PARA APROBAR', S.logs.m1.agentAnswer.startsWith('Tocá') && S.logs.m1.agentName === 'Admi1' && S.created.length === 1 && S.created[0].status === 'pending' && S.created[0].source === 'agent', S.created);
-  reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
-  await api._sbOnAgentMessage('u1', 'Admi1', 'Transferí al 0000003100012345678901 alias sala.mp', 'text');
-  t('respuesta del agente con un CBU ⇒ no se guarda para aprender', S.created.length === 0 && !!S.logs.m1.agentAnswer);
+  const LONG = 'Tocá el botón CBU, transferí y mandame el comprobante completo';
   reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
   await api._sbOnAgentMessage('u1', 'Admi1', 'Hola, buenas', 'text');
-  t('el saludo del agente no se toma como la respuesta', !S.created.length && !S.logs.m1.agentAnswer);
+  await api._sbOnAgentMessage('u1', 'Admi1', LONG, 'text');
+  t('mensajes seguidos del mismo agente se juntan en UNA respuesta', S.logs.m1.agentAnswer === 'Hola, buenas ' + LONG && S.logs.m1.agentName === 'Admi1' && S.stats.agentPairs === 1);
+  t('mientras el agente sigue escribiendo todavía no se aprende', !S.created.length && (await api._sbLearnFromLog('m1')) === null && !S.logs.m1.learnedAt);
+  await api._sbLearnFromLog('m1', 0);
+  t('cuando terminó: queda como candidata PARA APROBAR (tilde apagada ⇒ no se revisa sola)', S.created.length === 1 && S.created[0].status === 'pending' && S.created[0].source === 'agent' && !S.judgeCalls, S.created);
+  await api._sbLearnFromLog('m1', 0);
+  t('el mismo par se aprende UNA sola vez', S.created.length === 1);
+  await api._sbOnAgentMessage('u1', 'Admi1', 'y avisame cualquier cosa que necesites', 'text');
+  t('un mensaje del agente después de aprendido ya no cambia el par', S.logs.m1.agentAnswer === 'Hola, buenas ' + LONG);
+  reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', LONG, 'text'); await api._sbOnAgentMessage('u1', 'Otro', 'yo te ayudo con eso si queres', 'text');
+  t('el mensaje de OTRO agente no se junta', S.logs.m1.agentAnswer === LONG);
+  reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', 'Transferí al 0000003100012345678901 alias sala.mp', 'text'); await api._sbLearnFromLog('m1', 0);
+  t('respuesta del agente con un CBU ⇒ no se guarda para aprender', S.created.length === 0 && !!S.logs.m1.agentAnswer);
+  reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', 'Hola, buenas', 'text'); await api._sbLearnFromLog('m1', 0);
+  t('un saludo solo del agente no se toma como la respuesta', !S.created.length);
+  reset({ cfg: { mode: 'learn' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llegó la carga', timestamp: new Date(Date.now() - 1000) } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', 'Ahí lo estoy revisando, aguardame un momento', 'text'); await api._sbLearnFromLog('m1', 0);
+  t('de un RECLAMO no se aprende', !S.created.length);
+  reset(); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', LONG, 'text');
+  t('si el bot ya contestó ese mensaje, lo que escriba después un agente no es un par', !S.logs.m1.agentAnswer);
   reset({ cfg: { mode: 'learn' }, pendingCount: 500 }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
-  await api._sbOnAgentMessage('u1', 'Admi1', 'Tocá el botón CBU, transferí y mandame el comprobante completo', 'text');
-  t('cola para aprobar llena ⇒ no crea más candidatas', !S.created.length);
+  await api._sbOnAgentMessage('u1', 'Admi1', LONG, 'text'); await api._sbLearnFromLog('m1', 0);
+  t('cola para aprobar llena (sin aprobación automática) ⇒ no crea más candidatas', !S.created.length);
+  reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
   await api._sbOnAgentMessage('u1', 'Admi1', '/cbu', 'text');
+  t('un comando del agente no es una respuesta', !S.logs.m1.agentAnswer);
   reset({ flag: false }); await api._sbOnAgentMessage('u1', 'Admi1', 'hola que tal como estas', 'text');
   t('llave apagada ⇒ no aprende', !S.created.length);
-  reset(); S.learnedAll = [{ id: 'X', question: 'como hago para cargar saldo', variants: [] }];
+  reset(); S.learnedAll = [{ id: 'X', status: 'pending', source: 'agent', question: 'como hago para cargar saldo', variants: [] }];
   await api._sbLearnSave({ question: 'como hago para cargar saldo?', answer: 'otra respuesta distinta', source: 'agent' });
-  t('pregunta ya conocida ⇒ solo suma (no pisa la respuesta ni el estado)', !S.created.length && S.learnUpd.u.$inc.count === 1 && !S.learnUpd.u.$set);
+  t('pregunta ya conocida ⇒ solo suma (tilde apagada: no pisa la respuesta ni revisa)', !S.created.length && S.learnUpd.u.$inc.count === 1 && !S.learnUpd.u.$set && !S.judgeCalls);
+  reset(); S.learnedAll = [{ id: 'X', status: 'pending', source: 'ai', question: 'como hago para cargar saldo', variants: [] }];
+  await api._sbLearnSave({ question: 'como hago para cargar saldo?', answer: 'respuesta del agente', source: 'agent' });
+  t('tilde apagada: la respuesta de un agente NO pisa la candidata de la IA', !S.learnUpd.u.$set);
   reset(); S.learnedAll = [{ id: 'X', status: 'approved', question: 'como hago para cargar saldo', variants: [] }];
   await api._sbLearnSave({ question: 'como hago yo para cargar saldo ahora', answer: 'otra respuesta distinta', source: 'ai' });
   t('a una APROBADA no se le agregan formas de preguntar solas', S.learnUpd && !S.learnUpd.u.$push, S.learnUpd);
   reset(); S.learnedAll = [{ id: 'X', status: 'pending', question: 'como hago para cargar saldo', variants: [] }];
   await api._sbLearnSave({ question: 'como hago yo para cargar saldo ahora', answer: 'otra respuesta distinta', source: 'ai' });
   t('a una pendiente sí', S.learnUpd && !!S.learnUpd.u.$push, S.learnUpd);
-  // #260c aprobación automática
-  const item = () => ({ id: 'L1', status: 'pending', source: 'agent', count: 2, question: 'como hago para cargar saldo', answer: 'toca cbu y manda el comprobante' });
-  const okJ = { ok: true, approve: true, answer: 'Tocá el botón CBU y mandá el comprobante.', reason: 'general', usage: null };
+
+  // #260c/#260d aprobación automática
+  const AUTO = { mode: 'learn', autoApprove: true };
+  const item = () => ({ id: 'L1', status: 'pending', source: 'agent', count: 1, question: 'como hago para retirar', answer: 'toca el boton de retiro y completa tus datos' });
+  const okJ = { ok: true, approve: true, answer: 'Tocá el botón de retiro y completá tus datos.', reason: 'general', usage: { input_tokens: 10, output_tokens: 5 }, model: 'claude-haiku-5-5' };
   reset({ cfg: { mode: 'learn' }, autoItem: item(), judge: okJ }); api.reset();
   t('aprobar solo: de fábrica APAGADO ⇒ no revisa nada', (await api._sbAutoReview('L1')) === false && !S.judgeCalls && !S.learnUpd);
-  reset({ cfg: { mode: 'learn', autoApprove: true }, autoItem: item(), judge: okJ }); api.reset();
-  let ar = await api._sbAutoReview('L1');
-  t('aprobar solo prendido: la IA la da por buena ⇒ queda aprobada con el texto revisado', S.judgeCalls === 1 && S.learnUpd.q.status === 'pending' && S.learnUpd.u.$set.status === 'approved' && S.learnUpd.u.$set.answer.startsWith('Tocá el botón') && /automática/.test(S.learnUpd.u.$set.reviewedBy), S.learnUpd);
-  t('aprobar solo: la misma no se revisa dos veces', (await api._sbAutoReview('L1')) === false && S.judgeCalls === 1);
-  reset({ cfg: { mode: 'learn', autoApprove: true }, autoItem: Object.assign(item(), { count: 1 }), judge: okJ }); api.reset();
-  t('aprobar solo: una pregunta que apareció UNA sola vez no se revisa', (await api._sbAutoReview('L1')) === false && !S.judgeCalls);
-  reset({ cfg: { mode: 'learn', autoApprove: true }, autoItem: item(), judge: { ok: true, approve: false, answer: '', reason: 'caso puntual' } }); api.reset();
+  reset({ cfg: AUTO, autoItem: item(), judge: okJ }); api.reset();
+  let ar = await api._sbAutoReview('L1', ['[cliente] como retiro?']);
+  t('aprobar solo: se revisa desde la PRIMERA vez y queda aprobada como referencia (auto)', ar === true && S.judgeCalls === 1 && S.learnUpd.u.$set.status === 'approved' && S.learnUpd.u.$set.auto === true && /automática/.test(S.learnUpd.u.$set.reviewedBy) && S.stats.autoApproved === 1 && S.stats.judgeCalls === 1, S.learnUpd);
+  t('aprobar solo: se aprueba SOLO si el texto no cambió mientras se revisaba, y la revisión recibe la charla', S.learnUpd.q.status === 'pending' && S.learnUpd.q.answer === item().answer && S.judgeArgs.context.length === 1);
+  t('aprobar solo: la misma no se revisa dos veces seguidas', (await api._sbAutoReview('L1')) === false && S.judgeCalls === 1);
+  reset({ cfg: AUTO, autoItem: Object.assign(item(), { autoTries: 2 }), judge: okJ }); api.reset();
+  t('aprobar solo: con 2 revisiones hechas no se vuelve a tirar el dado', (await api._sbAutoReview('L1')) === false && !S.judgeCalls);
+  reset({ cfg: AUTO, autoItem: item(), judge: { ok: true, approve: false, answer: '', reason: 'caso puntual' } }); api.reset();
   ar = await api._sbAutoReview('L1');
   t('aprobar solo: la IA dice que no ⇒ sigue pendiente, con el motivo anotado', ar === false && !S.learnUpd.u.$set.status && /No aprobada/.test(S.learnUpd.u.$set.autoNote));
-  reset({ cfg: { mode: 'learn', autoApprove: true }, autoItem: item(), judge: { ok: false, error: 'IA 500' } }); api.reset();
+  reset({ cfg: AUTO, autoItem: item(), judge: { ok: false, error: 'IA 500' } }); api.reset();
   ar = await api._sbAutoReview('L1');
-  t('aprobar solo: la IA falló ⇒ sigue pendiente y se puede volver a revisar', ar === false && S.learnUpd.u.$set.autoChecked === false && !S.learnUpd.u.$set.status);
-  reset({ flag: false, cfg: { mode: 'learn', autoApprove: true }, autoItem: item(), judge: okJ }); api.reset();
-  reset({ cfg: { mode: 'learn', autoApprove: true }, autoItem: Object.assign(item(), { source: 'ai' }), judge: okJ }); api.reset();
+  t('aprobar solo: la IA falló ⇒ sigue pendiente; el intento cuenta', ar === false && S.learnUpd.u.$set.autoChecked === false && !S.learnUpd.u.$set.status && S.autoItem.autoTries === 1);
+  reset({ cfg: AUTO, autoItem: Object.assign(item(), { source: 'ai' }), judge: okJ }); api.reset();
   t('aprobar solo: lo que propuso la IA (no un agente) NO se aprueba solo', (await api._sbAutoReview('L1')) === false && !S.judgeCalls);
-  reset({ cfg: { mode: 'learn', autoApprove: true } }); api.reset(); S.learnedAll = [{ id: 'X', status: 'pending', source: 'ai', count: 1, question: 'como hago para cargar saldo', variants: [] }];
-  await api._sbLearnSave({ question: 'como hago para cargar saldo', answer: 'toca el boton cbu y manda el comprobante', source: 'agent', agent: 'Admi1' });
-  t('la respuesta del AGENTE reemplaza a la candidata pendiente que había escrito la IA', S.learnUpd.u.$set && S.learnUpd.u.$set.source === 'agent' && S.learnUpd.u.$set.answer.startsWith('toca el boton') && S.learnUpd.q.status === 'pending');
-  reset({ cfg: { mode: 'learn', autoApprove: true } }); api.reset(); S.learnedAll = [{ id: 'X', status: 'approved', source: 'agent', count: 3, question: 'como hago para cargar saldo', variants: [] }];
-  await api._sbLearnSave({ question: 'como hago para cargar saldo', answer: 'otra cosa distinta del agente', source: 'agent', agent: 'Admi1' });
-  t('una APROBADA no se pisa con otra respuesta', !S.learnUpd.u.$set);
-  reset({ cfg: { mode: 'learn', autoApprove: true }, pendingCount: 500 }); api.reset();
-  await api._sbLearnSave({ question: 'a que hora abren la sala mañana', answer: 'estamos las 24 horas todos los dias', source: 'agent', agent: 'Admi1' });
-  t('cola llena con aprobación automática: se van las pendientes más viejas y sigue juntando', S.created.length === 1);
+  reset({ cfg: AUTO, autoItem: item(), judge: okJ, dayCalls: 1800 }); api.reset();
+  t('aprobar solo: no se come el presupuesto del día (corta al 60%)', (await api._sbAutoReview('L1')) === false && !S.judgeCalls);
+  reset({ flag: false, cfg: AUTO, autoItem: item(), judge: okJ }); api.reset();
   t('aprobar solo: con la llave apagada no hace nada', (await api._sbAutoReview('L1')) === false && !S.judgeCalls);
+  reset({ cfg: AUTO }); api.reset(); S.learnedAll = [{ id: 'X', status: 'pending', source: 'ai', count: 1, question: 'como hago para cargar saldo', variants: [] }];
+  await api._sbLearnSave({ question: 'como hago para cargar saldo', answer: 'toca el boton cbu y manda el comprobante', source: 'agent', agent: 'Admi1' });
+  t('tilde prendida: la respuesta del AGENTE reemplaza a la candidata pendiente de la IA', S.learnUpds[0].u.$set && S.learnUpds[0].u.$set.source === 'agent' && S.learnUpds[0].u.$set.answer.startsWith('toca el boton') && S.learnUpds[0].q.status === 'pending');
+  await new Promise((r) => setTimeout(r, 15)); // deja terminar la revisión que disparó el caso anterior
+  reset({ cfg: AUTO }); api.reset(); S.learnedAll = [{ id: 'X', status: 'pending', source: 'ai', count: 1, question: 'como hago para cargar saldo', variants: [] }];
+  await api._sbLearnSave({ question: 'como hago para cargar saldo', answer: 'otra propuesta de la IA', source: 'ai' });
+  await new Promise((r) => setTimeout(r, 15));
+  t('una propuesta de la IA nunca pisa ni dispara la revisión', !S.learnUpd.u.$set && !S.judgeCalls && !S.autoQ);
+  reset({ cfg: AUTO }); api.reset(); S.learnedAll = [{ id: 'X', status: 'approved', source: 'agent', count: 3, question: 'como hago para cargar saldo', variants: [] }];
+  await api._sbLearnSave({ question: 'como hago para cargar saldo', answer: 'otra cosa distinta del agente', source: 'agent', agent: 'Admi1' });
+  t('una APROBADA no se pisa con otra respuesta', !S.learnUpd.u.$set && !S.autoQ);
+  reset({ cfg: AUTO, pendingCount: 500, oldPending: [{ id: 'v1' }] }); api.reset();
+  await api._sbLearnSave({ question: 'a que hora abren la sala los domingos', answer: 'estamos las 24 horas todos los dias', source: 'agent', agent: 'Admi1' });
+  t('cola llena con aprobación automática: se van las ya descartadas / de la IA y sigue juntando', S.created.length === 1 && S.deleted && S.deleted.id.$in[0] === 'v1' && S.deleted.status === 'pending');
+  reset({ cfg: AUTO, pendingCount: 500, oldPending: [] }); api.reset();
+  await api._sbLearnSave({ question: 'a que hora abren la sala los domingos', answer: 'estamos las 24 horas todos los dias', source: 'agent', agent: 'Admi1' });
+  t('cola llena y nada descartable ⇒ no borra lo que una persona puede querer mirar', !S.created.length && !S.deleted);
   t('aprobar solo: la tilde solo vale con true exacto', api._sbNormCfg({ autoApprove: 'si' }).autoApprove === false && api._sbNormCfg({}).autoApprove === false && api._sbNormCfg({ autoApprove: true }).autoApprove === true);
+
+  // #260d: aprobadas solas = referencia para la IA, nunca literal
+  const autoL = [{ id: 'a1', auto: true, question: 'como hago para cargar', variants: [], answer: 'Tocá el botón y mandá el comprobante' }];
+  res = await run({ learned: autoL });
+  t('una aprobada SOLA no sale literal: va a la IA como ejemplo', res === 'ai' && S.aiCalls === 1 && S.aiArgs.examples.length === 1 && S.aiArgs.examples[0].id === 'a1');
+  res = await run({ learned: [Object.assign({}, autoL[0], { auto: false })] });
+  t('una aprobada por una PERSONA sí sale literal, sin IA', res === 'learned' && S.aiCalls === 0);
+
+  // #260d: CBU
+  const cbuMsg = (c) => ({ id: 'm1', senderId: 'u1', type: 'text', content: c, timestamp: new Date(Date.now() - 1000) });
+  res = await run({ cfg: { mode: 'learn' }, msg: cbuMsg('me pasas el cbu?') });
+  t('APRENDIZAJE + piden el CBU ⇒ solo se anota: no manda nada ni consulta la cuenta', res === 'cbu' && !S.sent.length && !S.cbuFor && S.aiCalls === 0 && S.stats.cbu === 1);
+  res = await run({ msg: cbuMsg('me pasas el cbu?') });
+  t('RESPONDER + piden el CBU ⇒ manda el mensaje oficial y el número, de la cuenta de ESE cliente, sin IA', res === 'cbu' && S.aiCalls === 0 && S.cbuFor === 'u1' && toClient().length === 2 && /0000003100012345678901/.test(toClient()[0].content) && toClient()[1].content === '0000003100012345678901' && toClient().every((m) => m.metadata.kind === 'cbu'));
+  t('después del CBU el chat queda ABIERTO (viene el comprobante)', S.cs.status === 'open');
+  res = await run({ msg: cbuMsg('me pasas el cbu?'), cbuRecent: true });
+  t('ya se lo mandó hace menos de 10 min ⇒ no lo repite', res === 'skipped' && !S.sent.length);
+  res = await run({ msg: cbuMsg('me pasas el cbu?'), cbu: null });
+  t('sin CBU configurado ⇒ no manda nada y lo deja para una persona', res === 'handoff' && !toClient().length && S.notes.length === 1);
+  res = await run({ msg: cbuMsg('mi cbu es 0000003100099999999999') });
+  t('el cliente pasando SU cbu no dispara el envío', res !== 'cbu' && S.cbuFor === undefined);
+  res = await run({ msg: cbuMsg('ya transferi al cbu y no me llego') });
+  t('"ya transferí al cbu y no llegó" es un reclamo, no un pedido de CBU', res === 'complaint' && !S.cbuFor);
+  res = await run({ ai: { ok: true, reply: '', sendCbu: true } });
+  t('la IA marca que pide los datos ⇒ manda el CBU oficial', res === 'cbu' && toClient().length === 2);
+  res = await run({ ai: { ok: true, reply: 'El CBU es 0000003100012345678901' } });
+  t('la IA NO puede escribir un CBU por su cuenta (solo sale el oficial)', !toClient().length);
+
+  // #260d: no sabe
+  res = await run({ ai: { ok: true, reply: '', unknown: true } });
+  t('RESPONDER + no sabe ⇒ NO le escribe al cliente, deja la nota y el chat abierto', res === 'unknown' && !toClient().length && S.notes.length === 1 && /aprende/.test(S.notes[0]) && S.cs.status === 'open' && !!S.cs.sbHandoffAt && S.stats.unknown === 1);
+  res = await run({ cfg: { mode: 'learn' }, ai: { ok: true, reply: '', unknown: true } });
+  t('APRENDIZAJE + no sabe ⇒ solo se anota', res === 'unknown' && !S.sent.length && !S.notes.length);
+  await api._sbOnAgentMessage('u1', 'Admi1', 'El retiro se pide desde el botón de retiro de la app', 'text'); await api._sbLearnFromLog('m1', 0);
+  t('…y de lo que contesta el agente a esa pregunta SÍ se aprende', S.created.length === 1 && S.created[0].source === 'agent');
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

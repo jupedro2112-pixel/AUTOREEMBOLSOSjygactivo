@@ -1781,7 +1781,9 @@
                 <div class="card" style="margin-bottom:1rem;font-size:.82rem;color:#a5b4fc;line-height:1.5">
                     <b>Aprendizaje:</b> no le escribe a ningún cliente. Mira los mensajes de texto, anota qué habría contestado y qué contestó el agente, y junta respuestas para aprobar.<br>
                     <b>Responder:</b> contesta él, con "escribiendo…" y unos segundos de demora. Todo reclamo o tema de plata pasa a una persona (nota 🤖➡️👤 en el chat) y si un agente escribe, se calla.<br>
-                    Nunca toca plata, nunca escribe CBU, links ni teléfonos. Las imágenes (comprobantes) no las contesta.
+                    Si piden el CBU, manda el oficial (el mismo del botón de la app). Si no sabe, no contesta: lo deja para una persona y aprende de su respuesta.<br>
+                    Nunca toca plata; la IA nunca escribe CBU, links ni teléfonos. Las imágenes (comprobantes) no las contesta: las cargas las acredita la app como siempre.<br>
+                    <b>Aprobadas solas:</b> la IA las usa como referencia de cómo contesta el equipo. Las que apruebes vos salen tal cual.
                 </div>
                 <div id="sbStatus" style="margin-bottom:.6rem;font-size:.85rem"></div>
                 <div class="card" style="margin-bottom:1rem">
@@ -1814,8 +1816,9 @@
                 <div class="card" style="margin-bottom:1rem">
                     <h3 style="margin:0 0 .6rem">🧠 Respuestas aprendidas</h3>
                     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:.6rem">
-                        <select id="sbLearnStatus" class="form-input" style="width:auto" onchange="loadSupportBotLearned()"><option value="pending">Para aprobar</option><option value="approved">Aprobadas (las usa el bot)</option><option value="rejected">Descartadas</option></select>
+                        <select id="sbLearnStatus" class="form-input" style="width:auto" onchange="loadSupportBotLearned()"><option value="pending">Para aprobar</option><option value="approved">Aprobadas (las usa el bot)</option><option value="auto">Aprobadas SOLAS (referencia para la IA)</option><option value="rejected">Descartadas</option></select>
                         <button class="btn btn-secondary" onclick="addSupportBotLearned()">➕ Cargar una a mano</button>
+                        <button class="btn btn-secondary" onclick="resetSupportBotAuto()" title="Si la aprobación automática aprendió algo mal">↩️ Devolver las aprobadas solas a pendiente</button>
                     </div>
                     <div style="font-size:.78rem;color:#94a3b8;margin-bottom:.5rem">Aprobá solo respuestas que le sirvan a CUALQUIER cliente. Si tiene un dato de un cliente (un monto, "ya te lo cargué"), editala antes o descartala.</div>
                     <div id="sbLearnList">—</div>

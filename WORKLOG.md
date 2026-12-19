@@ -58,6 +58,25 @@ sepa derive a una persona; que el cliente no sepa que es un bot, que tarde unos 
   Cola llena con la tilde: se borran las 50 pendientes más viejas. Las 15 aprobadas más usadas viajan además a la IA como "así contesta
   el equipo" (`_sbFacts.teamAnswers`). Riesgo que el owner aceptó: nadie controla lo que se aprueba; el freno es la IA + los filtros.
   NO auditado todavía al subirlo.
+- **#260d (19/12) — auditoría del #260c corregida + "que aprenda al límite" + CBU + "si no sabe, no contesta" (pedidos del owner).**
+  Todo sigue naciendo en APRENDIZAJE: nada de esto le escribe a un cliente hasta que el owner pase a Responder.
+  - *Aprobadas SOLAS = referencia, nunca literal* (`SupportBotLearned.auto`): `bestLearned` solo usa las aprobadas por una persona; las
+    solas van a la IA como "así contestó el equipo preguntas parecidas" (`pickExamples`, hasta 12 por pregunta, como DATOS). Con eso se
+    pudo bajar el disparo a la PRIMERA respuesta de un agente sin que un texto sin revisar salga tal cual.
+  - *Revisión* (`judgeLearned`): cinturón `autoBeltOk` ANTES de gastar IA (alias / CBU / titular, claves, otro canal, promesas, "ya te…",
+    hoy / mañana / minutos); recibe la charla; pregunta y respuesta entre etiquetas; no ve ejemplos ni textos del equipo; el texto
+    aprobado es el del AGENTE (si la IA agrega palabras, vale el original); negativa / corte = no aprobada; hasta `SB_AUTO_TRIES` (2);
+    presupuesto propio (300 / hora y deja de revisar al 60% del tope del día).
+  - *Par pregunta–respuesta*: la respuesta vale para la ÚLTIMA pregunta del cliente (15 min) que el bot no contestó; mensajes seguidos
+    del mismo agente (2 min) se juntan; se aprende una vez (`learnedAt`) cuando terminó de escribir (150 s). Nunca de un reclamo.
+  - *CBU* (`_sbCbu`): si lo piden (`wantsCbu`, sin IA, o la IA marca `send_cbu`) manda el mensaje oficial `/sys_cbu` + el número, con
+    `_cbuForUser` (#242). La IA no escribe ni ve el CBU. Una vez cada 10 min; el chat queda abierto.
+  - *No sabe* (`unknown`): no le escribe nada al cliente; nota interna, chat abierto, y aprende de lo que conteste la persona. La frase
+    de espera queda solo para reclamos / plata.
+  - Panel: filtro "Aprobadas SOLAS" y botón para devolverlas todas a pendiente (`/auto-reset`). Cola llena: solo se borran las ya
+    descartadas por la revisión o las propuestas por la IA.
+  - Lo de "comprobante ⇒ carga directa" NO se tocó: ya lo hace la app (carga automática); el bot no acredita nada.
+  - Sin hacer: mejorar una aprobada sola cuando otro agente contesta mejor (se queda con la primera). Test: 135. NO re-auditado al subirlo.
 - Sin corregir (conocido): un agente que escribe en el mismo segundo que el bot produce dos respuestas; "escribiendo…" puede quedar pegado
   si el proceso muere justo ahí; los avisos `system` (p. ej. comisión de referidos) callan al bot 2 h de más; el informe de demoras
   muestra "Soporte con IA" como un agente.

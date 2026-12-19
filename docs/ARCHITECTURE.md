@@ -1895,6 +1895,13 @@ Guardas duras de `reply` (además de las de arriba): comprobante esperando, reti
 `_sbPendingForHuman` (pase del bot sin atender; imagen de 24 h posterior a la última persona y sin carga después) ⇒ no contesta ni cierra.
 Topes: `_sbAiBudget` (día: `dailyAiMax`; 15 por cliente por hora, por instancia), `SB_PENDING_MAX` 500.
 
+**#260d (manda sobre lo de abajo donde difiera):** una aprobada SOLA (`auto:true`) nunca sale literal — `bestLearned` recibe solo las
+`auto !== true`; las demás van a `generateReply({examples})` vía `pickExamples`. La revisión se dispara con la PRIMERA respuesta de un
+agente (`_sbLearnFromLog` → `_sbLearnSave` → `_sbAutoReview(id, context)`), hasta `SB_AUTO_TRIES`, con `autoBeltOk` antes de la IA.
+Par: `_sbOnAgentMessage` escribe / junta en el último `SupportBotLog` del cliente y agenda `_sbLearnFromLog` (turno `learnedAt`).
+CBU: `_sbCbu` (`wantsCbu` o `send_cbu`) usa `_cbuForUser` + `/sys_cbu` y `_sbSend(..., {trusted:true})` — único uso permitido de
+`trusted`. No sabe: `unknown` ⇒ `_sbHandoff(..., {silent:true})`. Ruta `POST /api/admin/support-bot/auto-reset`.
+
 **Aprobación automática (#260c, `autoApprove`, apagada de fábrica):** `_sbLearnSave` → `_sbAutoReview(id)` cuando una pendiente de
 `source:'agent'` llega a `count >= SB_AUTO_MIN_COUNT` (2). Turno entre instancias: `autoChecked` se marca antes de llamar a
 `supportBot.judgeLearned` (prompt estricto + `learnIsSafe` + `isComplaint` en código). Aprobada ⇒ `status:'approved'` con el texto que

@@ -18479,7 +18479,7 @@ window.loadAutopilotCard = loadAutopilotCard; window.apRunToday = apRunToday;
 
 // ===== #260 SOPORTE CON IA (panel) =====
 let _sbData = null, _sbLearn = [];
-const _sbKind = { ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
+const _sbKind = { cbu: '💳 Manda el CBU', unknown: '🤷 No sabe → persona (aprende)', ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
 async function loadSupportBot() {
     const st = document.getElementById('sbStatus'); if (!st) return;
     st.textContent = 'Cargando…';
@@ -18542,6 +18542,11 @@ async function loadSupportBotLearned() {
             + '<button class="btn btn-secondary" data-sb-act="delete" data-sb-i="' + i + '">🗑️ Borrar</button></div></div>').join('');
     } catch (e) { box.innerHTML = '<span style="color:#f87171">' + escapeHtml(e.message) + '</span>'; }
 }
+async function resetSupportBotAuto() {
+    if (!confirm('Todas las respuestas que se aprobaron SOLAS vuelven a "Para aprobar" y el bot deja de usarlas. ¿Seguro?')) return;
+    try { const r = await authFetch('/api/admin/support-bot/auto-reset', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'error'); showToast('Devueltas a pendiente: ' + (j.count || 0), 'success'); loadSupportBot(); } catch (e) { showToast(e.message, 'error'); }
+}
+window.resetSupportBotAuto = resetSupportBotAuto;
 document.addEventListener('click', async (ev) => {
     const b = ev.target && ev.target.closest ? ev.target.closest('[data-sb-act]') : null; if (!b) return;
     const i = Number(b.dataset.sbI), it = _sbLearn[i], action = b.dataset.sbAct; if (!it) return;

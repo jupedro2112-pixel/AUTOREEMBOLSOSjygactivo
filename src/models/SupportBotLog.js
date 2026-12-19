@@ -14,6 +14,7 @@ const schema = new mongoose.Schema({
   agentAnswer: { type: String, default: '' },         // lo que contestó una persona después
   agentName: { type: String, default: '' },
   agentAt: { type: Date, default: null },
+  learnedAt: { type: Date, default: null },           // #260d: el par pregunta–respuesta ya se mandó a aprender (una sola vez)
   createdAt: { type: Date, default: Date.now }
 });
 schema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });

@@ -9451,11 +9451,12 @@ async function _sbSend(userId, username, text, cfg, msg, opts) {
 }
 // #260d — El cliente pidió los datos para transferir. En APRENDIZAJE solo se anota. En RESPONDER se le manda lo mismo que el botón
 // "💳 CBU" de la app: el mensaje oficial (`/sys_cbu`) y el número solo, con la cuenta que le toca a ESE cliente (`_cbuForUser`,
-// #242). La IA nunca escribe el CBU: lo arma este código. Una vez cada 10 min por cliente. El chat queda abierto (viene el comprobante).
+// #242). La IA nunca escribe el CBU: lo arma este código. Se manda CADA vez que lo pide (owner 19/12); solo se
+// saltea un pedido repetido dentro de 10 segundos, como el botón de la app. El chat queda abierto (viene el comprobante).
 async function _sbCbu(userId, username, cfg, msg, reply, end) {
   if (!reply) return end('cbu', { draft: '(le mandaría los datos para transferir, igual que el botón CBU)' }, { cbu: 1 });
   try {
-    if (await Message.exists({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': 'cbu', timestamp: { $gte: new Date(Date.now() - 10 * 60 * 1000) } })) return end('skipped', { reason: 'ya le mandó el CBU hace menos de 10 min' }, { skipped: 1 });
+    if (await Message.exists({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': 'cbu', timestamp: { $gte: new Date(Date.now() - 10 * 1000) } })) return end('skipped', { reason: 'ya le mandó el CBU hace unos segundos (pedido repetido)' }, { skipped: 1 });
     const c = (await _cbuForUser(userId)).cbu;
     if (!c || !c.number) { await _sbHandoff(userId, username, 'pidió el CBU y no hay uno configurado', cfg, msg, '', { silent: true }); return end('handoff', { reason: 'sin CBU configurado' }, { handoffs: 1 }); }
     const full = await renderSystemCommand('/sys_cbu', SB_CBU_TEXT, { bank: c.bank, titular: c.titular, cbu: c.number, alias: c.alias });

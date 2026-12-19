@@ -70,7 +70,8 @@ sepa derive a una persona; que el cliente no sepa que es un bot, que tarde unos 
   - *Par pregunta–respuesta*: la respuesta vale para la ÚLTIMA pregunta del cliente (15 min) que el bot no contestó; mensajes seguidos
     del mismo agente (2 min) se juntan; se aprende una vez (`learnedAt`) cuando terminó de escribir (150 s). Nunca de un reclamo.
   - *CBU* (`_sbCbu`): si lo piden (`wantsCbu`, sin IA, o la IA marca `send_cbu`) manda el mensaje oficial `/sys_cbu` + el número, con
-    `_cbuForUser` (#242). La IA no escribe ni ve el CBU. Una vez cada 10 min; el chat queda abierto.
+    `_cbuForUser` (#242). La IA no escribe ni ve el CBU. Se manda cada vez que lo pide (owner: "todo lo que el cliente pida se
+    envía"); solo se saltea un pedido repetido en 10 s, como el botón. El chat queda abierto.
   - *No sabe* (`unknown`): no le escribe nada al cliente; nota interna, chat abierto, y aprende de lo que conteste la persona. La frase
     de espera queda solo para reclamos / plata.
   - Panel: filtro "Aprobadas SOLAS" y botón para devolverlas todas a pendiente (`/auto-reset`). Cola llena: solo se borran las ya

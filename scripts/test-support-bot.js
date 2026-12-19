@@ -365,7 +365,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('RESPONDER + piden el CBU ⇒ manda el mensaje oficial y el número, de la cuenta de ESE cliente, sin IA', res === 'cbu' && S.aiCalls === 0 && S.cbuFor === 'u1' && toClient().length === 2 && /0000003100012345678901/.test(toClient()[0].content) && toClient()[1].content === '0000003100012345678901' && toClient().every((m) => m.metadata.kind === 'cbu'));
   t('después del CBU el chat queda ABIERTO (viene el comprobante)', S.cs.status === 'open');
   res = await run({ msg: cbuMsg('me pasas el cbu?'), cbuRecent: true });
-  t('ya se lo mandó hace menos de 10 min ⇒ no lo repite', res === 'skipped' && !S.sent.length);
+  t('pedido repetido en 10 segundos ⇒ no sale duplicado (como el botón de la app)', res === 'skipped' && !S.sent.length);
+  t('…y la ventana es de 10 segundos, no de minutos', /'metadata\.kind': 'cbu', timestamp: \{ \$gte: new Date\(Date\.now\(\) - 10 \* 1000\)/.test(src));
   res = await run({ msg: cbuMsg('me pasas el cbu?'), cbu: null });
   t('sin CBU configurado ⇒ no manda nada y lo deja para una persona', res === 'handoff' && !toClient().length && S.notes.length === 1);
   res = await run({ msg: cbuMsg('mi cbu es 0000003100099999999999') });

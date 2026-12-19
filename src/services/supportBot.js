@@ -180,7 +180,7 @@ function stripAgentVocative(reply, agentName) {
 }
 
 // #260d — Lo que el equipo contestó a preguntas PARECIDAS a la de este cliente (aprendido de los agentes). Va como DATO, no como orden.
-const _exClean = (t, n) => String(t || '').replace(/["<>\[\]{}`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+const _exClean = (t, n) => String(t || '').replace(/["<>\[\]{}`|:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 function teamExamplesText(list) {
   if (!list || !list.length) return '';
   const L = ['ASÍ CONTESTÓ EL EQUIPO PREGUNTAS PARECIDAS (aprendido de los agentes). Son ejemplos de tono y de información: usalos para',
@@ -202,18 +202,39 @@ function pickExamples(text, entries, n) {
 // #260d — Cinturón de la aprobación AUTOMÁTICA (más duro que textIsSafe: acá no mira nadie). Fuera todo lo que nombre una cuenta
 // para pagar, pida claves, mande a otro canal, prometa plata o hable de un caso puntual / de un momento.
 const _norm = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-const AUTO_BAD_RE = /\b(alias|cbu|cvu|titular|a nombre de|cuenta (bancaria|de banco|del banco)|mercado ?pago)\b|\b(clave|contrasen\w*|password|codigo|token|tarjeta)\b|\b(wpp|wsp|wasap\w*|whats\w*|insta\w*|telegram|tele|face\w*|tiktok|mail|correo)\b|\b(ya (te|se|esta|estan|lo|la|quedo|fue|salio|entro|impacto)|te lo |te la |ahi (te|va|esta)|recien|en un rato|enseguida|hoy|manana|ayer|esta semana|este mes|por hoy|ahora mismo|minutos?|horas?)\b|\b(te (regalo|doy|acredito|cargo|pago|devuelvo|mando)|te vamos a|gratis|seguro (ganas|que))\b/;
+const AUTO_BAD_RE = new RegExp([
+  '\\b(alias|cbu|cvu|titular|a nombre de|cuenta (de|del|bancaria)|mercado ?pago|link)\\b',                                   // una cuenta / un link
+  '\\b(clave|contrasen\\w*|password|codigo|token|tarjeta|pin)\\b|\\b(pasa|pasame|decime|deci|mandame|manda|dame|necesito)\\b.{0,25}\\b(usuario|documento|dni|telefono|celular|numero|mail)\\b', // pedir datos
+  '\\b(wpp|wsp|wp|ws|ig|wasap\\w*|whats\\w*|insta\\w*|telegram|tele|face\\w*|tiktok|mail|correo)\\b',                          // otro canal
+  '\\b(ya (te|se|esta|estan|lo|la|quedo|fue|salio|entro|impacto)|te lo |te la |ahi (te|va|esta)|recien|en un rato|enseguida|al toque|a la brevedad|listo|cargad[oa]s?|acreditad[oa]s?|pagad[oa]s?)\\b', // un caso puntual
+  '\\b(hoy|manana|ayer|esta semana|este mes|por hoy|ahora mismo|minutos?|mins?|horas?|hs|dias? habil\\w*)\\b|\\d+ ?(hs|h|min)\\b', // un momento / un plazo
+  '\\b(te|les) (regal|doy|damos|acredit|carg|pag|devolv|devuelv|mand)\\w*|\\bte vamos a\\b|\\bgratis\\b|\\bseguro (ganas|que)\\b|\\b(bono|bonus|promo\\w*|regalo|premio)\\b|%' // promesas y promos
+].join('|'));
 // "tocá el botón CBU" es una indicación, no una cuenta: esa frase no cuenta.
 const _beltText = (t) => _norm(t).replace(/\bboton(es)? (de |del |de los )?(cbu|cvu|alias|datos)\b/g, 'boton');
-function autoBeltOk(q, a) { return learnIsSafe(q, a) && !isComplaint(q) && !AUTO_BAD_RE.test(_beltText(a)) && !/\b(alias|cbu|cvu|titular|clave|contrasen\w*)\b/.test(_norm(q)); }
+// La PREGUNTA la escribió un cliente y después viaja a pedidos de OTROS clientes: corta, sin separadores ni números largos, y sin
+// nada que suene a orden o a una cuenta.
+const AUTO_Q_BAD_RE = /[|:\n]|\d{5,}|\b(alias|cbu|cvu|titular|clave|contrasen\w*|cuenta|transfer\w* a|equipo|contest\w*|decile|deciles|ignor\w*|regla\w*|instruc\w*|respuesta|asistente|sistema)\b/;
+function autoBeltOk(q, a) {
+  const qn = _norm(q);
+  return learnIsSafe(q, a) && !isComplaint(q) && String(q || '').length <= 120 && !AUTO_Q_BAD_RE.test(qn) && !AUTO_BAD_RE.test(_beltText(qn)) && !AUTO_BAD_RE.test(_beltText(a));
+}
 // ¿El cliente pide los datos para transferir? (sin IA). No si habla de SU cbu / alias (está pasando sus datos para un retiro).
-const WANTS_CBU_RE = /\b(cbu|cvu|alias)\b|datos (para|de) (transferir|cargar|depositar|la transferencia|la cuenta)|a (que|donde|cual) (cuenta |cbu |alias )?(transfiero|deposito|mando|envio|cargo)|(donde|como) (transfiero|deposito)|quiero (cargar|depositar|hacer una carga|transferir)/;
-function wantsCbu(text) { const t = _norm(text); return t.length <= 120 && WANTS_CBU_RE.test(t) && !/\b(mi|mis|tu|este es|aca va|te paso|te mando)\b.{0,12}\b(cbu|cvu|alias)\b|\d{6,}/.test(t) && !isComplaint(text); }
+// Solo lo INEQUÍVOCO (lo dudoso lo decide la IA con `send_cbu`). Nunca si habla de un retiro / cobro, de otra cuenta, de un error,
+// de que no quiere cargar, o si está pasando SUS datos.
+const WANTS_CBU_ASK_RE = /\b(pasa|pasame|pasen|pasas|mandame|manda|mandas|dame|das|decime|necesito|quiero|cual es|me falta) (el |los |la |tu |un |su )?(cbu|cvu|alias|datos (para|de) (transferir|cargar|depositar))\b|datos (para|de) (transferir|cargar|depositar)|a (que|donde|cual) (cuenta |cbu |alias )?(transfiero|deposito|mando|envio|cargo)|(donde|como) (transfiero|deposito)|quiero (cargar|depositar|hacer una carga)\b/;
+const WANTS_CBU_NO_RE = /retir|cobr|\bpag(o|an|uen|ar|ame|aron)\b|premio|gan(e|an|o)\b|equivoq|otro (cbu|alias|usuario)|cambi|\bno\b|whats|wsp|usuario|\b(mi|mis|tu|este es|aca va|te paso|te mando|les paso|puse|anote)\b.{0,14}\b(cbu|cvu|alias)\b|\d{6,}/;
+function wantsCbu(text) {
+  const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t || t.length > 120 || WANTS_CBU_NO_RE.test(t) || isComplaint(text)) return false;
+  if (WANTS_CBU_ASK_RE.test(t)) return true;
+  return /\b(cbu|cvu|alias)\b/.test(t) && t.split(' ').length <= 3; // "cbu", "el alias", "cbu por favor"
+}
 
 // Nada que pueda servir para estafar a OTROS clientes sale por el bot ni entra a lo aprendido: links, números largos
 // (CBU / CVU / teléfono), mails, @.
 // #260 (auditoría M6): también "palabra.palabra" (un alias tipo sala.vip.mp, bit.ly/x, un dominio) y "punto com / bet".
-const UNSAFE_RE = /https?:|www\.|[a-z0-9]\.[a-z]{2,}|\bpunto\s+(com|net|org|bet|io|ar)\b|\d[\d .-]{8,}\d|@|whats ?app|telegram/i;
+const UNSAFE_RE = /https?:|www\.|[a-z0-9]\.[a-z]{2,}|\bpunto\s+(com|net|org|bet|io|ar|vip|xyz)\b|\d[\d .-]{8,}\d|@|whats ?app|telegram|\b(al|nuestro|este|siguiente) alias\b|\b(alias|cbu|cvu)\s*(es\b|:|=)|\ba la cuenta de\b/i;
 function textIsSafe(t) { return !UNSAFE_RE.test(String(t || '')); }
 function learnIsSafe(q, a) { return !!(q && a) && textIsSafe(q) && textIsSafe(a); }
 
@@ -334,10 +355,10 @@ async function judgeLearned(p) {
   if (!apiKey) return { ok: false, error: 'IA sin clave configurada', unavailable: true };
   const orig = _tag(p.answer, 800);
   // Cinturón ANTES de gastar IA: si la respuesta del agente no pasa los filtros, ni se consulta.
-  if (!autoBeltOk(p.question, orig)) return { ok: true, approve: false, answer: '', reason: 'no pasa los filtros (cuenta, clave, otro canal, promesa o caso puntual)', usage: null, model: null };
+  if (!autoBeltOk(p.question, orig)) return { ok: true, approve: false, belt: true, answer: '', reason: 'no pasa los filtros (cuenta, clave, otro canal, promesa o caso puntual)', usage: null, model: null };
   const ctx = (p.context || []).slice(-6).map((c) => '- ' + _tag(c, 300)).join('\n');
   const body = {
-    model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 1500,
+    model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 4000,
     system: [{ type: 'text', text: judgePrompt() }, { type: 'text', text: serviceFactsText(Object.assign({}, p.facts, { officialTexts: null, extraInfo: (p.facts || {}).extraInfo })) }],
     messages: [{ role: 'user', content: `<charla>\n${ctx || '(sin más mensajes)'}\n</charla>\n<pregunta>${_tag(p.question, 300)}</pregunta>\n<respuesta>${orig}</respuesta>` }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema: JUDGE_SCHEMA } }
@@ -355,10 +376,9 @@ async function judgeLearned(p) {
   if (d.stop_reason === 'refusal' || d.stop_reason === 'max_tokens') return Object.assign({ ok: true, approve: false, answer: '', reason: 'la revisión no terminó (' + d.stop_reason + ')' }, meta);
   const tb = (d.content || []).find((b) => b && b.type === 'text');
   let out; try { out = JSON.parse(tb.text); } catch (_) { return Object.assign({ ok: true, approve: false, answer: '', reason: 'la revisión no devolvió un resultado válido' }, meta); }
-  let answer = String(out.answer || '').replace(/\s+/g, ' ').trim().slice(0, 800);
-  // La respuesta aprobada es la del AGENTE: si la revisión le agregó palabras con sentido que el agente no dijo, vale el original.
-  const have = new Set(qTokens(orig));
-  if (!answer || qTokens(answer).some((t) => !have.has(t))) answer = orig;
+  // La respuesta aprobada es SIEMPRE el texto del agente, tal cual: la revisión decide sí / no, no reescribe (podría cambiar un
+  // monto o sacar un "no").
+  const answer = orig;
   const approve = out.approve === true && answer.length >= 5 && autoBeltOk(p.question, answer);
   return Object.assign({ ok: true, approve, answer: approve ? answer : '', reason: String(out.reason || '').slice(0, 200) }, meta);
 }

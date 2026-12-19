@@ -9186,7 +9186,10 @@ async function _sbHistory(userId, upto) {
 }
 async function _sbLearnedApproved() {
   if (_sbLearnedCache.v && Date.now() - _sbLearnedCache.at < 60000) return _sbLearnedCache.v;
-  const v = await SupportBotLearned.find({ status: 'approved' }).sort({ updatedAt: -1 }).select('id question variants answer auto').limit(2000).lean();
+  // Dos lecturas: las aprobadas por una persona no compiten por lugar con las aprobadas solas.
+  const man = await SupportBotLearned.find({ status: 'approved', auto: { $ne: true } }).sort({ updatedAt: -1 }).select('id question variants answer auto').limit(1000).lean();
+  const aut = await SupportBotLearned.find({ status: 'approved', auto: true }).sort({ updatedAt: -1 }).select('id question variants answer auto').limit(2000).lean();
+  const v = man.concat(aut);
   _sbLearnedCache = { at: Date.now(), v };
   return v;
 }
@@ -9244,8 +9247,9 @@ async function _sbAutoReview(id, context) {
     _sbJudgeHour.n++;
     const r = await supportBot.judgeLearned({ question: it.question, answer: it.answer, facts: await _sbFacts(cfg), context: context || [], model: cfg.model });
     if (r.usage) { _sbCost(r); _sbStat({ judgeCalls: 1 }); }
-    if (!r.ok) { if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; await SupportBotLearned.updateOne({ id }, { $set: { autoChecked: false, autoNote: String(r.error || '').slice(0, 200) } }); return false; }
-    if (!r.approve) { await SupportBotLearned.updateOne({ id }, { $set: { autoNote: 'No aprobada sola: ' + (r.reason || 'no sirve para cualquier cliente') } }); return false; }
+    // Un intento solo cuenta si la IA opinó: un fallo o un rechazo del filtro propio (sin IA) no gasta intentos.
+    if (!r.ok) { if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; await SupportBotLearned.updateOne({ id }, { $set: { autoChecked: false, autoNote: String(r.error || '').slice(0, 200) }, $inc: { autoTries: -1 } }); return false; }
+    if (!r.approve) { const u0 = { $set: { autoNote: 'No aprobada sola: ' + (r.reason || 'no sirve para cualquier cliente') } }; if (r.belt) u0.$inc = { autoTries: -1 }; await SupportBotLearned.updateOne({ id }, u0); return false; }
     // Se aprueba el texto que se revisó (si en el medio llegó otra respuesta, `answer` cambió y no coincide: no se aprueba).
     const u = await SupportBotLearned.updateOne({ id, status: 'pending', answer: it.answer }, { $set: { status: 'approved', auto: true, answer: r.answer, autoNote: 'Aprobada sola: ' + (r.reason || ''), reviewedBy: 'revisión automática (IA)', reviewedAt: new Date() } });
     if (u && (u.modifiedCount || u.nModified)) { _sbLearnedCache = { at: 0, v: null }; _sbStat({ autoApproved: 1 }); logger.info(`[support-bot] aprendida aprobada sola: "${String(it.question).slice(0, 60)}"`); return true; }
@@ -9278,8 +9282,10 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     if (!a || a.startsWith('/')) return;
     if (!(await featureFlags.isOn('supportBot'))) return;
     const now = new Date(), name = String(agentUsername || '').slice(0, 40);
-    const log = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(now.getTime() - SB_PAIR_WINDOW_MS) } }).sort({ createdAt: -1 }).select('messageId question kind sent agentAnswer agentAt agentName learnedAt').lean();
+    const log = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(now.getTime() - SB_PAIR_WINDOW_MS) } }).sort({ createdAt: -1 }).select('messageId question kind sent agentAnswer agentAt agentName learnedAt createdAt').lean();
     if (!log || !log.question || log.sent === true || log.learnedAt) return;
+    // Si el cliente mandó algo DESPUÉS de esa pregunta (una imagen, otro texto), el agente está contestando eso, no la pregunta.
+    if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.createdAt || now } })) return;
     let upd = null;
     if (!log.agentAnswer) upd = await SupportBotLog.updateOne({ messageId: log.messageId, agentAnswer: '' }, { $set: { agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
     else if (log.agentName === name && log.agentAt && now.getTime() - new Date(log.agentAt).getTime() < SB_PAIR_JOIN_MS && log.agentAnswer.length + a.length <= 700)
@@ -9538,7 +9544,7 @@ app.get('/api/admin/support-bot/learned', authMiddleware, adminMiddleware, _sbGa
   try {
     const st = String(req.query.status || '');
     const status = ['pending', 'approved', 'rejected'].includes(st) ? st : (st === 'auto' ? 'approved' : 'pending');
-    const items = await SupportBotLearned.find(st === 'auto' ? { status, auto: true } : { status }).sort(status === 'pending' ? { count: -1, createdAt: -1 } : { updatedAt: -1 }).limit(200).select('id question answer variants status source agent count uses createdAt autoNote reviewedBy auto').lean();
+    const items = await SupportBotLearned.find(st === 'auto' ? { status, auto: true } : (st === 'approved' ? { status, auto: { $ne: true } } : { status })).sort(status === 'pending' ? { count: -1, createdAt: -1 } : { updatedAt: -1 }).limit(200).select('id question answer variants status source agent count uses createdAt autoNote reviewedBy auto').lean();
     res.json({ success: true, items });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
@@ -9589,6 +9595,16 @@ app.get('/api/admin/support-bot/log', authMiddleware, adminMiddleware, _sbGate, 
     res.json({ success: true, items });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
+// Barrido: pares que quedaron sin aprender porque el proceso se reinició antes del temporizador (cada 2 min, hasta 50).
+const _sbPairSweep = setInterval(async () => {
+  try {
+    if (!(await featureFlags.isOn('supportBot'))) return;
+    const now = Date.now();
+    const rows = await SupportBotLog.find({ agentAnswer: { $ne: '' }, learnedAt: null, agentAt: { $lte: new Date(now - 3 * 60 * 1000), $gte: new Date(now - 60 * 60 * 1000) } }).sort({ agentAt: 1 }).limit(50).select('messageId').lean();
+    for (const r of rows) await _sbLearnFromLog(r.messageId);
+  } catch (e) { logger.warn(`[support-bot] barrido de pares: ${e.message}`); }
+}, 2 * 60 * 1000);
+if (_sbPairSweep.unref) _sbPairSweep.unref();
 // ===== fin #260 SOPORTE CON IA =====
 
 /** ¿Los usuarios NUEVOS se crean directo en la plataforma nueva? */

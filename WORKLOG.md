@@ -77,7 +77,18 @@ sepa derive a una persona; que el cliente no sepa que es un bot, que tarde unos 
   - Panel: filtro "Aprobadas SOLAS" y botón para devolverlas todas a pendiente (`/auto-reset`). Cola llena: solo se borran las ya
     descartadas por la revisión o las propuestas por la IA.
   - Lo de "comprobante ⇒ carga directa" NO se tocó: ya lo hace la app (carga automática); el bot no acredita nada.
-  - Sin hacer: mejorar una aprobada sola cuando otro agente contesta mejor (se queda con la primera). Test: 135. NO re-auditado al subirlo.
+  - Sin hacer: mejorar una aprobada sola cuando otro agente contesta mejor (se queda con la primera).
+  - **Segunda auditoría (sobre 8bad9ed) — corregido:** `wantsCbu` solo dispara con un pedido inequívoco y NUNCA si el texto habla de
+    retiro / cobro / otra cuenta / "no quiero" (mandaba el CBU de carga a quien pasaba su alias para un retiro); la PREGUNTA del
+    cliente pasa su propio filtro antes de aprobarse (`AUTO_Q_BAD_RE`: sin `|`, `:`, números largos ni órdenes) y los ejemplos viajan
+    sin esos separadores; `AUTO_BAD_RE` suma plazos ("24hs", "10 min"), promos / bono / %, plurales ("te regalamos"), ig / wp, pedir
+    usuario / pin / documento, "listo, cargado"; el texto aprobado es SIEMPRE el del agente (la revisión no reescribe); un intento
+    solo cuenta si la IA opinó; el par no se arma si el cliente mandó algo después de la pregunta; barrido cada 2 min de pares que un
+    reinicio dejó sin aprender; `max_tokens` del juez 4000; las aprobadas por una persona se leen aparte de las solas; el filtro
+    "Aprobadas" del panel ya no mezcla las solas. `textIsSafe` frena "al alias …", "cbu es …", "a la cuenta de …".
+  - Sin corregir (bajo): el precio de caché de un modelo en `PRICES` (solo el costo mostrado, sin verificar); `pickExamples` trae
+    ejemplos con una sola palabra en común; la configuración tiene 20–30 s de memoria en `_sbRun` (nunca un mensaje al cliente).
+    Estas correcciones NO volvieron a pasar por auditor. Test: 144.
 - Sin corregir (conocido): un agente que escribe en el mismo segundo que el bot produce dos respuestas; "escribiendo…" puede quedar pegado
   si el proceso muere justo ahí; los avisos `system` (p. ej. comisión de referidos) callan al bot 2 h de más; el informe de demoras
   muestra "Soporte con IA" como un agente.

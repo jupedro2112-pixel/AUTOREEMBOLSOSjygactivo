@@ -18516,7 +18516,7 @@ async function testSupportBot() {
     const out = document.getElementById('sbTestOut'); const text = (document.getElementById('sbTestText') || {}).value || '';
     if (!text.trim()) return; out.textContent = 'Pensando…';
     try {
-        const r = await authFetch('/api/admin/support-bot/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, stage: (document.getElementById('sbTestStage') || {}).value }) }); const j = await r.json();
+        const r = await authFetch('/api/admin/support-bot/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, stage: (document.getElementById('sbTestStage') || {}).value, agentName: (document.getElementById('sbName') || {}).value, model: (document.getElementById('sbModel') || {}).value, extraInfo: (document.getElementById('sbExtra') || {}).value }) }); const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'error');
         out.innerHTML = '<div><b>' + escapeHtml(_sbKind[j.kind] || j.kind) + '</b>' + (j.seconds ? ' · tardaría ~' + j.seconds + ' s' : '') + '</div>' + (j.reply ? '<div style="margin-top:4px;padding:8px;background:rgba(255,255,255,.06);border-radius:8px">' + escapeHtml(j.reply) + '</div>' : '') + (j.note ? '<div style="margin-top:4px;color:#94a3b8;font-size:.8rem">' + escapeHtml(j.note) + '</div>' : '');
     } catch (e) { out.innerHTML = '<span style="color:#f87171">' + escapeHtml(e.message) + '</span>'; }

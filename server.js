@@ -9418,7 +9418,10 @@ app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate
   try {
     const text = String((req.body || {}).text || '').trim().slice(0, 600);
     if (!text) return res.status(400).json({ error: 'Escribí una pregunta' });
-    const cfg = await _sbCfg(true);
+    const cfg = Object.assign({}, await _sbCfg(true));
+    // Se prueba con lo que está escrito en el formulario (nombre, IA, texto extra), aunque todavía no se haya guardado.
+    const _tb = req.body || {};
+    if (_tb.agentName != null || _tb.model != null || _tb.extraInfo != null) { const n = _sbNormCfg(Object.assign({}, cfg, { agentName: _tb.agentName != null ? _tb.agentName : cfg.agentName, model: _tb.model != null ? _tb.model : cfg.model, extraInfo: _tb.extraInfo != null ? _tb.extraInfo : cfg.extraInfo })); cfg.agentName = n.agentName; cfg.model = n.model; cfg.extraInfo = n.extraInfo; }
     if (supportBot.isComplaint(text)) return res.json({ success: true, kind: 'complaint', reply: '', note: 'Es un reclamo o un tema de plata: va directo a una persona, sin IA.' });
     const hit = supportBot.bestLearned(text, await _sbLearnedApproved());
     if (hit) return res.json({ success: true, kind: 'learned', reply: hit.entry.answer, note: 'Respuesta aprendida y aprobada (sin IA).' });

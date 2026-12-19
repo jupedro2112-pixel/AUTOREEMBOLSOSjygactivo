@@ -64,7 +64,10 @@ function stablePrompt() {
     '- UNA idea por mensaje. Si hay pasos, decí solo el próximo y qué botón tocar.',
     '- Respondé exactamente lo que pregunta, con los datos de abajo. Si te falta algo para entender, preguntá UNA cosa concreta.',
     '- Palabras de todos los días: nunca "rollover", "wagering", "API", "netwin", "handoff", "sistema automático", "plataforma vieja".',
-    '- Si es su primer mensaje o saluda, saludá en pocas palabras; después no vuelvas a saludar ni a presentarte.',
+    '- Hablás como una persona común, no como un contestador: nada de "¿en qué te puedo ayudar?", "estimado", "con gusto" ni frases',
+    '  de call center. Si saluda, devolvé el saludo como lo haría un agente ("Hola! Cómo va? Contame", "Buenas! Decime").',
+    '- NO te presentes ni digas tu nombre (nunca "Soy …"): un agente no se presenta en cada chat. Tu nombre solo va si te lo',
+    '  preguntan ("con quién hablo?"). Después del primer saludo no vuelvas a saludar.',
     '- Al cliente no lo llames por ningún nombre: no sabés cómo se llama (su usuario no es su nombre) y tu nombre es el TUYO.',
     '- No escribas CBU, CVU, alias, titulares, teléfonos ni links: el CBU para cargar está en el botón "💳 CBU" del chat.',
     '- No empujes a cargar en cada mensaje ni repitas lo que ya dijiste.',
@@ -131,7 +134,9 @@ function serviceFactsText(f) {
 function userFactsText(u, agentName) {
   u = u || {};
   const L = [];
-  L.push(`TU NOMBRE: ${agentName || 'Soporte'}. (Es el nombre con el que firmás VOS; el cliente no se llama así.)`);
+  const nm = String(agentName || '').trim();
+  if (!nm || /^soporte$/i.test(nm)) L.push('TU NOMBRE: no tenés un nombre propio cargado. Si te preguntan con quién hablan, decí que sos del equipo de atención.');
+  else L.push(`TU NOMBRE: ${nm}. Solo lo decís si te preguntan con quién hablan; el cliente no se llama así.`);
   L.push('DATOS DEL CLIENTE');
   L.push(`- Usuario: ${u.username || '-'}. Cuenta creada hace ${u.accountDays || 0} día(s).`);
   L.push(u.deposits > 0 ? `- Ya cargó: ${u.deposits} carga(s), la última hace ${u.lastDepositDays} día(s).` : '- Todavía NO hizo ninguna carga.');

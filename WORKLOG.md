@@ -45,6 +45,10 @@ sepa derive a una persona; que el cliente no sepa que es un bot, que tarde unos 
   mensajes). Toda respuesta frena el reloj de demora. Topes de IA: por día (`dailyAiMax`, 3.000) y 15 por cliente por hora. Cola para
   aprobar: 500 como mucho; a una aprobada no se le suman formas de preguntar solas. `textIsSafe` también frena "palabra.palabra" (alias,
   links cortos). Prender la llave vuelve SIEMPRE a aprendizaje. Lo corregido NO volvió a pasar por auditor.
+- **#260b (primera prueba real del owner, 19/12):** la IA contestó "¡Hola! Soy Soporte, ¿en qué te puedo ayudar?" — sonaba a robot. El
+  pedido ahora dice: hablar como una persona común, sin frases de call center, NO presentarse ni decir el nombre salvo que pregunten con
+  quién hablan; sin nombre cargado (o "Soporte") no tiene nombre propio. "Probar" usa el nombre / IA / texto extra escritos en el
+  formulario aunque no estén guardados (el owner había escrito "Carla" sin guardar). Confirmado: la llamada a la IA real funciona.
 - Sin corregir (conocido): un agente que escribe en el mismo segundo que el bot produce dos respuestas; "escribiendo…" puede quedar pegado
   si el proceso muere justo ahí; los avisos `system` (p. ej. comisión de referidos) callan al bot 2 h de más; el informe de demoras
   muestra "Soporte con IA" como un agente.

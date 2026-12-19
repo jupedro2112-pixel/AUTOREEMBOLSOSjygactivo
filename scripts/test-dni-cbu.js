@@ -1041,7 +1041,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('mutación (#242d panel): sin ese corte el "Listo" tapa el error → se nota', bfm.toasts.some((x) => /^Listo/.test(x[0])));
   }
   t('panel: versión del SW del panel v110 o más', (Number((/CACHE_VERSION = 'v(\d+)'/.exec(read('public/admin-sw.js')) || [])[1]) >= 110));
-  t('PWA: no se tocó (sigue en v86 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v86'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
+  t('PWA: no se tocó (sigue en v87 y no conoce el DNI ni el modo)', /CACHE_VERSION = 'v87'/.test(read('public/firebase-messaging-sw.js')) && !/dniCbu|cbuMode|cbuSpecial/.test(read('public/js/ui.js') + read('public/js/app.js') + read('public/index.html')));
   // =====================================================================================================================
   // 11) #244 — HASTA 3 CUENTAS ESPECIALES con tope diario / mensual y rotación
   // =====================================================================================================================

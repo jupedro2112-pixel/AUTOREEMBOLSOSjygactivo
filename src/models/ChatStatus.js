@@ -81,7 +81,10 @@ const chatStatusSchema = new mongoose.Schema({
   ratingRequestedAt: { type: Date, default: null }, // última encuesta 👍👎 enviada (tope 6 h)
   // ===== #250 Pedir el comprobante completo (sin default: solo se escriben con la función prendida) =====
   receiptAskAt: { type: Date },      // último pedido automático (también es el candado entre instancias)
-  receiptAskCount: { type: Number }  // pedidos seguidos dentro de la ventana
+  receiptAskCount: { type: Number },  // pedidos seguidos dentro de la ventana
+  // ===== #260 Soporte con IA (sin default: solo se escriben con la función prendida) =====
+  sbHandoffAt: { type: Date },       // último pase a una persona (el bot se calla un rato; también es el turno entre instancias)
+  sbMuteUntil: { type: Date }        // el bot dejó de contestarle hasta esta hora (molestaba)
 }, {
   timestamps: true
 });

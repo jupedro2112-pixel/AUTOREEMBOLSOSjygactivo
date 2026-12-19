@@ -17,6 +17,42 @@ plataforma). Pidió "que haga la prueba y vea que rechaza". `_staffCreateOnPartn
 el log. El registro PÚBLICO del cliente sigue con la regla estricta local (no se tocó). No toca el motor. Test: `node scripts/test-staff-create-partner.js` (24 OK).
 Sin auditor (cambio de 3 líneas en un alta que ya cortaba ante cualquier rechazo de la plataforma).
 
+### #260 🤖 Soporte con IA — PILOTO en esta app (2026-12-19) — APAGADO de fábrica
+
+Owner: replicar la atención con IA de PICAROJA (#1042) en los demás equipos (menos SANTINOGANAMOS). Antes se analizó con sus números
+(PICAROJA: ~100 respuestas / día, ~10% pasa a un agente, US$ 1,57 en el mes; sin prueba de que suba la venta) y se acordó un PILOTO en
+AUTOREEMBOLSOS: "que vaya aprendiendo con los chats de los agentes y después de una semana tenga la base para mandarse solo; que cuando no
+sepa derive a una persona; que el cliente no sepa que es un bot, que tarde unos segundos y aparezca escribiendo".
+- No es una copia: PICAROJA tiene un canal de Soporte aparte y todo por botones; acá hay UN chat donde se hace todo. Se adaptó.
+- Llave `supportBot` (COMANDOS → 🧩 Funciones nuevas). Prendida nace en **modo APRENDIZAJE**: no le escribe a nadie; por cada texto de un
+  cliente anota qué habría contestado (`SupportBotLog`) y, cuando un agente contesta, guarda el par como candidato PARA APROBAR.
+- **Modo RESPONDER** (lo elige el admin general en 🤖 Soporte con IA): contesta con "escribiendo…" y demora (base 5–10 s + extra por largo),
+  firmado con un nombre configurable. Orden: reclamo / plata ⇒ persona (sin IA) · aprendida aprobada (sin IA) · IA (Haiku 5.5, misma clave
+  de la IA de comprobantes). No se mete si: el chat no está en Abiertos, una persona escribió en las últimas 2 h, mandó una imagen hace
+  menos de 30 min, ya pasó a una persona hace menos de 60 min, o está silenciado. Pase a una persona = nota interna 🤖➡️👤 + una frase
+  (`/sys_bot_handoff`) y el chat queda ABIERTO. Si lo resolvió el bot, el chat se cierra (tilde `closeOnReply`).
+- Límites: nunca toca plata; nunca escribe CBU, links, teléfonos ni @ (`textIsSafe`, también al aprobar); si le preguntan EN SERIO si es
+  un bot no lo niega (dice que es la asistente del equipo y pasa a una persona) — el owner pidió "que el cliente no sepa" y se le avisó este límite.
+- Mudanza: a la IA se le pasa, por cliente, si se está mudando o se mudó hace menos de 7 días; en una app sin mudanza no aparece.
+- Panel: configuración, "Probar", respuestas aprendidas (aprobar / editar / descartar / cargar a mano), comparación bot ↔ agente, 14 días
+  de números con el costo. Solo admin general.
+- **Auditoría (antes de subir) — corregido:** una aprendida ya no se dispara por UNA palabra en común ("ya cargué y nada" recibía la
+  respuesta de "cómo cargar"): hacen falta 2 y se sacaron de las palabras vacías las que cambian el sentido (como, ya, me, cuando…);
+  más reclamos reconocidos (no me deja, dónde está mi…, cuándo me pagan, ya transferí, hablar con alguien, "??"). En Responder NO se mete
+  si hay un comprobante esperando, un retiro sin terminar, una imagen de las últimas 24 h que nadie atendió y sin carga después, o un
+  pase a una persona que nadie atendió (`_sbPendingForHuman`). El bot NO es un agente para la auditoría de atención ni la encuesta
+  (`_isAgentMsg`) y su frase de espera no cuenta como respuesta. Al cliente no le viaja la marca del bot (`_sbPublicMsg`: socket y GET de
+  mensajes). Toda respuesta frena el reloj de demora. Topes de IA: por día (`dailyAiMax`, 3.000) y 15 por cliente por hora. Cola para
+  aprobar: 500 como mucho; a una aprobada no se le suman formas de preguntar solas. `textIsSafe` también frena "palabra.palabra" (alias,
+  links cortos). Prender la llave vuelve SIEMPRE a aprendizaje. Lo corregido NO volvió a pasar por auditor.
+- Sin corregir (conocido): un agente que escribe en el mismo segundo que el bot produce dos respuestas; "escribiendo…" puede quedar pegado
+  si el proceso muere justo ahí; los avisos `system` (p. ej. comisión de referidos) callan al bot 2 h de más; el informe de demoras
+  muestra "Soporte con IA" como un agente.
+- De paso: 3 tests viejos esperaban la PWA en v86 (quedó en v87 con el #257) → actualizados. `test-sorteos-server` "B3" falla también en
+  una copia limpia de antes de este cambio (no es de #260).
+- Test: `node scripts/test-support-bot.js` (81). Probado con dobles: NO contra la API real de la IA ni en un chat real.
+- Plan del piloto: 1 semana en aprendizaje → aprobar lo aprendido → Responder → medir 2 semanas → recién ahí replicar (auditor antes).
+
 ### Estado de la mudanza al 2026-12-19
 - #258, #259 y #259b DESPLEGADOS en producción (AWS) el 18/12.
 - Los 18 frenados por punto en el nombre: el owner los creó A MANO en el panel de jugaygana.io y los mudó con "Mudar ahora" — todos mudados.

@@ -1,0 +1,21 @@
+// #260 SOPORTE CON IA — una fila por mensaje del cliente que el bot miró. `messageId` único = turno entre instancias.
+// En modo aprendizaje guarda qué HABRÍA contestado el bot y qué contestó el agente, para comparar. Se borra sola a los 30 días.
+const mongoose = require('mongoose');
+const schema = new mongoose.Schema({
+  messageId: { type: String, required: true, unique: true },
+  userId: { type: String, required: true },
+  username: { type: String, default: '' },
+  mode: { type: String, default: 'learn' },           // learn | reply
+  question: { type: String, default: '' },
+  kind: { type: String, default: 'claimed' },         // claimed | ai | learned | handoff | complaint | ignore | skipped | error
+  draft: { type: String, default: '' },               // lo que contestó / habría contestado el bot
+  reason: { type: String, default: '' },              // motivo del pase a una persona, del salteo o del error
+  sent: { type: Boolean, default: false },            // true = salió al cliente
+  agentAnswer: { type: String, default: '' },         // lo que contestó una persona después
+  agentName: { type: String, default: '' },
+  agentAt: { type: Date, default: null },
+  createdAt: { type: Date, default: Date.now }
+});
+schema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });
+schema.index({ userId: 1, createdAt: -1 });
+module.exports = mongoose.models.SupportBotLog || mongoose.model('SupportBotLog', schema);

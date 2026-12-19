@@ -1,0 +1,17 @@
+// #260 SOPORTE CON IA — respuestas aprendidas. Nacen `pending` (de un agente o de la IA) y solo se usan `approved` (las aprueba el admin general).
+const mongoose = require('mongoose');
+const schema = new mongoose.Schema({
+  id: { type: String, required: true, unique: true },
+  question: { type: String, required: true },
+  answer: { type: String, required: true },
+  variants: { type: [String], default: [] },          // otras formas de preguntar lo mismo
+  status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending', index: true },
+  source: { type: String, enum: ['agent', 'ai', 'manual'], default: 'agent' },
+  agent: { type: String, default: null },             // quién contestó (si vino de un agente)
+  count: { type: Number, default: 1 },                // veces que apareció la misma pregunta
+  uses: { type: Number, default: 0 },                 // veces que el bot contestó con esta
+  reviewedBy: { type: String, default: null },
+  reviewedAt: { type: Date, default: null }
+}, { timestamps: true });
+schema.index({ status: 1, count: -1 });
+module.exports = mongoose.models.SupportBotLearned || mongoose.model('SupportBotLearned', schema);

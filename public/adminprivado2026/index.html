@@ -109,6 +109,10 @@
                     <span id="mudAttentionBadge" class="badge hidden">0</span>
                 </a>
                 <!-- #232/#233: secciones nuevas, APAGADAS de fábrica (COMANDOS → 🧩 Funciones nuevas) y solo para el admin general -->
+                <a href="#" class="nav-item" data-section="supportBot" data-feature="supportBot" data-admin-only="1" style="display:none" title="Asistente con IA para el chat: aprende de los agentes y, cuando lo decidas, contesta solo">
+                    <span>🤖</span>
+                    <span>Soporte con IA</span>
+                </a>
                 <a href="#" class="nav-item" data-section="fraud" data-feature="fraudRadar" data-admin-only="1" style="display:none" title="Clientes que podrían estar intentando estafar: evidencia para revisar (se prende en COMANDOS → Funciones nuevas)">
                     <span>🚨</span>
                     <span>Alertas de estafa</span>
@@ -1768,6 +1772,60 @@
                 <div id="wrBody" style="font-size:.85rem">Cargando…</div>
             </section>
             <!-- ===== fin #238 ===== -->
+            <!-- #260 SOPORTE CON IA (adaptación del #1042 de PICAROJA) — apagado de fábrica; nace en modo aprendizaje -->
+            <section id="supportBotSection" class="section">
+                <div class="panel-header">
+                    <h2>🤖 Soporte con IA</h2>
+                    <button class="btn btn-secondary" onclick="loadSupportBot()">🔄</button>
+                </div>
+                <div class="card" style="margin-bottom:1rem;font-size:.82rem;color:#a5b4fc;line-height:1.5">
+                    <b>Aprendizaje:</b> no le escribe a ningún cliente. Mira los mensajes de texto, anota qué habría contestado y qué contestó el agente, y junta respuestas para aprobar.<br>
+                    <b>Responder:</b> contesta él, con "escribiendo…" y unos segundos de demora. Todo reclamo o tema de plata pasa a una persona (nota 🤖➡️👤 en el chat) y si un agente escribe, se calla.<br>
+                    Nunca toca plata, nunca escribe CBU, links ni teléfonos. Las imágenes (comprobantes) no las contesta.
+                </div>
+                <div id="sbStatus" style="margin-bottom:.6rem;font-size:.85rem"></div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem">Configuración</h3>
+                    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;font-size:.85rem">
+                        <label>Modo<br><select id="sbMode" class="form-input" style="width:auto"><option value="learn">Aprendizaje (no le escribe a nadie)</option><option value="reply">Responder (contesta a los clientes)</option></select></label>
+                        <label>Nombre con el que firma<br><input id="sbName" class="form-input" style="width:150px" maxlength="24"></label>
+                        <label>IA<br><select id="sbModel" class="form-input" style="width:auto"></select></label>
+                        <label>Demora (segundos)<br><input id="sbWaitMin" type="number" min="2" max="60" class="form-input" style="width:70px"> a <input id="sbWaitMax" type="number" min="2" max="60" class="form-input" style="width:70px"></label>
+                        <label>Se calla si escribió un agente (horas)<br><input id="sbPause" type="number" min="1" max="48" class="form-input" style="width:80px"></label>
+                        <label>Tras pasar a una persona, espera (min)<br><input id="sbHandoffPause" type="number" min="5" max="1440" class="form-input" style="width:80px"></label>
+                        <label>Respuestas por charla antes de pasar<br><input id="sbMax" type="number" min="1" max="20" class="form-input" style="width:80px"></label>
+                        <label>Deja de contestar a quien molesta (horas)<br><input id="sbMute" type="number" min="1" max="72" class="form-input" style="width:80px"></label>
+                        <label style="display:flex;gap:6px;align-items:center"><input id="sbClose" type="checkbox"> Cerrar el chat cuando lo resuelve el bot</label>
+                    </div>
+                    <div style="margin-top:.7rem;font-size:.85rem">Información extra para el bot (promos del momento, horarios, aclaraciones; una por línea). No pongas CBU ni teléfonos.<br>
+                        <textarea id="sbExtra" class="form-input" rows="4" maxlength="4000" style="width:100%"></textarea></div>
+                    <button class="btn btn-primary" style="margin-top:.6rem" onclick="saveSupportBot()">Guardar</button>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem">Probar (no le escribe a nadie)</h3>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                        <select id="sbTestStage" class="form-input" style="width:auto"><option value="nuevo">Cliente sin carga</option><option value="cargo">Cliente que ya cargó</option></select>
+                        <input id="sbTestText" class="form-input" style="flex:1;min-width:220px" maxlength="600" placeholder="Ej.: hola, cómo hago para cargar?">
+                        <button class="btn btn-secondary" onclick="testSupportBot()">Probar</button>
+                    </div>
+                    <div id="sbTestOut" style="margin-top:.6rem;font-size:.9rem"></div>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem">🧠 Respuestas aprendidas</h3>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:.6rem">
+                        <select id="sbLearnStatus" class="form-input" style="width:auto" onchange="loadSupportBotLearned()"><option value="pending">Para aprobar</option><option value="approved">Aprobadas (las usa el bot)</option><option value="rejected">Descartadas</option></select>
+                        <button class="btn btn-secondary" onclick="addSupportBotLearned()">➕ Cargar una a mano</button>
+                    </div>
+                    <div style="font-size:.78rem;color:#94a3b8;margin-bottom:.5rem">Aprobá solo respuestas que le sirvan a CUALQUIER cliente. Si tiene un dato de un cliente (un monto, "ya te lo cargué"), editala antes o descartala.</div>
+                    <div id="sbLearnList">—</div>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .6rem">🔎 Comparación: el bot y el agente</h3>
+                    <div style="display:flex;gap:8px;margin-bottom:.6rem"><select id="sbLogOnly" class="form-input" style="width:auto" onchange="loadSupportBotLog()"><option value="agent">Solo donde contestó un agente</option><option value="">Todo</option></select></div>
+                    <div id="sbLogList">—</div>
+                </div>
+                <div class="card"><h3 style="margin:0 0 .6rem">📊 Últimos 14 días</h3><div id="sbStats">—</div></div>
+            </section>
             <section id="fraudSection" class="section">
                 <div class="panel-header">
                     <h2>🚨 Alertas de estafa</h2>

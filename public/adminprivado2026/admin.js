@@ -2029,7 +2029,7 @@ function addMessageToChat(message, isOutgoing = false) {
         msgDiv.innerHTML = `
             <div class="message-header">
                 <span class="icon icon-user"></span>
-                <span>${escapeHtml(message.senderUsername)}</span>
+                <span>${message.metadata && message.metadata.bot ? '🤖 ' : ''}${escapeHtml(message.senderUsername)}</span>
             </div>
             <div class="message-content">${formatMessageContent(message)}</div>
             <div class="message-time">${formatChatTime(message.timestamp || new Date())}</div>
@@ -4781,6 +4781,11 @@ function switchSection(section) {
         if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
         if (!_featureOnOrToast(section === 'fraud' ? 'fraudRadar' : 'datosIa', section === 'fraud' ? 'Alertas de estafa' : 'Datos IA')) return;
     }
+    // #260: Soporte con IA — solo admin general y con la función prendida.
+    if (section === 'supportBot') {
+        if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
+        if (!_featureOnOrToast('supportBot', 'Soporte con IA')) return;
+    }
     // #237: Historias y su cronograma — solo admin general y con la función prendida.
     if (section === 'stories' || section === 'cronohist') {
         if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; }
@@ -4824,6 +4829,7 @@ function switchSection(section) {
     if (section === 'banksConfig') { if (currentAdmin?.role !== 'admin') { showToast('No tienes permiso para acceder a esta sección', 'error'); return; } loadBanksConfigSection(); } // #195
     if (section === 'datos') loadDatos();
     if (section === 'fraud') loadFraud(); // #232
+    if (section === 'supportBot') loadSupportBot(); // #260
     if (section === 'stories') loadAppStories(); // #237
     if (section === 'cronohist') loadStoriesAuto(); // #237
     if (section === 'notifCenter') loadNotifCenter(false); // #238
@@ -8227,7 +8233,7 @@ function createMessageElement(message) {
     msgDiv.innerHTML = `
         <div class="message-header">
             <span class="icon icon-user"></span>
-            <span>${escapeHtml(message.senderUsername || 'Usuario')}</span>
+            <span>${message.metadata && message.metadata.bot ? '🤖 ' : ''}${escapeHtml(message.senderUsername || 'Usuario')}</span>
         </div>
         <div class="message-content">${content}</div>
         <div class="message-time">${time}</div>
@@ -18470,3 +18476,101 @@ document.addEventListener('click', function (ev) {
 window.loadNotifCenter = loadNotifCenter; window.ncSave = ncSave; window.ncRunNow = ncRunNow; window.loadWeeklyReview = loadWeeklyReview; window.wrRunNow = wrRunNow; window.wrCopy = wrCopy;
 window.loadAutopilotCard = loadAutopilotCard; window.apRunToday = apRunToday;
 // ====== fin #238/#239 ======
+
+// ===== #260 SOPORTE CON IA (panel) =====
+let _sbData = null, _sbLearn = [];
+const _sbKind = { ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
+async function loadSupportBot() {
+    const st = document.getElementById('sbStatus'); if (!st) return;
+    st.textContent = 'Cargando…';
+    try {
+        const r = await authFetch('/api/admin/support-bot'); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        _sbData = j; const c = j.config || {};
+        const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        set('sbMode', c.mode); set('sbName', c.agentName); set('sbWaitMin', c.waitMin); set('sbWaitMax', c.waitMax); set('sbPause', c.pauseHours);
+        set('sbHandoffPause', c.handoffPauseMin); set('sbMax', c.aiMaxReplies); set('sbMute', c.muteHours); set('sbExtra', c.extraInfo || '');
+        const ck = document.getElementById('sbClose'); if (ck) ck.checked = c.closeOnReply !== false;
+        const names = { 'claude-haiku-5-5': 'Haiku 5.5 (la más barata) — recomendada', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5 (la más cara)' };
+        const sel = document.getElementById('sbModel');
+        if (sel) { sel.innerHTML = (j.models || []).map((m) => '<option value="' + escapeHtml(m) + '">' + escapeHtml(names[m] || m) + '</option>').join(''); sel.value = c.model; }
+        st.innerHTML = (c.mode === 'reply' ? '<b style="color:#4ade80">🟢 RESPONDIENDO a los clientes</b>' : '<b style="color:#fbbf24">🟡 Modo APRENDIZAJE: no le escribe a nadie</b>')
+            + ' · ' + (j.aiAvailable ? (j.aiDown ? '<span style="color:#f87171">IA en pausa (sin saldo o clave rechazada)</span>' : 'IA con clave') : '<span style="color:#f87171">IA SIN clave (Config privada → IA de comprobantes)</span>')
+            + ' · para aprobar: <b>' + (j.pending || 0) + '</b> · aprobadas: <b>' + (j.approved || 0) + '</b>';
+        const rows = (j.stats || []).map((s) => '<tr><td>' + escapeHtml(s.day) + '</td><td>' + (s.seen || 0) + '</td><td>' + (s.ai || 0) + '</td><td>' + (s.learned || 0) + '</td><td>' + (s.handoffs || 0) + '</td><td>' + (s.skipped || 0) + '</td><td>' + (s.errors || 0) + '</td><td>' + (s.sent || 0) + '</td><td>' + (s.agentPairs || 0) + '</td><td>US$ ' + ((s.costMicro || 0) / 1e6).toFixed(3) + '</td></tr>').join('');
+        document.getElementById('sbStats').innerHTML = rows ? '<div style="overflow:auto"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Día</th><th>Mensajes mirados</th><th>IA</th><th>Aprendidas</th><th>A una persona</th><th>No intervino</th><th>Errores</th><th>Enviados al cliente</th><th>Respuestas de agentes</th><th>Costo IA</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : 'Todavía no hay datos.';
+        loadSupportBotLearned(); loadSupportBotLog();
+    } catch (e) { st.innerHTML = '<span style="color:#f87171">No se pudo cargar: ' + escapeHtml(e.message) + '</span>'; }
+}
+async function saveSupportBot() {
+    const v = (id) => (document.getElementById(id) || {}).value;
+    const body = { mode: v('sbMode'), agentName: v('sbName'), model: v('sbModel'), waitMin: v('sbWaitMin'), waitMax: v('sbWaitMax'), pauseHours: v('sbPause'), handoffPauseMin: v('sbHandoffPause'), aiMaxReplies: v('sbMax'), muteHours: v('sbMute'), extraInfo: v('sbExtra'), closeOnReply: !!(document.getElementById('sbClose') || {}).checked };
+    if (body.mode === 'reply' && (!_sbData || (_sbData.config || {}).mode !== 'reply') && !confirm('Vas a pasar a modo RESPONDER: desde ahora el bot le va a escribir a los clientes. ¿Seguro?')) return;
+    try {
+        const r = await authFetch('/api/admin/support-bot', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        showToast('Guardado', 'success'); loadSupportBot();
+    } catch (e) { showToast(e.message, 'error'); }
+}
+async function testSupportBot() {
+    const out = document.getElementById('sbTestOut'); const text = (document.getElementById('sbTestText') || {}).value || '';
+    if (!text.trim()) return; out.textContent = 'Pensando…';
+    try {
+        const r = await authFetch('/api/admin/support-bot/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, stage: (document.getElementById('sbTestStage') || {}).value }) }); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        out.innerHTML = '<div><b>' + escapeHtml(_sbKind[j.kind] || j.kind) + '</b>' + (j.seconds ? ' · tardaría ~' + j.seconds + ' s' : '') + '</div>' + (j.reply ? '<div style="margin-top:4px;padding:8px;background:rgba(255,255,255,.06);border-radius:8px">' + escapeHtml(j.reply) + '</div>' : '') + (j.note ? '<div style="margin-top:4px;color:#94a3b8;font-size:.8rem">' + escapeHtml(j.note) + '</div>' : '');
+    } catch (e) { out.innerHTML = '<span style="color:#f87171">' + escapeHtml(e.message) + '</span>'; }
+}
+async function loadSupportBotLearned() {
+    const box = document.getElementById('sbLearnList'); if (!box) return;
+    const status = (document.getElementById('sbLearnStatus') || {}).value || 'pending';
+    try {
+        const r = await authFetch('/api/admin/support-bot/learned?status=' + status); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        _sbLearn = j.items || [];
+        if (!_sbLearn.length) { box.textContent = 'Nada por acá.'; return; }
+        const src = { agent: '👤 agente', ai: '🤖 IA', manual: '✍️ a mano' };
+        box.innerHTML = _sbLearn.map((it, i) => '<div style="border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;margin-bottom:8px;font-size:.85rem">'
+            + '<div style="color:#94a3b8;font-size:.75rem">' + escapeHtml(src[it.source] || it.source) + (it.agent ? ' (' + escapeHtml(it.agent) + ')' : '') + ' · apareció ' + (it.count || 1) + ' vez/veces' + (it.uses ? ' · usada ' + it.uses : '') + '</div>'
+            + '<div style="margin-top:4px">Pregunta<br><input class="form-input" style="width:100%" maxlength="300" data-sb-q="' + i + '" value="' + escapeHtml(it.question) + '"></div>'
+            + '<div style="margin-top:4px">Respuesta<br><textarea class="form-input" style="width:100%" rows="2" maxlength="800" data-sb-a="' + i + '">' + escapeHtml(it.answer) + '</textarea></div>'
+            + '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">'
+            + (status !== 'approved' ? '<button class="btn btn-primary" data-sb-act="approve" data-sb-i="' + i + '">✅ Aprobar</button>' : '<button class="btn btn-secondary" data-sb-act="approve" data-sb-i="' + i + '">💾 Guardar cambios</button>')
+            + (status !== 'rejected' ? '<button class="btn btn-secondary" data-sb-act="reject" data-sb-i="' + i + '">🚫 Descartar</button>' : '')
+            + '<button class="btn btn-secondary" data-sb-act="delete" data-sb-i="' + i + '">🗑️ Borrar</button></div></div>').join('');
+    } catch (e) { box.innerHTML = '<span style="color:#f87171">' + escapeHtml(e.message) + '</span>'; }
+}
+document.addEventListener('click', async (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('[data-sb-act]') : null; if (!b) return;
+    const i = Number(b.dataset.sbI), it = _sbLearn[i], action = b.dataset.sbAct; if (!it) return;
+    if (action === 'delete' && !confirm('¿Borrar esta respuesta?')) return;
+    const body = { action };
+    if (action === 'approve') { body.question = (document.querySelector('[data-sb-q="' + i + '"]') || {}).value; body.answer = (document.querySelector('[data-sb-a="' + i + '"]') || {}).value; }
+    try {
+        const r = await authFetch('/api/admin/support-bot/learned/' + encodeURIComponent(it.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        showToast('Listo', 'success'); loadSupportBot();
+    } catch (e) { showToast(e.message, 'error'); }
+});
+async function addSupportBotLearned() {
+    const question = prompt('Pregunta del cliente (como la escribiría):'); if (!question) return;
+    const answer = prompt('Respuesta del bot (corta, sin CBU ni links):'); if (!answer) return;
+    try {
+        const r = await authFetch('/api/admin/support-bot/learned', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question, answer }) }); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        showToast('Guardada y aprobada', 'success'); loadSupportBot();
+    } catch (e) { showToast(e.message, 'error'); }
+}
+async function loadSupportBotLog() {
+    const box = document.getElementById('sbLogList'); if (!box) return;
+    try {
+        const r = await authFetch('/api/admin/support-bot/log?only=' + ((document.getElementById('sbLogOnly') || {}).value || '')); const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        const items = j.items || [];
+        if (!items.length) { box.textContent = 'Todavía no hay nada para comparar.'; return; }
+        box.innerHTML = '<div style="overflow:auto;max-height:520px"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Cuándo</th><th>Cliente</th><th>Preguntó</th><th>El bot</th><th>El agente</th></tr></thead><tbody>'
+            + items.map((x) => '<tr><td style="white-space:nowrap">' + escapeHtml(new Date(x.createdAt).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires' })) + '</td><td>' + escapeHtml(x.username || '') + '</td><td>' + escapeHtml(x.question || '') + '</td><td><b>' + escapeHtml(_sbKind[x.kind] || x.kind) + (x.sent ? ' (enviado)' : '') + '</b>' + (x.draft ? '<br>' + escapeHtml(x.draft) : '') + (x.reason ? '<br><span style="color:#94a3b8">' + escapeHtml(x.reason) + '</span>' : '') + '</td><td>' + (x.agentAnswer ? '<b>' + escapeHtml(x.agentName || '') + ':</b> ' + escapeHtml(x.agentAnswer) : '—') + '</td></tr>').join('') + '</tbody></table></div>';
+    } catch (e) { box.innerHTML = '<span style="color:#f87171">' + escapeHtml(e.message) + '</span>'; }
+}
+window.loadSupportBot = loadSupportBot; window.saveSupportBot = saveSupportBot; window.testSupportBot = testSupportBot; window.loadSupportBotLearned = loadSupportBotLearned; window.addSupportBotLearned = addSupportBotLearned; window.loadSupportBotLog = loadSupportBotLog;
+// ===== fin #260 SOPORTE CON IA (panel) =====

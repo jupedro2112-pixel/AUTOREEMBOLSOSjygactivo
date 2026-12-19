@@ -71,6 +71,10 @@ const ChatDelay = require('./src/models/ChatDelay');
 const Comprobante = require('./src/models/Comprobante');
 const comprobanteAi = require('./src/services/comprobanteAiService');
 const chatAuditAi = require('./src/services/chatAuditAiService');   // #132 auditoría de atención (IA)
+const supportBot = require('./src/services/supportBot');             // #260 soporte con IA (apagado de fábrica)
+const SupportBotLearned = require('./src/models/SupportBotLearned');
+const SupportBotLog = require('./src/models/SupportBotLog');
+const SupportBotStat = require('./src/models/SupportBotStat');
 const telegramAlert = require('./src/services/telegramAlertService'); // #132 alertas al supervisor
 const ChatAudit = require('./src/models/ChatAudit');
 const ChatRating = require('./src/models/ChatRating');
@@ -3999,7 +4003,7 @@ function _isAutoClientMessage(content) {
   const t = content.trim();
   return _isAutoClientNotice(t) || /^💳 Solicito los datos para transferir/i.test(t);
 }
-function _isAgentMsg(m) { return m.type !== 'system' && m.senderRole !== 'user' && m.senderUsername !== 'Sistema'; }
+function _isAgentMsg(m) { return m.type !== 'system' && m.senderRole !== 'user' && m.senderUsername !== 'Sistema' && m.senderId !== 'support-bot'; } // #260: el bot no es un agente (ni auditoría ni encuesta)
 
 // Mensajes del tramo (sin adminOnly) + agentes que participaron + conteos.
 //  userMsgs     = mensajes REALES del cliente (sin los automáticos)
@@ -4021,7 +4025,7 @@ function _auditCountMessages(msgs) {
     const m = msgs[i];
     if (m.senderRole !== 'user' || m._auto) continue;
     // #250b: el pedido automático del comprobante ('system' firmado "Soporte") no cuenta como respuesta.
-    const answered = msgs.slice(i + 1).some(x => x.senderRole !== 'user' && !(x.type === 'system' && x.senderUsername === 'Soporte'));
+    const answered = msgs.slice(i + 1).some(x => x.senderRole !== 'user' && !(x.type === 'system' && x.senderUsername === 'Soporte') && !(x.senderId === 'support-bot' && x.metadata && x.metadata.kind === 'handoff')); // #260: la frase de espera del bot no es una respuesta
     if (!answered) unanswered++;
   }
   return { agents, userMsgs: realUser.length, agentMsgs, unanswered };
@@ -9046,6 +9050,434 @@ setInterval(async () => {
   } catch (_) {}
 }, 2 * 60 * 1000).unref();
 
+// ===== #260 SOPORTE CON IA (adaptación del #1042 de PICAROJAoficial — src/services/supportBot.js, src/models/SupportBot{Learned,Log,Stat}.js) =====
+// APAGADO de fábrica (llave `supportBot`, COMANDOS → 🧩 Funciones nuevas). Con la llave prendida nace en MODO APRENDIZAJE:
+// no le escribe a ningún cliente; solo anota qué habría contestado y qué contestó el agente. El modo "Responder" lo elige el admin general.
+// Reglas de fondo (no aflojar sin el owner):
+//   · NUNCA toca plata ni estados de cargas / retiros / comprobantes: solo escribe en el chat.
+//   · Un reclamo o un tema de plata va a una persona (nota interna 🤖➡️👤); el chat queda ABIERTO para el equipo.
+//   · Si una persona del equipo escribió en ese chat, el bot se calla (`pauseHours`).
+//   · Lo aprendido de los agentes no se usa hasta que el admin general lo aprueba (puede traer datos de un cliente).
+//   · Un turno por mensaje entre instancias (`SupportBotLog.messageId` único) y la llave se relee SIN memoria antes de enviar.
+const SB_KEY = 'supportBot';
+const SB_DEFAULTS = Object.freeze({ mode: 'learn', model: supportBot.DEFAULT_MODEL, agentName: 'Soporte', waitMin: 5, waitMax: 10, pauseHours: 2, handoffPauseMin: 60, aiMaxReplies: 6, muteHours: 12, closeOnReply: true, dailyAiMax: 3000, extraInfo: '' });
+const SB_DEBOUNCE_MS = 3500;       // el cliente suele mandar varios mensajes seguidos: se contesta el último
+const SB_IMAGE_QUIET_MS = 30 * 60 * 1000; // con una imagen reciente (comprobante) el bot no se mete: sigue el circuito de cargas / el equipo
+const SB_AI_DOWN_MS = 30 * 60 * 1000;
+const SB_HANDOFF_TEXT = 'Dame un momento que lo reviso 🙌';
+const SB_USER_HOUR_MAX = 15;        // (M5) llamadas a la IA por cliente por hora (por instancia)
+const SB_PENDING_MAX = 500;         // (M4) candidatas "para aprobar" como mucho
+const _sbUserCalls = new Map();
+let _sbDayCalls = { at: 0, day: '', n: 0 };
+// (M5) ¿Se puede llamar a la IA? Tope del día (leído de la base, memoria de 30 s) y tope por cliente por hora.
+async function _sbAiBudget(userId, cfg) {
+  const day = _artDateKey(), now = Date.now();
+  if (_sbDayCalls.day !== day || now - _sbDayCalls.at > 30000) {
+    let st = null; try { st = await SupportBotStat.findOne({ day }).select('aiCalls').lean(); } catch (_) {}
+    _sbDayCalls = { at: now, day, n: (st && st.aiCalls) || 0 };
+  }
+  if (_sbDayCalls.n >= cfg.dailyAiMax) return 'tope de llamadas a la IA del día';
+  const arr = (_sbUserCalls.get(userId) || []).filter((t) => now - t < 3600 * 1000);
+  if (arr.length >= SB_USER_HOUR_MAX) { _sbUserCalls.set(userId, arr); return 'este cliente ya gastó sus consultas a la IA de esta hora'; }
+  arr.push(now); _sbUserCalls.set(userId, arr); _sbDayCalls.n++;
+  if (_sbUserCalls.size > 5000) for (const [k, v] of _sbUserCalls) { if (!v.length || now - v[v.length - 1] > 3600 * 1000) _sbUserCalls.delete(k); }
+  return '';
+}
+// (A4) Lo que ve el CLIENTE de un mensaje del bot: un mensaje más del equipo, sin la marca.
+function _sbPublicMsg(m) { if (m && m.senderId === 'support-bot') { m.senderId = 'admin'; delete m.metadata; } return m; }
+const _sbTimers = new Map();
+let _sbCfgCache = { at: 0, v: null }, _sbFactsCache = { at: 0, v: null }, _sbLearnedCache = { at: 0, v: null }, _sbAiDownUntil = 0;
+
+function _sbNormCfg(c) {
+  c = (c && typeof c === 'object') ? c : {};
+  const num = (v, min, max, def) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= min && n <= max ? n : def; };
+  const waitMin = num(c.waitMin, 2, 60, SB_DEFAULTS.waitMin);
+  return {
+    mode: c.mode === 'reply' ? 'reply' : 'learn',
+    model: supportBot.MODELS.includes(c.model) ? c.model : SB_DEFAULTS.model,
+    agentName: (String(c.agentName || '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 24)) || SB_DEFAULTS.agentName,
+    waitMin, waitMax: Math.max(waitMin, num(c.waitMax, 2, 60, SB_DEFAULTS.waitMax)),
+    pauseHours: num(c.pauseHours, 1, 48, SB_DEFAULTS.pauseHours),
+    handoffPauseMin: num(c.handoffPauseMin, 5, 1440, SB_DEFAULTS.handoffPauseMin),
+    aiMaxReplies: num(c.aiMaxReplies, 1, 20, SB_DEFAULTS.aiMaxReplies),
+    muteHours: num(c.muteHours, 1, 72, SB_DEFAULTS.muteHours),
+    closeOnReply: c.closeOnReply !== false,
+    dailyAiMax: num(c.dailyAiMax, 50, 50000, SB_DEFAULTS.dailyAiMax),
+    extraInfo: String(c.extraInfo || '').slice(0, 4000)
+  };
+}
+async function _sbCfg(fresh) {
+  if (!fresh && _sbCfgCache.v && Date.now() - _sbCfgCache.at < 20000) return _sbCfgCache.v;
+  const v = _sbNormCfg(await getConfig(SB_KEY, null));
+  _sbCfgCache = { at: Date.now(), v };
+  return v;
+}
+function _sbStat(inc) { SupportBotStat.updateOne({ day: _artDateKey() }, { $inc: inc }, { upsert: true }).catch(() => {}); }
+function _sbCost(r) { if (r && r.usage) _sbStat({ aiCalls: 1, costMicro: supportBot.costMicro(r.model, r.usage) }); }
+// Una PERSONA del equipo: mensaje de un rol del panel (no automático, no del bot) o un comando rápido suyo ('system' / 'system').
+function _sbHumanQuery(userId, since) {
+  return { receiverId: userId, adminOnly: { $ne: true }, timestamp: { $gt: since }, senderId: { $ne: 'support-bot' }, $or: [
+    { senderRole: { $in: ADMIN_ROLES }, type: { $ne: 'system' }, senderUsername: { $ne: 'Sistema' } },
+    { senderId: 'system', senderRole: 'system', type: 'system' }
+  ] };
+}
+
+// Datos del servicio para la IA (5 min). SIN el CBU: el bot nunca lo escribe (lo muestra el botón de la app, que ya resuelve el CBU por DNI).
+async function _sbFacts(cfg) {
+  if (_sbFactsCache.v && Date.now() - _sbFactsCache.at < 5 * 60 * 1000) return Object.assign({}, _sbFactsCache.v, { extraInfo: cfg.extraInfo });
+  const f = { brand: _projectLabel(), withdrawMin: 4999 };
+  try {
+    const rt = await getRefundTiers();
+    f.refunds = ['bronce', 'plata', 'oro'].map((k) => `${REFUND_TIER_META[k].label}${rt[k].upTo ? ' (pérdida del mes hasta $' + rt[k].upTo.toLocaleString('es-AR') + ')' : ' (más que Plata)'}: diario ${rt[k].daily}%, semanal ${rt[k].weekly}%, mensual ${rt[k].monthly}%`).join('; ') + '. El diario es por ayer; el semanal se reclama lunes y martes; el mensual desde el día 7';
+  } catch (_) {}
+  try { const g = await getRouletteGateConfig(); if (g) f.roulette = g.enabled ? `un giro por día para clientes activos (${g.minDeposits} carga${g.minDeposits === 1 ? '' : 's'} en los últimos ${g.days} días)` : 'un giro por día desde la app'; } catch (_) {}
+  f.referrals = 'cada cliente tiene su código en la app; gana un porcentaje según cuántos referidos activos tiene (el detalle está en la sección Referidos de la app)';
+  try {
+    const quick = await Command.find({ isSystem: { $ne: true }, isActive: true }).select('name response').limit(60).lean();
+    f.officialTexts = quick.filter((c) => !/^\/sys_/.test(String(c.name || ''))).map((c) => String(c.response || '').replace(/\s+/g, ' ').trim()).filter((t) => t.length >= 15 && supportBot.textIsSafe(t)).slice(0, 20).map((t) => t.slice(0, 220));
+  } catch (_) {}
+  _sbFactsCache = { at: Date.now(), v: f };
+  return Object.assign({}, f, { extraInfo: cfg.extraInfo });
+}
+async function _sbUserFacts(userId, now) {
+  const u = await User.findOne({ id: userId }).select('id username createdAt isBlocked phoneVerified platform platformMigrating platformMigratedAt').lean();
+  if (!u) return null;
+  const day = 24 * 3600 * 1000;
+  const [deposits, lastDep, recentImage, pendingReceipts, payout, botReplies] = await Promise.all([
+    Transaction.countDocuments({ userId, type: 'deposit' }),
+    Transaction.findOne({ userId, type: 'deposit' }).sort({ timestamp: -1 }).select('timestamp').lean(),
+    Message.exists({ senderId: userId, type: 'image', timestamp: { $gte: new Date(now - SB_IMAGE_QUIET_MS) } }),
+    Comprobante.countDocuments({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(now - day) } }),
+    PendingPayout.findOne({ userId, createdAt: { $gte: new Date(now - 2 * day) } }).sort({ createdAt: -1 }).select('status amount createdAt').lean(),
+    Message.countDocuments({ receiverId: userId, senderId: 'support-bot', timestamp: { $gte: new Date(now - 2 * 3600 * 1000) } })
+  ]);
+  const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
+  let platformNote = '';
+  if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
+  else if (u.platform === 'partner' && u.platformMigratedAt && now - new Date(u.platformMigratedAt).getTime() < 7 * day) platformNote = 'Hace pocos días su cuenta pasó a la página nueva de juego: entra con el botón del casino de la app, con su mismo usuario, y su saldo se pasó solo. Si dice que le falta saldo, handoff.';
+  return {
+    username: u.username, accountDays: Math.max(0, Math.floor((now - new Date(u.createdAt || now).getTime()) / day)),
+    deposits, lastDepositDays: lastDep ? Math.max(0, Math.floor((now - new Date(lastDep.timestamp).getTime()) / day)) : null,
+    phoneVerified: u.phoneVerified === true, blocked: u.isBlocked === true, platformNote,
+    recentImage: !!recentImage, pendingReceipts, botReplies,
+    payout: payout ? `${payoutTxt[payout.status] || payout.status}, de $${Math.round(Number(payout.amount) || 0).toLocaleString('es-AR')}` : '',
+    payoutOpen: !!(payout && ['pending_review', 'paying', 'failed'].includes(payout.status))
+  };
+}
+// La charla de las últimas 24 h como la ve el cliente (sin notas internas). Lo del bot va como "assistant"; el resto, marcado.
+async function _sbHistory(userId, upto) {
+  const rows = await Message.find({ $or: [{ senderId: userId }, { receiverId: userId }], adminOnly: { $ne: true }, timestamp: { $gte: new Date(new Date(upto).getTime() - 24 * 3600 * 1000), $lte: upto } })
+    .sort({ timestamp: -1 }).limit(20).select('senderId senderRole senderUsername content type').lean();
+  return rows.reverse().map((m) => {
+    const body = m.type === 'image' ? '(mandó una imagen)' : String(m.content || '').replace(/\[(agente|aviso automático|cliente)\]/gi, '').replace(/\s+/g, ' ').slice(0, 600);
+    if (m.senderId === 'support-bot') return { role: 'assistant', text: body };
+    if (m.senderRole === 'user') return { role: 'user', text: (_isAutoClientMessage(m.content) ? '[aviso automático] ' : '[cliente] ') + body };
+    return { role: 'user', text: ((m.type === 'system' || m.senderUsername === 'Sistema') ? '[aviso automático] ' : '[agente] ') + body };
+  });
+}
+async function _sbLearnedApproved() {
+  if (_sbLearnedCache.v && Date.now() - _sbLearnedCache.at < 60000) return _sbLearnedCache.v;
+  const v = await SupportBotLearned.find({ status: 'approved' }).select('id question variants answer').limit(500).lean();
+  _sbLearnedCache = { at: Date.now(), v };
+  return v;
+}
+// Guarda una pregunta–respuesta PARA APROBAR. Si ya hay una parecida, solo suma (no pisa la respuesta ni cambia su estado).
+async function _sbLearnSave({ question, answer, source, agent }) {
+  try {
+    const q = String(question || '').replace(/\s+/g, ' ').trim().slice(0, 300), a = String(answer || '').replace(/\s+/g, ' ').trim().slice(0, 800);
+    if (q.length < 8 || a.length < 5 || !supportBot.learnIsSafe(q, a) || supportBot.isComplaint(q) || !supportBot.qTokens(q).length) return null;
+    const qt = supportBot.qTokens(q);
+    const near = (await SupportBotLearned.find({}).sort({ updatedAt: -1 }).limit(1000).select('id question variants status').lean())
+      .find((e) => [e.question].concat(e.variants || []).some((c) => supportBot.qSimilarity(qt, c) >= 0.8));
+    if (near) {
+      const upd = { $inc: { count: 1 } };
+      // (M2) a una APROBADA no se le suman formas de preguntar solas: lo que usa el bot es solo lo que aprobó una persona.
+      if (near.status === 'pending' && near.question !== q && !(near.variants || []).includes(q) && (near.variants || []).length < 10) upd.$push = { variants: q };
+      await SupportBotLearned.updateOne({ id: near.id }, upd);
+      return near.id;
+    }
+    if ((await SupportBotLearned.countDocuments({ status: 'pending' })) >= SB_PENDING_MAX) return null; // (M4) cola llena: primero hay que revisar
+    const doc = await SupportBotLearned.create({ id: uuidv4(), question: q, answer: a, source: source || 'agent', agent: agent || null, status: 'pending' });
+    return doc.id;
+  } catch (e) { logger.warn(`[support-bot] no se pudo guardar lo aprendido: ${e.message}`); return null; }
+}
+
+// Punto de enganche: mensaje de TEXTO de un cliente (REST y socket). SIN await. No hace nada con la llave apagada.
+function _sbOnUserMessage(userId, username, content, type, messageId) {
+  try {
+    if (type !== 'text' || !userId || !messageId) return;
+    const t = String(content || '').trim();
+    if (!t || t.startsWith('/') || _isAutoClientMessage(t)) return;
+    const prev = _sbTimers.get(userId); if (prev) clearTimeout(prev);
+    const h = setTimeout(() => {
+      _sbTimers.delete(userId);
+      _sbRun(userId, username, messageId).catch((e) => logger.warn(`[support-bot] ${username}: ${e.message}`));
+    }, SB_DEBOUNCE_MS);
+    if (h.unref) h.unref();
+    _sbTimers.set(userId, h);
+  } catch (_) {}
+}
+// Punto de enganche: respuesta de TEXTO de una persona del equipo. SIN await. Completa la comparación y guarda el par para aprobar.
+async function _sbOnAgentMessage(userId, agentUsername, content, type) {
+  try {
+    if (type !== 'text' || !userId) return;
+    const a = String(content || '').trim();
+    if (!a || a.startsWith('/') || a.length < 12 || supportBot.qTokens(a).length < 2) return; // (M3) un "hola, buenas" no es la respuesta
+    if (!(await featureFlags.isOn('supportBot'))) return;
+    const log = await SupportBotLog.findOneAndUpdate(
+      { userId, agentAnswer: '', sent: { $ne: true }, createdAt: { $gte: new Date(Date.now() - 30 * 60 * 1000) } },
+      { $set: { agentAnswer: a.slice(0, 800), agentName: String(agentUsername || '').slice(0, 40), agentAt: new Date() } },
+      { sort: { createdAt: -1 } }
+    ).lean();
+    if (!log || !log.question) return;
+    _sbStat({ agentPairs: 1 });
+    if (a.length <= 500 && log.kind !== 'complaint') await _sbLearnSave({ question: log.question, answer: a, source: 'agent', agent: agentUsername });
+  } catch (e) { logger.warn(`[support-bot] aprender de ${agentUsername}: ${e.message}`); }
+}
+
+async function _sbRun(userId, username, messageId) {
+  if (!(await featureFlags.isOn('supportBot'))) return 'apagado';
+  const cfg = await _sbCfg();
+  const msg = await Message.findOne({ id: messageId }).select('id content timestamp type senderId').lean();
+  if (!msg || msg.senderId !== userId || msg.type !== 'text') return 'sin mensaje';
+  // Solo se contesta el ÚLTIMO mensaje del cliente (si después mandó otro texto o una imagen, decide ese).
+  if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: msg.timestamp } })) return 'hay uno más nuevo';
+  const text = String(msg.content || '').trim();
+  // Turno entre instancias: una sola fila por mensaje.
+  try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: text.slice(0, 600) }); }
+  catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
+  const end = (kind, set, inc) => {
+    SupportBotLog.updateOne({ messageId }, { $set: Object.assign({ kind }, set || {}) }).catch(() => {});
+    _sbStat(Object.assign({ seen: 1 }, inc || {}));
+    return kind;
+  };
+  const now = Date.now();
+  const reply = cfg.mode === 'reply';
+
+  let cs0 = null;
+  if (reply) {
+    const cs = cs0 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt sbMuteUntil').lean();
+    if (!cs || cs.status !== 'open') return end('skipped', { reason: 'el chat no está en Abiertos' }, { skipped: 1 });
+    if (cs.sbMuteUntil && new Date(cs.sbMuteUntil).getTime() > now) return end('skipped', { reason: 'silenciado (molestaba)' }, { skipped: 1 });
+    if (cs.sbHandoffAt && now - new Date(cs.sbHandoffAt).getTime() < cfg.handoffPauseMin * 60000) return end('skipped', { reason: 'ya pasó a una persona' }, { skipped: 1 });
+    if (await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000)))) return end('skipped', { reason: 'lo atiende una persona' }, { skipped: 1 });
+  }
+  const uf = await _sbUserFacts(userId, now);
+  if (!uf) return end('skipped', { reason: 'sin usuario' }, { skipped: 1 });
+  if (reply) {
+    // (A2) Con algo de PLATA pendiente el bot no se mete ni cierra el chat: lo tiene que ver una persona.
+    if (uf.recentImage) return end('skipped', { reason: 'mandó una imagen hace poco (comprobante)' }, { skipped: 1 });
+    if (uf.pendingReceipts > 0) return end('skipped', { reason: 'tiene un comprobante esperando' }, { skipped: 1 });
+    if (uf.payoutOpen) return end('skipped', { reason: 'tiene un retiro sin terminar' }, { skipped: 1 });
+    const pending = await _sbPendingForHuman(userId, now, cs0);
+    if (pending) return end('skipped', { reason: pending }, { skipped: 1 });
+  }
+
+  // Reclamo o plata trabada: directo a una persona, sin IA.
+  if (uf.blocked || supportBot.isComplaint(text)) {
+    const reason = uf.blocked ? 'cuenta bloqueada' : 'reclamo / plata';
+    if (reply) await _sbHandoff(userId, username, reason, cfg, msg, '');
+    return end('complaint', { reason, draft: reply ? '' : '(pasa a una persona)' }, { complaints: 1, handoffs: 1 });
+  }
+  if (reply && uf.botReplies >= cfg.aiMaxReplies) {
+    await _sbHandoff(userId, username, `ya le respondió ${uf.botReplies} veces en esta charla`, cfg, msg, '');
+    return end('handoff', { reason: 'tope de respuestas' }, { handoffs: 1 });
+  }
+
+  // 1) Lo aprendido y aprobado (sin IA)
+  const hit = supportBot.bestLearned(text, await _sbLearnedApproved());
+  if (hit) {
+    let sent = false;
+    if (reply) sent = await _sbSend(userId, username, hit.entry.answer, cfg, msg, { kind: 'learned', close: cfg.closeOnReply });
+    if (sent) SupportBotLearned.updateOne({ id: hit.entry.id }, { $inc: { uses: 1 } }).catch(() => {});
+    return end('learned', { draft: hit.entry.answer, sent }, Object.assign({ learned: 1 }, sent ? { sent: 1 } : {}));
+  }
+  // 2) La IA
+  if (!supportBot.isAvailable() || now < _sbAiDownUntil) return end('skipped', { reason: 'IA no disponible (sin clave o sin saldo)' }, { skipped: 1 });
+  const noBudget = await _sbAiBudget(userId, cfg);
+  if (noBudget) return end('skipped', { reason: noBudget }, { skipped: 1 });
+  const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), user: uf, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model });
+  _sbCost(r);
+  if (!r.ok) {
+    if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
+    if (r.handoff && reply) { await _sbHandoff(userId, username, 'la IA no quiso responder', cfg, msg, ''); return end('handoff', { reason: r.error }, { handoffs: 1 }); }
+    return end('error', { reason: String(r.error || '').slice(0, 300) }, { errors: 1 }); // el chat queda abierto: lo ve el equipo
+  }
+  if (r.learnQuestion) await _sbLearnSave({ question: r.learnQuestion, answer: r.learnAnswer, source: 'ai' });
+  if (r.handoff) {
+    if (reply) await _sbHandoff(userId, username, r.handoffReason || 'la IA no lo puede resolver', cfg, msg, r.reply);
+    return end('handoff', { draft: r.reply, reason: r.handoffReason }, { handoffs: 1 });
+  }
+  if (r.ignore) {
+    let sent = false;
+    if (reply) {
+      await ChatStatus.updateOne({ userId }, { $set: { sbMuteUntil: new Date(Date.now() + cfg.muteHours * 3600 * 1000) } }).catch(() => {});
+      if (r.reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ignore', close: false });
+      _emitAdminOnlyChatNote(userId, username, `🤖 Soporte con IA dejó de contestarle por ${cfg.muteHours} h (mensajes fuera de tema o molestos). Si necesita algo, atendelo vos.`).catch(() => {});
+    }
+    return end('ignore', { draft: r.reply, sent }, Object.assign({ ignored: 1 }, sent ? { sent: 1 } : {}));
+  }
+  if (!r.reply) return end('error', { reason: 'respuesta vacía' }, { errors: 1 });
+  let sent = false;
+  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply });
+  return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}));
+}
+
+// (A2) ¿Quedó algo que tiene que ver una PERSONA? Un pase del bot que nadie atendió todavía, o una imagen del cliente (comprobante)
+// de las últimas 24 h posterior al último mensaje de una persona y sin una carga acreditada después. Devuelve el motivo o ''.
+async function _sbPendingForHuman(userId, now, cs) {
+  const day = new Date(now - 24 * 3600 * 1000);
+  const lastHuman = await Message.findOne(_sbHumanQuery(userId, day)).sort({ timestamp: -1 }).select('timestamp').lean();
+  const humanTs = lastHuman ? new Date(lastHuman.timestamp).getTime() : 0;
+  if (cs && cs.sbHandoffAt && new Date(cs.sbHandoffAt).getTime() > Math.max(humanTs, now - 24 * 3600 * 1000)) return 'pasó a una persona y todavía nadie lo atendió';
+  const img = await Message.findOne({ senderId: userId, type: 'image', timestamp: { $gt: new Date(Math.max(humanTs, day.getTime())) } }).sort({ timestamp: -1 }).select('timestamp').lean();
+  if (img && !(await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: new Date(new Date(img.timestamp).getTime() - 10 * 60 * 1000) } }))) return 'mandó una imagen que nadie atendió todavía';
+  return '';
+}
+
+// Envía UN mensaje del bot al cliente, con "escribiendo…" y una demora humana. Devuelve true si salió.
+// Antes de enviar relee la llave SIN memoria y corta si el cliente escribió de nuevo o si una persona ya contestó.
+async function _sbSend(userId, username, text, cfg, msg, opts) {
+  opts = opts || {};
+  const content = String(text || '').trim().slice(0, 1200);
+  if (!content || !supportBot.textIsSafe(content)) return false;
+  const room = `user_${userId}`;
+  const typing = (on) => { try { io.to(room).emit(on ? 'admin_typing' : 'admin_stop_typing', { adminId: 'support-bot', adminName: cfg.agentName, isTyping: on }); } catch (_) {} };
+  const waitMs = Math.max(1500, supportBot.typingSeconds(content, cfg.waitMin, cfg.waitMax) * 1000 - (Date.now() - new Date(msg.timestamp).getTime()));
+  const startTyping = Math.max(0, waitMs - Math.min(waitMs, 2500 + content.length * 40));
+  await new Promise((r) => setTimeout(r, startTyping));
+  typing(true);
+  await new Promise((r) => setTimeout(r, waitMs - startTyping));
+  try {
+    if (!(await featureFlags.isOnFresh('supportBot')) || (await _sbCfg(true)).mode !== 'reply') { typing(false); return false; }
+    if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: msg.timestamp } })) { typing(false); return false; }
+    if (await Message.exists(_sbHumanQuery(userId, msg.timestamp))) { typing(false); return false; }
+    const data = { id: uuidv4(), senderId: 'support-bot', senderUsername: cfg.agentName, senderRole: 'admin', receiverId: userId, receiverRole: 'user', content, type: 'text', timestamp: new Date(), metadata: { bot: true, kind: opts.kind || 'ai' } };
+    await Message.create({ ...data, read: false });
+    typing(false);
+    // (A4) al cliente le llega como un mensaje más del equipo (sin la marca); la sala `chat_<id>` es del panel.
+    io.to(room).emit('new_message', _sbPublicMsg(Object.assign({}, data)));
+    io.to(`chat_${userId}`).emit('new_message', data);
+    notifyAdmins('new_message', { message: data, userId, username });
+    User.findOne({ id: userId }).select('id username fcmToken fcmTokens').lean()
+      .then((u) => u && sendPushIfOffline(u, '💬 Soporte', content.slice(0, 120), { tag: 'chat-message' })).catch(() => {});
+    // (A5) toda respuesta del bot que no sea un pase a una persona frena el reloj de demora.
+    if (opts.kind !== 'handoff') delayClockResolve(userId, { responded: true, agentId: 'support-bot', agentUsername: 'Soporte con IA', via: 'message' }).catch(() => {});
+    if (opts.close) {
+      // Lo resolvió el bot: sale de Abiertos (si el cliente vuelve a escribir, se reabre solo como siempre).
+      const c = await ChatStatus.updateOne({ userId, status: 'open' }, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'support-bot', assignedTo: null } });
+      if (c && (c.modifiedCount || c.nModified)) notifyAdmins('chat_closed', { userId, by: 'Soporte con IA', adminId: 'support-bot', isPaymentsTab: false });
+    }
+    return true;
+  } catch (e) { typing(false); logger.warn(`[support-bot] envío a ${username}: ${e.message}`); return false; }
+}
+// Pasa el chat a una persona: toma el turno (una vez por ventana), deja la nota interna y le manda al cliente UNA frase de espera.
+async function _sbHandoff(userId, username, reason, cfg, msg, aiReply) {
+  try {
+    const now = new Date();
+    const got = await ChatStatus.findOneAndUpdate(
+      { userId, $or: [{ sbHandoffAt: null }, { sbHandoffAt: { $exists: false } }, { sbHandoffAt: { $lt: new Date(now.getTime() - cfg.handoffPauseMin * 60000) } }] },
+      { $set: { sbHandoffAt: now } }
+    ).select('userId').lean();
+    if (!got) return false;
+    await _emitAdminOnlyChatNote(userId, username, `🤖➡️👤 Soporte con IA: este chat necesita una PERSONA — ${String(reason || 'sin motivo').slice(0, 200)}. El bot no le contesta más por ${cfg.handoffPauseMin} min.`);
+    const hold = (aiReply && supportBot.textIsSafe(aiReply)) ? aiReply : await renderSystemCommand('/sys_bot_handoff', SB_HANDOFF_TEXT, {});
+    if (hold) await _sbSend(userId, username, hold, cfg, msg, { kind: 'handoff', close: false });
+    return true;
+  } catch (e) { logger.warn(`[support-bot] pase a una persona de ${username}: ${e.message}`); return false; }
+}
+
+async function _sbGate(req, res, next) {
+  try {
+    if (!req.user || req.user.role !== 'admin') return res.status(403).json({ error: 'Solo el administrador general' });
+    if (!(await featureFlags.isOn('supportBot'))) return res.status(404).json({ error: 'Función apagada', code: 'FEATURE_OFF' });
+    next();
+  } catch (e) { res.status(500).json({ error: 'error' }); }
+}
+app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const days = []; for (let i = 0; i < 14; i++) days.push(_artDateKey(Date.now() - i * 24 * 3600 * 1000));
+    const [stats, pending, approved] = await Promise.all([
+      SupportBotStat.find({ day: { $in: days } }).sort({ day: -1 }).lean(),
+      SupportBotLearned.countDocuments({ status: 'pending' }), SupportBotLearned.countDocuments({ status: 'approved' })
+    ]);
+    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved });
+  } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
+});
+app.post('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const next = _sbNormCfg(req.body || {});
+    await setConfig(SB_KEY, Object.assign({}, next, { updatedBy: req.user.username, updatedAt: new Date() }));
+    _sbCfgCache = { at: 0, v: null };
+    logger.info(`[support-bot] configuración guardada por ${req.user.username}: modo=${next.mode} modelo=${next.model}`);
+    res.json({ success: true, config: next });
+  } catch (e) { res.status(500).json({ error: 'No se pudo guardar' }); }
+});
+// Probar sin tocar a ningún cliente: qué contestaría a esta pregunta.
+app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const text = String((req.body || {}).text || '').trim().slice(0, 600);
+    if (!text) return res.status(400).json({ error: 'Escribí una pregunta' });
+    const cfg = await _sbCfg(true);
+    if (supportBot.isComplaint(text)) return res.json({ success: true, kind: 'complaint', reply: '', note: 'Es un reclamo o un tema de plata: va directo a una persona, sin IA.' });
+    const hit = supportBot.bestLearned(text, await _sbLearnedApproved());
+    if (hit) return res.json({ success: true, kind: 'learned', reply: hit.entry.answer, note: 'Respuesta aprendida y aprobada (sin IA).' });
+    if (!supportBot.isAvailable()) return res.status(400).json({ error: 'La IA no tiene clave configurada (Config privada → IA de comprobantes).' });
+    const cargo = (req.body || {}).stage === 'cargo';
+    const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), agentName: cfg.agentName, model: cfg.model, history: [{ role: 'user', text: '[cliente] ' + text }],
+      user: { username: 'cliente_prueba', accountDays: cargo ? 40 : 0, deposits: cargo ? 6 : 0, lastDepositDays: cargo ? 2 : null, phoneVerified: true } });
+    _sbCost(r);
+    if (!r.ok) return res.status(502).json({ error: r.error || 'La IA no respondió' });
+    res.json({ success: true, kind: r.handoff ? 'handoff' : (r.ignore ? 'ignore' : 'ai'), reply: r.reply, note: r.handoff ? `Pasa a una persona: ${r.handoffReason || ''}` : (r.ignore ? 'Fuera de tema: deja de contestarle.' : ''), seconds: supportBot.typingSeconds(r.reply, cfg.waitMin, cfg.waitMax, 0.5) });
+  } catch (e) { res.status(500).json({ error: 'No se pudo probar' }); }
+});
+app.get('/api/admin/support-bot/learned', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const status = ['pending', 'approved', 'rejected'].includes(req.query.status) ? req.query.status : 'pending';
+    const items = await SupportBotLearned.find({ status }).sort(status === 'pending' ? { count: -1, createdAt: -1 } : { updatedAt: -1 }).limit(200).select('id question answer variants status source agent count uses createdAt').lean();
+    res.json({ success: true, items });
+  } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
+});
+app.post('/api/admin/support-bot/learned', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const q = String((req.body || {}).question || '').replace(/\s+/g, ' ').trim().slice(0, 300), a = String((req.body || {}).answer || '').trim().slice(0, 800);
+    if (q.length < 8 || a.length < 5) return res.status(400).json({ error: 'Completá la pregunta y la respuesta' });
+    if (!supportBot.learnIsSafe(q, a)) return res.status(400).json({ error: 'La respuesta no puede llevar links, CBU, teléfonos ni @: eso no lo escribe el bot.' });
+    const doc = await SupportBotLearned.create({ id: uuidv4(), question: q, answer: a, source: 'manual', status: 'approved', reviewedBy: req.user.username, reviewedAt: new Date() });
+    _sbLearnedCache = { at: 0, v: null };
+    res.json({ success: true, id: doc.id });
+  } catch (e) { res.status(500).json({ error: 'No se pudo guardar' }); }
+});
+app.post('/api/admin/support-bot/learned/:id', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const b = req.body || {}, action = String(b.action || '');
+    if (!['approve', 'reject', 'delete'].includes(action)) return res.status(400).json({ error: 'Acción inválida' });
+    if (action === 'delete') { await SupportBotLearned.deleteOne({ id: req.params.id }); _sbLearnedCache = { at: 0, v: null }; return res.json({ success: true }); }
+    const set = { status: action === 'approve' ? 'approved' : 'rejected', reviewedBy: req.user.username, reviewedAt: new Date() };
+    if (action === 'approve') {
+      const cur = await SupportBotLearned.findOne({ id: req.params.id }).select('question answer').lean();
+      if (!cur) return res.status(404).json({ error: 'No existe' });
+      const q = b.question != null ? String(b.question).replace(/\s+/g, ' ').trim().slice(0, 300) : cur.question, a = b.answer != null ? String(b.answer).trim().slice(0, 800) : cur.answer;
+      if (q.length < 8 || a.length < 5) return res.status(400).json({ error: 'Completá la pregunta y la respuesta' });
+      if (!supportBot.learnIsSafe(q, a)) return res.status(400).json({ error: 'No se puede aprobar: lleva un link, un CBU, un teléfono o un @. Editala y sacá ese dato.' });
+      set.question = q; set.answer = a;
+    }
+    const r = await SupportBotLearned.updateOne({ id: req.params.id }, { $set: set });
+    if (!r || !(r.matchedCount || r.n)) return res.status(404).json({ error: 'No existe' });
+    _sbLearnedCache = { at: 0, v: null };
+    res.json({ success: true });
+  } catch (e) { res.status(500).json({ error: 'No se pudo guardar' }); }
+});
+// Comparación: qué habría contestado el bot y qué contestó la persona.
+app.get('/api/admin/support-bot/log', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const q = req.query.only === 'agent' ? { agentAnswer: { $ne: '' } } : {};
+    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('username mode question kind draft reason sent agentAnswer agentName createdAt').lean();
+    res.json({ success: true, items });
+  } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
+});
+// ===== fin #260 SOPORTE CON IA =====
+
 /** ¿Los usuarios NUEVOS se crean directo en la plataforma nueva? */
 async function _newUsersOnPartner() {
   try {
@@ -10129,6 +10561,7 @@ async function _loadAiConfigIntoService() {
   try {
     const cfg = (await getConfig(AI_CONFIG_KEY, null)) || {};
     comprobanteAi.applyConfig(cfg);
+    supportBot.applyConfig({ apiKey: cfg.apiKey || '' }); // #260: misma clave
     // #132: la auditoría usa la MISMA API key (panel o SSM) que los comprobantes.
     const audit = await _getAuditConfig();
     const learned = (await getConfig('auditlearned', null)) || {};
@@ -10253,6 +10686,7 @@ app.post('/api/admin/private-config/ai', authMiddleware, adminMiddleware, privat
     };
     await setConfig(AI_CONFIG_KEY, next);
     comprobanteAi.applyConfig(next); // esta instancia al instante; las demás en ≤60 s
+    supportBot.applyConfig({ apiKey: next.apiKey || '' }); // #260
     logger.info(`[private-config] IA guardada por ${req.user.username}: enabled=${next.enabled} model=${model || '(default)'} effort=${effort || '(default)'} apiKey=${apiKey ? 'panel' : 'env'} extraRules=${next.extraRules.length}c`);
     res.json({ success: true, ai: _aiConfigForPanel(next) });
   } catch (error) {
@@ -11974,6 +12408,7 @@ app.get('/api/messages/:userId', authMiddleware, async (req, res) => {
 
     const hasMore = messages.length === limit;
     const oldestTimestamp = messages.length > 0 ? messages[0].timestamp : null;
+    if (!isAdminRole) messages.forEach(_sbPublicMsg); // #260: al cliente no le viaja la marca del bot
 
     res.json({ messages, hasMore, oldestTimestamp });
   } catch (error) {
@@ -12235,6 +12670,7 @@ app.post('/api/messages/send', authMiddleware, async (req, res) => {
     if (!isAdminRole && !isRefundNotice) {
       delayClockOnUserMessage(req.user.userId, content, type).catch(() => {}); // fire-and-forget
       _auditRulesOnUserMessage(req.user.userId, req.user.username, content, type).catch(() => {}); // #132 capa 1
+      _sbOnUserMessage(req.user.userId, req.user.username, content, type, message.id); // #260 soporte con IA (sin await; apagado = no hace nada)
     }
 
     // Comprobantes: si el cliente envía una imagen, analizarla con IA en segundo
@@ -12344,6 +12780,7 @@ app.post('/api/messages/send', authMiddleware, async (req, res) => {
       // Admin enviando mensaje - notificar al usuario
       // SLA: respuesta de texto del agente — resolver el reloj de demora (fire-and-forget).
       delayClockResolve(req.body.receiverId, { responded: true, agentId: req.user.userId, agentUsername: req.user.username, via: 'message', queueHint: roleQueueHint(req.user.role) }).catch(() => {});
+      _sbOnAgentMessage(req.body.receiverId, req.user.username, content, type); // #260: lo que contesta una persona sirve para aprender (queda para aprobar)
       const userSocket = connectedUsers.get(req.body.receiverId);
       const deliveredViaSocket = !!userSocket;
       if (userSocket) {
@@ -14976,10 +15413,12 @@ io.on('connection', (socket) => {
           // frena la entrega del mensaje (los helpers ya capturan sus errores).
           if (isAdminRole) {
             delayClockResolve(targetUserId, { responded: true, agentId: socket.userId, agentUsername: socket.username, via: 'message', queueHint: roleQueueHint(socket.role) }).catch(() => {});
+            _sbOnAgentMessage(targetUserId, socket.username, content, type); // #260
           } else if (!_isAutoClientNotice(content)) {
             // La confirmación de reembolso no arranca el reloj de demoras.
             delayClockOnUserMessage(targetUserId, content, type).catch(() => {});
             _auditRulesOnUserMessage(targetUserId, socket.username, content, type).catch(() => {}); // #132 capa 1
+            _sbOnUserMessage(targetUserId, socket.username, content, type, message.id); // #260
           }
         } catch (csErr) {
           logger.error(`[SEND_MESSAGE] ChatStatus update failed: ${csErr.message}`);
@@ -16172,6 +16611,12 @@ async function initializeData() {
       description: '#250 SEGUNDO pedido automático del comprobante completo (el que mandó después tampoco se lee). Variable: {faltan}. Si lo dejás vacío, no se envía.',
       type: 'message',
       response: RECEIPT_ASK_TEXT_2
+    },
+    {
+      name: '/sys_bot_handoff',
+      description: '#260 Soporte con IA: frase que le manda el bot al cliente cuando el chat pasa a una persona del equipo (reclamo, plata, no sabe). Tiene que sonar natural. Si lo dejás vacío, no le escribe nada y solo avisa al equipo.',
+      type: 'message',
+      response: SB_HANDOFF_TEXT
     },
     {
       name: '/sys_payout_paid',
@@ -29256,6 +29701,13 @@ app.get('/api/admin/reactivacion/stats', authMiddleware, adminMiddleware, async 
 // que recibió el guardado y un hook que falla no frena el guardado.
 const _featureHooks = [];
 function onFeaturesChanged(fn) { if (typeof fn === 'function') _featureHooks.push(fn); }
+// #260 (auditoría M8): cada vez que se PRENDE la llave del soporte con IA vuelve al modo aprendizaje (nunca arranca respondiendo).
+onFeaturesChanged(async (info) => {
+  if (info && info.changed.includes('supportBot') && info.after.supportBot === true) {
+    const cur = _sbNormCfg(await getConfig(SB_KEY, null));
+    if (cur.mode !== 'learn') { await setConfig(SB_KEY, Object.assign({}, cur, { mode: 'learn' })); _sbCfgCache = { at: 0, v: null }; }
+  }
+});
 async function _onFeaturesChanged(info, by) {
   for (const fn of _featureHooks) { try { await fn(info, by); } catch (e) { logger.warn(`[features] hook falló: ${e.message}`); } }
 }

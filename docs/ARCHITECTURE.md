@@ -1865,3 +1865,38 @@ después se ata en `_knownLateReceipt`; si lo mandó otro cliente, alerta. hgcas
 Frenos completos (#252b): ver `_knownDecide` (empresa, aviso atrasado, titular en duda, asignada a otro, CUIT distinto, carga manual en
 curso) y `_knownOne` (todas las apps del registro con señal de menos de 5 min, en `block` y con historial leído; comprobante visto en otra
 app). Un titular en duda (`noReceipt.disputed`) no se vuelve a cargar solo nunca: se limpia a mano en la base.
+
+## 22. Soporte con IA (#260, adaptación del #1042 de PICAROJAoficial) — APAGADO de fábrica, PILOTO
+
+Piezas: `src/services/supportBot.js` (pedido a la IA, reglas, comparación de preguntas; sin Mongo), `src/models/SupportBotLearned.js` ·
+`SupportBotLog.js` (TTL 30 días, `messageId` único = turno entre instancias) · `SupportBotStat.js` (por día ART), `ChatStatus.sbHandoffAt` /
+`sbMuteUntil`, bloque `// ===== #260 SOPORTE CON IA` … `// ===== fin #260 SOPORTE CON IA =====` de `server.js`, sección 🤖 del panel.
+
+Llaves: `featureFlags.supportBot` + `Config['supportBot'].mode` (`learn` de fábrica | `reply`). La clave de la IA es la de
+`Config['aiconfig']` (`supportBot.applyConfig` en `_loadAiConfigIntoService`).
+
+Enganches (SIN await): `_sbOnUserMessage` junto a `_auditRulesOnUserMessage` (REST y socket; solo texto, no comandos ni avisos
+automáticos; espera 3,5 s y contesta el último) y `_sbOnAgentMessage` junto a `delayClockResolve(... via:'message')`.
+
+`_sbRun`: llave → mensaje sigue siendo el último → turno (`SupportBotLog.create`) → [solo `reply`: chat `open`, sin silencio, sin pase
+reciente, sin persona en `pauseHours`, sin imagen en 30 min] → reclamo / bloqueado ⇒ `_sbHandoff` → tope de respuestas ⇒ `_sbHandoff` →
+aprendida aprobada (`bestLearned`, ≥ 0,7) → IA (`generateReply`, JSON con esquema) ⇒ respuesta | pase | silencio. En `learn` nunca se
+llama a `_sbSend` ni a `_sbHandoff`.
+
+`_sbSend`: "escribiendo…" (`admin_typing`), demora, y ANTES de crear el mensaje relee la llave sin memoria (`isOnFresh`) y el modo, y
+corta si el cliente escribió de nuevo o una persona contestó. Mensaje: `senderId:'support-bot'`, `senderRole:'admin'`, `type:'text'`,
+`metadata.bot:true` (el panel lo marca 🤖). Con `close` cierra el chat (`closedBy:'support-bot'`) y frena el reloj de demoras.
+
+Datos que recibe la IA: `_sbFacts` (marca, mínimo de retiro, reembolsos, ruleta, referidos, respuestas rápidas del equipo SIN las que
+traen CBU / links, texto extra del panel) y `_sbUserFacts` (días de cuenta, cargas, celular verificado, mudanza, imagen reciente,
+comprobantes esperando, último retiro, bloqueado). Nunca el CBU, el DNI ni notas internas.
+
+Guardas duras de `reply` (además de las de arriba): comprobante esperando, retiro `pending_review` / `paying` / `failed`, y
+`_sbPendingForHuman` (pase del bot sin atender; imagen de 24 h posterior a la última persona y sin carga después) ⇒ no contesta ni cierra.
+Topes: `_sbAiBudget` (día: `dailyAiMax`; 15 por cliente por hora, por instancia), `SB_PENDING_MAX` 500.
+
+Trampas: el bot NO es un agente (`_isAgentMsg` lo excluye: ni auditoría ni encuesta) y su frase de espera (`metadata.kind:'handoff'`)
+no cuenta como respuesta. Al cliente el mensaje le viaja por `_sbPublicMsg` (sin `senderId:'support-bot'` ni `metadata`): toda ruta o
+evento NUEVO que le entregue mensajes al cliente tiene que pasar por ahí. Lo aprendido solo se usa `approved`; `_sbLearnSave` nunca pisa
+una respuesta ni cambia su estado, y no le agrega variantes a una aprobada. Prender la llave fuerza `mode:'learn'` (`onFeaturesChanged`).
+`bestLearned` exige 2 palabras con sentido en común: no volver a vaciar `STOP` con "como / ya / me / cuando".

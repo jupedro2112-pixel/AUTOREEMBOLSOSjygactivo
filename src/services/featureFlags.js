@@ -35,6 +35,7 @@ const DEFAULTS = Object.freeze({
   pepepay: false, // #243: 🟢 PEPEPAY — tercer banco con API (cuentas, avisos de transferencias y cargas). Apagado = nada de PEPEPAY se lee, se guarda ni se procesa
   sharedLedger: false, // #251: 🔗 Registro compartido de transferencias entre apps (base aparte, BANK_SHARED_URI)
   knownSender: false, // #252: ⚡ Carga sin comprobante a un cliente conocido (nace en modo aviso: no carga nada)
+  supportBot: false, // #260: 🤖 Soporte con IA (adaptación del #1042 de PICAROJA): nace en MODO APRENDIZAJE (no le escribe a ningún cliente)
   receiptAsk: false // #250: 🧾 Pedir solo el comprobante completo — si la imagen es un comprobante pero faltan datos para la carga automática, se lo pide al cliente
 });
 
@@ -51,6 +52,7 @@ const LABELS = Object.freeze({
   pepepay: 'PEPEPAY — tercer banco con API (bloque 🟢 PEPEPAY en 🏛️ Bancos — Configuración, solo admin general): se cargan hasta 3 cuentas PEPEPAY y sus avisos de transferencias entran a la bandeja del 🏦 Banco, con el MISMO matcheo, candados y bonos que hgcash y Finpro. Las cargas automáticas tienen además su propio interruptor y arrancan en modo SOMBRA (avisan el match pero no acreditan). Todavía NO paga retiros ni entra en la rotación de cuentas. Apagado: los avisos de PEPEPAY se rechazan y nada de PEPEPAY se guarda ni se procesa',
   sharedLedger: 'Registro compartido entre apps (tarjeta 🔗 en 🏛️ Bancos — Configuración, solo admin general): todas las apps que compartan banco anotan en una base común qué transferencia ya cargaron, para que la misma no se cargue en dos apps. Arranca en MODO AVISO (avisa, no frena). Necesita la dirección de la base común en los secrets (BANK_SHARED_URI)',
   knownSender: 'Carga sin comprobante (tarjeta ⚡ en COMANDOS, solo admin general): cuando entra una transferencia de una persona que ya cargó antes con comprobante y hay UN solo cliente posible, se le carga sola. Arranca en MODO AVISO: no carga nada, solo anota a quién se lo habría cargado',
+  supportBot: 'Soporte con IA (sección 🤖 del panel, solo admin general): un asistente que mira los mensajes de texto de los clientes. Al prenderlo arranca en MODO APRENDIZAJE: no le escribe a nadie; solo anota qué habría contestado y qué contestó el agente, y junta respuestas para que las apruebes. Recién cuando elijas el modo RESPONDER contesta él (con "escribiendo…" y una demora), y pasa a una persona todo reclamo o tema de plata. Nunca toca plata. Usa la misma clave de IA que los comprobantes.',
   receiptAsk: 'Pedir solo el comprobante completo: cuando un cliente manda una imagen que ES un comprobante pero no se leen los datos que hacen falta para la carga automática (monto y quién envía o código de la transferencia), el chat le contesta solo pidiéndole el comprobante completo. No contesta a otras imágenes (capturas de ayuda, errores, fotos). Como mucho 2 pedidos seguidos; después queda la nota interna para que lo atienda el equipo. Los textos se cambian en /sys_receipt_incomplete y /sys_receipt_incomplete_2. Necesita la lectura de comprobantes con IA prendida'
 });
 

@@ -63,6 +63,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   No lo importa nadie; es el mapa de la mudanza (ver la nota de arriba).
 - `src/models/Story*.js`, `src/services/storyAutopilot.js` · `storyImage.js`, `public/js/stories.js` — 📽️ Historias (#237, llave `stories`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §15.
 - `src/models/AutoNoticeLog.js`, `src/services/autopilotPlan.js` · `retentionJourney.js` · `weeklyReview.js`, `src/utils/arCalendar.js` — 🧭 Centro de avisos + 📏 Revisión semanal (#238, llave `notifCenter`) y 🤖 Piloto automático (#239, llave `autopilot`), APAGADOS de fábrica. Detalle en `docs/ARCHITECTURE.md` §16.
+- `src/services/supportBot.js` + `src/models/SupportBot{Learned,Log,Stat}.js` + bloque `#260 SOPORTE CON IA` de `server.js` — 🤖 Soporte con IA (#260, llave `supportBot`, APAGADA de fábrica, PILOTO). Detalle en `docs/ARCHITECTURE.md` §22.
 - `src/services/dniCbu.js` + bloque `#242 CBU POR DNI` de `server.js` — 🪪 CBU por DNI (#242, llave `dniCbu`, APAGADA de fábrica). Detalle en `docs/ARCHITECTURE.md` §17.
 - `src/services/featureFlags.js` — interruptores (#225): `sorteos` (función nueva, APAGADA de fábrica) y `legacyNotifs` (#231: las notificaciones
   automáticas de siempre — reglas, encuesta y plantillas programadas —, **PRENDIDA de fábrica**; no copiar ese patrón para una función nueva).
@@ -311,6 +312,15 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   `_knownDecide` (un solo cliente posible, antecedente con comprobante, nombre coincidente) ni los frenos de `_knownOne` sin el owner. Una
   `auto_known` nunca sirve de antecedente ni enseña DNI. No renombrar `// ===== #252 CARGA SIN COMPROBANTE` / su `fin`. Detalle en
   `docs/ARCHITECTURE.md` §21. Mismo test.
+- **Soporte con IA (#260; APAGADO de fábrica, llave `supportBot`, nace en modo APRENDIZAJE = no le escribe a nadie):** el bot solo escribe
+  en el chat: no tocarle plata ni estados de cargas / retiros / comprobantes. Todo mensaje suyo sale por `_sbSend` (relee la llave sin
+  memoria y corta si escribió una persona o el cliente de nuevo) y todo pase a una persona por `_sbHandoff` (el chat queda ABIERTO). No
+  aflojar sin el owner: reclamo / plata ⇒ persona; nada con CBU, link, teléfono ni @ sale ni se aprueba (`textIsSafe`); lo aprendido se usa
+  solo `approved`; si le preguntan en serio si es un bot, no lo niega; con un comprobante esperando, un retiro sin terminar o un pase sin
+  atender no contesta ni cierra el chat (`_sbPendingForHuman`). Toda ruta / evento nuevo que le entregue mensajes al CLIENTE pasa por
+  `_sbPublicMsg` (no le viaja la marca del bot). Un mensaje nuevo de "persona del equipo" que no sea de un rol del
+  panel tiene que entrar en `_sbHumanQuery`, o el bot contesta encima. No renombrar `// ===== #260 SOPORTE CON IA` / su `fin`. Es un PILOTO
+  en esta app: no replicar sin que el owner lo pida. Test: `node scripts/test-support-bot.js`.
 - **Excepción en `hgcashAutoCarga` (#253):** solo se suelta el candado y se reintenta si la carga SEGURO no salió (`!_sent` o `platformNotSent`);
   después de llamar a la plataforma va a revisión con aviso, y si la plataforma confirmó (`_entered`) queda cargada. No volver a un
   `catch` que reintente todo.

@@ -1895,6 +1895,8 @@ Guardas duras de `reply` (además de las de arriba): comprobante esperando, reti
 `_sbPendingForHuman` (pase del bot sin atender; imagen de 24 h posterior a la última persona y sin carga después) ⇒ no contesta ni cierra.
 Topes: `_sbAiBudget` (día: `dailyAiMax`; 15 por cliente por hora, por instancia), `SB_PENDING_MAX` 500.
 
+**#260f (revisión antes de pasar a Responder, 2026-12-23):** `_sbRun` lee JUNTOS los textos seguidos del cliente (desde lo último que se le escribió, hasta 5 min / 6 mensajes): `text` es ese conjunto y es lo que miran `isComplaint`, `wantsCbu`, `bestLearned` y lo que se guarda como pregunta. El CBU de carga no sale si `supportBot.cbuBlocked(text)` (retiro / cobro / su propia cuenta / reclamo), tampoco cuando lo pide la IA (`send_cbu`) ⇒ pase silencioso. El atajo corto del CBU exige que todas las palabras sean de `CBU_SHORT_WORDS`. `bestLearned` descarta si el cliente dice más de una palabra fuera de la aprendida o una de plata / "no". Una respuesta de la IA que promete (`replyPromises`) no sale ⇒ pase con la frase fija. `_sbHistory` tapa todo mensaje con una cuenta (la IA no la ve). `payoutOpen` = cualquier retiro sin terminar. El CBU no cuenta para `aiMaxReplies`. Tras cerrar el chat se relee si el cliente escribió (reabre). Un reintento ante 429 / 5xx / red; respuesta vacía = `skipped`, no error.
+
 **#260d (manda sobre lo de abajo donde difiera):** una aprobada SOLA (`auto:true`) nunca sale literal — `bestLearned` recibe solo las
 `auto !== true`; las demás van a `generateReply({examples})` vía `pickExamples`. La revisión se dispara con la PRIMERA respuesta de un
 agente (`_sbLearnFromLog` → `_sbLearnSave` → `_sbAutoReview(id, context)`), hasta `SB_AUTO_TRIES`, con `autoBeltOk` antes de la IA.

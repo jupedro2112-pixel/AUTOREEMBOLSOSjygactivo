@@ -33,6 +33,13 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('reclamos nuevos: no me deja, dónde está, cuándo me pagan, ya transferí, hablar con alguien, ??', ['no me deja retirar', 'donde está mi plata', 'cuando me pagan', 'ya transferí', 'pagame', 'me falta plata', 'error al retirar', 'quiero hablar con alguien', 'hola??'].every((x) => sb.isComplaint(x)));
   t('premio / bono reclamado va a una persona (#260e)', ['Gane 15%', 'El.10 de la ruleta!!!', 'me tocó un bono', 'me salió el premio', 'me gané el 20 %', 'el bono no me lo cargaron'].every((x) => sb.isComplaint(x)));
   t('preguntar cómo funciona algo no es un reclamo (#260e)', !sb.isComplaint('como funciona la ruleta') && !sb.isComplaint('como hago para cargar') && !sb.isComplaint('hay algun bono hoy'));
+  t('#260f CBU: pasar SU alias no es pedir el nuestro', ['alias juanperez.mp', 'alias: pepe.gomez', 'alias pepito mp', 'cbu galicia', 'cvu mercadopago', 'cbu mio', 'ahi va cbu', 'va el alias', 'tengo alias', 'alias equivocado', 'quiero retirar cbu?', 'cbu para el retiro'].every((x) => !sb.wantsCbu(x)));
+  t('#260f CBU: los pedidos cortos siguen andando', ['cbu', 'el alias', 'cbu por favor', 'hola cbu', 'cbu?', 'pasame el cbu', 'quiero cargar', 'alias nuevo'].every((x) => sb.wantsCbu(x)));
+  t('#260f cbuBlocked: retiro / cobro / su cuenta / reclamo', ['cbu para el retiro', 'dame el cbu asi cobro', 'quiero retirar cbu', 'mi cbu es este'].every((x) => sb.cbuBlocked(x)) && !sb.cbuBlocked('kiero cargar') && !sb.cbuBlocked('para cargar'));
+  t('#260f reclamos que antes se escapaban', ['no se acredito', 'no se me acredito', 'transferi y no se acredito', 'nunca me llego', 'no m llego', 'mande la plata y nada', 'cargue y nada', 'y mi carga?', 'mi retiro?', 'cuando pagan', 'cuando sale mi retiro', 'me pagan?', 'me cargaron menos', 'me sacaron plata', 'quiero mi premio', 'y mi bono?', 'sali sorteado', 'transferi', 'listo transferi'].every((x) => sb.isComplaint(x)));
+  t('#260f frases comunes que NO son reclamo', ['salio el sol', 'sali un rato', 'me dieron ganas de jugar', 'como hago el retiro', 'quiero transferir', 'como transfiero'].every((x) => !sb.isComplaint(x)));
+  t('#260f promesas de la IA detectadas', ['te cargo ahora, ya te lo acredito', 'Ya está acreditado', 'en 10 minutos lo tenés', 'ya te entra'].every((x) => sb.replyPromises(x)) && !sb.replyPromises('Tocá el botón CBU y mandá el comprobante') && !sb.textIsSafe('mandame wsp'));
+  t('#260f lo aprendido no sale si el cliente agrega plata / un "no" / varias palabras', (() => { const L = [{ id: 'a', question: 'como hago para cargar', variants: [], answer: 'x' }, { id: 'b', question: 'cual es el minimo de retiro', variants: [], answer: 'y' }]; return ['transferi como hago para que me carguen', 'como hago para retirar lo que cargue', 'como hago para cargar el bono', 'cual es el minimo de retiro hoy me rechazaron'].every((x) => !sb.bestLearned(x, L)) && !!sb.bestLearned('hola como hago para cargar', L) && !!sb.bestLearned('cual es el minimo de retiro?', L); })());
   t('un saludo no es un reclamo', !sb.isComplaint('hola') && !sb.isComplaint('buenas tardes') && !sb.isComplaint('gracias!'));
   t('alias y links cortos no son seguros', !sb.textIsSafe('alias sala.vip.mp') && !sb.textIsSafe('bit.ly/abc') && !sb.textIsSafe('jugaygana44 punto bet') && sb.textIsSafe('Listo. Tocá el botón CBU del chat y mandá el comprobante.'));
   t('demora: entre el mínimo y el máximo, más larga si el texto es largo', sb.typingSeconds('hola', 5, 10, 0) === 5 && sb.typingSeconds('hola', 5, 10, 1) === 10 && sb.typingSeconds('x'.repeat(300), 5, 10, 0) > 5 && sb.typingSeconds('x'.repeat(5000), 5, 10, 1) === 25);
@@ -149,7 +156,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     Message: {
       findOne: (q) => chain(() => (q.id ? S.msg : (q.type === 'image' ? S.lastImage : S.lastHuman)) || null),
       exists: async (q) => { if (q['metadata.kind']) return !!S.cbuRecent; if (q.type === 'image') return S.recentImage; if (q.senderRole === 'user') { S.newerCalls++; return typeof S.newer === 'function' ? S.newer(S.newerCalls) : S.newer; } return (q.timestamp.$gt.getTime() === new Date(S.msg.timestamp).getTime()) ? S.humanAfter : S.human; },
-      find: () => chain(() => [{ senderId: 'u1', senderRole: 'user', content: S.msg.content, type: 'text' }]),
+      find: (q) => chain(() => ((q && q.senderId && q.timestamp && q.timestamp.$lt) ? (S.prev || []).slice().reverse().map((c) => ({ content: c })) : [{ senderId: 'u1', senderRole: 'user', content: S.msg.content, type: 'text' }])),
       countDocuments: async () => S.botReplies,
       create: async (d) => { S.sent.push(d); return d; }
     },
@@ -161,7 +168,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     User: { findOne: () => chain(() => S.user) },
     Transaction: { countDocuments: async () => 0, findOne: () => chain(() => null), exists: async () => !!S.depAfter },
     Comprobante: { countDocuments: async () => S.pendingReceipts || 0 },
-    PendingPayout: { findOne: () => chain(() => S.payout || null) },
+    PendingPayout: { findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout },
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
@@ -192,6 +199,17 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('aprendizaje + reclamo ⇒ anotado, sin IA, sin escribir, sin nota', res === 'complaint' && S.aiCalls === 0 && !S.sent.length && !S.notes.length);
   res = await run({ cfg: { mode: 'learn' }, human: true, humanAfter: true, recentImage: true });
   t('aprendizaje: aunque atienda una persona igual anota el borrador (para comparar)', res === 'ai' && !S.sent.length);
+
+  res = await run({ prev: ['quiero retirar'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'cbu?', timestamp: new Date(Date.now() - 1000) }, ai: { ok: true, reply: '', sendCbu: true, usage: {}, model: 'claude-haiku-5-5' } });
+  t('#260f varios mensajes seguidos se leen juntos: "quiero retirar" + "cbu?" NO manda el CBU de carga (ni si lo pide la IA)', res === 'handoff' && !toClient().length && S.logs.m1.question === 'quiero retirar cbu?' && S.cbuFor === undefined, { res, q: S.logs.m1 && S.logs.m1.question });
+  res = await run({ prev: ['hola'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'pasame el cbu', timestamp: new Date(Date.now() - 1000) } });
+  t('#260f "hola" + "pasame el cbu" ⇒ manda el CBU', res === 'cbu' && S.cbuFor === 'u1', { res });
+  res = await run({ prev: ['transferi recien'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'como hago', timestamp: new Date(Date.now() - 1000) } });
+  t('#260f un reclamo en el mensaje anterior ⇒ persona', res === 'complaint' && S.aiCalls === 0, { res });
+  res = await run({ anyOpenPayout: true });
+  t('#260f con cualquier retiro sin terminar (no solo el último) no contesta', res === 'skipped' && !toClient().length, { res });
+  res = await run({ ai: { ok: true, reply: '', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } });
+  t('#260f respuesta vacía de la IA = nada para contestar (no es error)', res === 'skipped' && !S.stats.errors, { res });
 
   res = await run();
   const m = toClient()[0] || {};

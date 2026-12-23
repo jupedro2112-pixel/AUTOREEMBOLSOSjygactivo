@@ -7807,3 +7807,17 @@ solo 4 aprobadas solas (los agentes contestan casi todo con frases de un caso pu
 acreditó. Cambio: `COMPLAINT_RE` suma el reclamo de un premio / bono / % / ruleta (⇒ persona, sin gastar IA) y el prompt lo dice
 explícito ("no lo felicites"). Test: `node scripts/test-support-bot.js` (146 OK). Solo `src/services/supportBot.js`.
 Sin revisar todavía: qué son los "errores" del día (2 a 27) — pedirle al owner la comparación filtrada por errores.
+
+## #260f — Soporte con IA: revisión final antes de "Responder" + leer varios mensajes juntos (2026-12-23)
+
+Auditor independiente sobre el camino de modo Responder (nunca revisado desde 714e478). Corregido:
+- **Varios mensajes seguidos se leen juntos** (pedido del owner: "si un cliente envía 2, 3 mensajes juntos que junte los 3"): antes las
+  decisiones sin IA miraban solo el último ("quiero retirar" + "cbu?" mandaba el CBU de carga).
+- CBU: pasar SU alias ("alias juan.mp", "cbu mio") ya no dispara el envío; `cbuBlocked` frena también el `send_cbu` de la IA.
+- Lo aprobado a mano no sale literal si el cliente agrega plata / "no" / más de una palabra.
+- `COMPLAINT_RE`: huecos ("no se acreditó", "y mi carga?", "cuando pagan", "transferí"…) y menos falsos positivos ("salió el sol").
+- Promesas en lo que escribe la IA ⇒ no sale, pasa a persona. La IA ya no ve ninguna cuenta en la charla.
+- `payoutOpen` cualquier retiro abierto; CBU fuera del tope de respuestas; carrera al cerrar; `admin_typing` sin `support-bot`.
+- "Errores" del panel: eran fallos de la IA sin reintento (429 / red) y respuestas vacías ante un "ok". Ahora un reintento y lo vacío no cuenta.
+Sin hacer (bajo): el bot no sabe si un agente está TIPEANDO (puede contestar mientras escribe); `textIsSafe` toma "ok.dale" como link.
+Tests: `node scripts/test-support-bot.js` (158 OK). No toca `platform.js`.

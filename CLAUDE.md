@@ -315,7 +315,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 - **Soporte con IA (#260; APAGADO de fábrica, llave `supportBot`, nace en modo APRENDIZAJE = no le escribe a nadie):** el bot solo escribe
   en el chat: no tocarle plata ni estados de cargas / retiros / comprobantes. Todo mensaje suyo sale por `_sbSend` (relee la llave sin
   memoria y corta si escribió una persona o el cliente de nuevo) y todo pase a una persona por `_sbHandoff` (el chat queda ABIERTO). No
-  aflojar sin el owner: reclamo / plata ⇒ persona; la IA nunca escribe ni ve un CBU: si lo piden lo manda `_sbCbu` con `_cbuForUser` (único uso de `trusted` en `_sbSend`); nada con
+  aflojar sin el owner: reclamo / plata ⇒ persona; la IA nunca escribe ni ve un CBU (`_sbHistory` tapa todo mensaje con una cuenta); el CBU de carga no sale si `cbuBlocked` (habla de un retiro o de su cuenta) y los mensajes seguidos del cliente se leen juntos (#260f). Si lo piden lo manda `_sbCbu` con `_cbuForUser` (único uso de `trusted` en `_sbSend`); nada con
   link, teléfono ni @ sale ni se aprueba (`textIsSafe`); una aprobada SOLA (`auto:true`) nunca sale literal, es referencia para la IA;
   si no sabe (`unknown`) no le escribe al cliente; lo aprendido se usa
   solo `approved` (lo aprueba una persona, o la revisión automática `_sbAutoReview` si el owner prendió la tilde `autoApprove`, #260c:

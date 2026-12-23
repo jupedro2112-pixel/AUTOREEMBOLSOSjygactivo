@@ -9152,13 +9152,15 @@ async function _sbUserFacts(userId, now) {
   const u = await User.findOne({ id: userId }).select('id username createdAt isBlocked phoneVerified platform platformMigrating platformMigratedAt').lean();
   if (!u) return null;
   const day = 24 * 3600 * 1000;
-  const [deposits, lastDep, recentImage, pendingReceipts, payout, botReplies] = await Promise.all([
+  const [deposits, lastDep, recentImage, pendingReceipts, payout, botReplies, anyOpenPayout] = await Promise.all([
     Transaction.countDocuments({ userId, type: 'deposit' }),
     Transaction.findOne({ userId, type: 'deposit' }).sort({ timestamp: -1 }).select('timestamp').lean(),
     Message.exists({ senderId: userId, type: 'image', timestamp: { $gte: new Date(now - SB_IMAGE_QUIET_MS) } }),
     Comprobante.countDocuments({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(now - day) } }),
     PendingPayout.findOne({ userId, createdAt: { $gte: new Date(now - 2 * day) } }).sort({ createdAt: -1 }).select('status amount createdAt').lean(),
-    Message.countDocuments({ receiverId: userId, senderId: 'support-bot', timestamp: { $gte: new Date(now - 2 * 3600 * 1000) } })
+    Message.countDocuments({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': { $ne: 'cbu' }, timestamp: { $gte: new Date(now - 2 * 3600 * 1000) } }), // #260f: el CBU no gasta el tope de respuestas
+    // #260f: CUALQUIER retiro sin terminar (no solo el último): en revisión / pagándose sin límite de tiempo, fallado hasta 14 días.
+    PendingPayout.exists({ userId, $or: [{ status: { $in: ['pending_review', 'paying'] } }, { status: 'failed', createdAt: { $gte: new Date(now - 14 * day) } }] })
   ]);
   const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
   let platformNote = '';
@@ -9170,15 +9172,17 @@ async function _sbUserFacts(userId, now) {
     phoneVerified: u.phoneVerified === true, blocked: u.isBlocked === true, platformNote,
     recentImage: !!recentImage, pendingReceipts, botReplies,
     payout: payout ? `${payoutTxt[payout.status] || payout.status}, de $${Math.round(Number(payout.amount) || 0).toLocaleString('es-AR')}` : '',
-    payoutOpen: !!(payout && ['pending_review', 'paying', 'failed'].includes(payout.status))
+    payoutOpen: !!anyOpenPayout || !!(payout && ['pending_review', 'paying', 'failed'].includes(payout.status))
   };
 }
 // La charla de las últimas 24 h como la ve el cliente (sin notas internas). Lo del bot va como "assistant"; el resto, marcado.
 async function _sbHistory(userId, upto) {
   const rows = await Message.find({ $or: [{ senderId: userId }, { receiverId: userId }], adminOnly: { $ne: true }, timestamp: { $gte: new Date(new Date(upto).getTime() - 24 * 3600 * 1000), $lte: upto } })
-    .sort({ timestamp: -1 }).limit(20).select('senderId senderRole senderUsername content type').lean();
+    .sort({ timestamp: -1 }).limit(20).select('senderId senderRole senderUsername content type metadata').lean();
   return rows.reverse().map((m) => {
-    const body = m.type === 'image' ? '(mandó una imagen)' : String(m.content || '').replace(/\[(agente|aviso automático|cliente)\]/gi, '').replace(/\s+/g, ' ').slice(0, 600);
+    // #260f: la IA no ve NUNCA una cuenta (ni la que mandó el botón de la app, ni la del bot, ni la que pasó el cliente).
+    const hasAcct = (m.metadata && m.metadata.kind === 'cbu') || /\d{10,}/.test(String(m.content || '').replace(/[ .-]/g, ''));
+    const body = m.type === 'image' ? '(mandó una imagen)' : hasAcct ? (m.senderRole === 'user' ? '(pasó los datos de una cuenta)' : '(se le mandaron los datos para transferir)') : String(m.content || '').replace(/\[(agente|aviso automático|cliente)\]/gi, '').replace(/\s+/g, ' ').slice(0, 600);
     if (m.senderId === 'support-bot') return { role: 'assistant', text: body };
     if (m.senderRole === 'user') return { role: 'user', text: (_isAutoClientMessage(m.content) ? '[aviso automático] ' : '[cliente] ') + body };
     return { role: 'user', text: ((m.type === 'system' || m.senderUsername === 'Sistema') ? '[aviso automático] ' : '[agente] ') + body };
@@ -9316,7 +9320,17 @@ async function _sbRun(userId, username, messageId) {
   if (!msg || msg.senderId !== userId || msg.type !== 'text') return 'sin mensaje';
   // Solo se contesta el ÚLTIMO mensaje del cliente (si después mandó otro texto o una imagen, decide ese).
   if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: msg.timestamp } })) return 'hay uno más nuevo';
-  const text = String(msg.content || '').trim();
+  // #260f: si mandó VARIOS mensajes seguidos ("quiero retirar" + "cbu?"), se leen juntos: todos sus textos desde lo último que
+  // se le escribió (hasta 5 min atrás, 6 como mucho). Las decisiones sin IA miran el conjunto, no solo el último.
+  let text = String(msg.content || '').trim();
+  try {
+    const ts = new Date(msg.timestamp).getTime();
+    const lastIn = await Message.findOne({ receiverId: userId, adminOnly: { $ne: true }, timestamp: { $lt: msg.timestamp } }).sort({ timestamp: -1 }).select('timestamp').lean();
+    const from = new Date(Math.max(ts - 5 * 60000, lastIn ? (new Date(lastIn.timestamp).getTime() || 0) : 0));
+    const prev = await Message.find({ senderId: userId, senderRole: 'user', type: 'text', timestamp: { $gt: from, $lt: msg.timestamp } }).sort({ timestamp: -1 }).limit(5).select('content').lean();
+    const parts = prev.reverse().map((m) => String(m.content || '').trim()).filter((c) => c && !_isAutoClientMessage(c));
+    if (parts.length) text = parts.concat(text).join(' ').replace(/\s+/g, ' ').slice(0, 600);
+  } catch (_) {}
   // Turno entre instancias: una sola fila por mensaje.
   try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: text.slice(0, 600) }); }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
@@ -9382,7 +9396,14 @@ async function _sbRun(userId, username, messageId) {
     return end('error', { reason: String(r.error || '').slice(0, 300) }, { errors: 1 }); // el chat queda abierto: lo ve el equipo
   }
   if (r.learnQuestion) await _sbLearnSave({ question: r.learnQuestion, answer: r.learnAnswer, source: 'ai' });
-  if (r.sendCbu) return _sbCbu(userId, username, cfg, msg, reply, end);
+  if (r.sendCbu) {
+    // #260f: aunque lo pida la IA, el CBU de carga no sale si el cliente habla de un retiro / cobro / su propia cuenta.
+    if (supportBot.cbuBlocked(text)) {
+      if (reply) await _sbHandoff(userId, username, 'pide una cuenta pero habla de un retiro / de su propia cuenta: no se le mandó el CBU', cfg, msg, '', { silent: true });
+      return end('handoff', { draft: '(pasa a una persona)', reason: 'CBU frenado: habla de un retiro o de su cuenta' }, { handoffs: 1 });
+    }
+    return _sbCbu(userId, username, cfg, msg, reply, end);
+  }
   if (r.unknown) {
     // No sabe: NO le escribe nada al cliente. Nota interna, chat abierto, y aprende de lo que conteste la persona.
     if (reply) await _sbHandoff(userId, username, 'no supo responder esta consulta (aprende de tu respuesta)', cfg, msg, '', { silent: true });
@@ -9401,7 +9422,7 @@ async function _sbRun(userId, username, messageId) {
     }
     return end('ignore', { draft: r.reply, sent }, Object.assign({ ignored: 1 }, sent ? { sent: 1 } : {}));
   }
-  if (!r.reply) return end('error', { reason: 'respuesta vacía' }, { errors: 1 });
+  if (!r.reply) return end('skipped', { reason: 'nada para contestar (un "ok" / "gracias")' }, { skipped: 1 }); // #260f: no es un error
   let sent = false;
   if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply });
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}));
@@ -9426,7 +9447,7 @@ async function _sbSend(userId, username, text, cfg, msg, opts) {
   const content = String(text || '').trim().slice(0, 1200);
   if (!content || (opts.trusted !== true && !supportBot.textIsSafe(content))) return false; // `trusted`: solo el CBU oficial de `_sbCbu`
   const room = `user_${userId}`;
-  const typing = (on) => { try { io.to(room).emit(on ? 'admin_typing' : 'admin_stop_typing', { adminId: 'support-bot', adminName: cfg.agentName, isTyping: on }); } catch (_) {} };
+  const typing = (on) => { try { io.to(room).emit(on ? 'admin_typing' : 'admin_stop_typing', { adminId: 'admin', adminName: cfg.agentName, isTyping: on }); } catch (_) {} };
   const waitMs = opts.quick ? 1200 : Math.max(1500, supportBot.typingSeconds(opts.trusted ? 'x' : content, cfg.waitMin, cfg.waitMax) * 1000 - (Date.now() - new Date(msg.timestamp).getTime()));
   const startTyping = Math.max(0, waitMs - Math.min(waitMs, 2500 + content.length * 40));
   await new Promise((r) => setTimeout(r, startTyping));
@@ -9450,7 +9471,11 @@ async function _sbSend(userId, username, text, cfg, msg, opts) {
     if (opts.close) {
       // Lo resolvió el bot: sale de Abiertos (si el cliente vuelve a escribir, se reabre solo como siempre).
       const c = await ChatStatus.updateOne({ userId, status: 'open' }, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'support-bot', assignedTo: null } });
-      if (c && (c.modifiedCount || c.nModified)) notifyAdmins('chat_closed', { userId, by: 'Soporte con IA', adminId: 'support-bot', isPaymentsTab: false });
+      if (c && (c.modifiedCount || c.nModified)) {
+        // #260f: si el cliente escribió justo mientras se cerraba, el chat vuelve a Abiertos (si no, ese mensaje no lo ve nadie).
+        if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: msg.timestamp } })) await ChatStatus.updateOne({ userId, status: 'closed', closedBy: 'support-bot' }, { $set: { status: 'open', closedAt: null, closedBy: null } });
+        else notifyAdmins('chat_closed', { userId, by: 'Soporte con IA', adminId: 'support-bot', isPaymentsTab: false });
+      }
     }
     return true;
   } catch (e) { typing(false); logger.warn(`[support-bot] envío a ${username}: ${e.message}`); return false; }
@@ -9483,7 +9508,7 @@ async function _sbHandoff(userId, username, reason, cfg, msg, aiReply, opts) {
     if (!got) return false;
     await _emitAdminOnlyChatNote(userId, username, `🤖➡️👤 Soporte con IA: este chat necesita una PERSONA — ${String(reason || 'sin motivo').slice(0, 200)}. El bot no le contesta más por ${cfg.handoffPauseMin} min.`);
     if (opts && opts.silent) return true; // no sabe / la IA falló: no se le escribe nada al cliente
-    const hold = (aiReply && supportBot.textIsSafe(aiReply)) ? aiReply : await renderSystemCommand('/sys_bot_handoff', SB_HANDOFF_TEXT, {});
+    const hold = (aiReply && supportBot.textIsSafe(aiReply) && !supportBot.replyPromises(aiReply)) ? aiReply : await renderSystemCommand('/sys_bot_handoff', SB_HANDOFF_TEXT, {});
     if (hold) await _sbSend(userId, username, hold, cfg, msg, { kind: 'handoff', close: false });
     return true;
   } catch (e) { logger.warn(`[support-bot] pase a una persona de ${username}: ${e.message}`); return false; }

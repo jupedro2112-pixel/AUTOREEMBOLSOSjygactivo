@@ -225,18 +225,30 @@ function autoBeltOk(q, a) {
 // Solo lo INEQUÍVOCO (lo dudoso lo decide la IA con `send_cbu`). Nunca si habla de un retiro / cobro, de otra cuenta, de un error,
 // de que no quiere cargar, o si está pasando SUS datos.
 const WANTS_CBU_ASK_RE = /\b(pasa|pasame|pasen|pasas|mandame|manda|mandas|dame|das|decime|necesito|quiero|cual es|me falta) (el |los |la |tu |un |su )?(cbu|cvu|alias|datos (para|de) (transferir|cargar|depositar))\b|datos (para|de) (transferir|cargar|depositar)|a (que|donde|cual) (cuenta |cbu |alias )?(transfiero|deposito|mando|envio|cargo)|(donde|como) (transfiero|deposito)|quiero (cargar|depositar|hacer una carga)\b/;
-const WANTS_CBU_NO_RE = /retir|cobr|\bpag(o|an|uen|ar|ame|aron)\b|premio|gan(e|an|o)\b|equivoq|otro (cbu|alias|usuario)|cambi|\bno\b|whats|wsp|usuario|\b(mi|mis|tu|este es|aca va|te paso|te mando|les paso|puse|anote)\b.{0,14}\b(cbu|cvu|alias)\b|\d{6,}/;
+const WANTS_CBU_NO_RE = /retir|cobr|\bpag(o|an|uen|ar|ame|aron)\b|premio|gan(e|an|o)\b|equivoq|otro (cbu|alias|usuario)|cambi|\bno\b|whats|wsp|usuario|\b(mio|mia|tengo|va|van|equivocad\w*|mal)\b|\b(mi|mis|tu|este es|aca va|te paso|te mando|les paso|puse|anote)\b.{0,14}\b(cbu|cvu|alias)\b|\d{6,}/;
 function wantsCbu(text) {
   const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!t || t.length > 120 || WANTS_CBU_NO_RE.test(t) || isComplaint(text)) return false;
   if (WANTS_CBU_ASK_RE.test(t)) return true;
-  return /\b(cbu|cvu|alias)\b/.test(t) && t.split(' ').length <= 3; // "cbu", "el alias", "cbu por favor"
+  // "cbu", "el alias", "hola cbu por favor": solo si TODAS las palabras son de esta lista (si no, puede estar PASANDO su alias).
+  const w = t.split(' ');
+  return /\b(cbu|cvu|alias)\b/.test(t) && w.length <= 5 && w.every((x) => CBU_SHORT_WORDS.has(x));
 }
+const CBU_SHORT_WORDS = new Set('cbu cvu alias el la los un me por favor porfa porfi pf pls nuevo actual actualizado hola buenas buen dia tardes noches y o'.split(' '));
+// #260f ¿Hay algo en lo que escribió que PROHÍBE mandarle el CBU de carga? (habla de un retiro / cobro / su propia cuenta / un
+// reclamo). Vale también cuando es la IA la que pide mandarlo (`send_cbu`).
+function cbuBlocked(text) {
+  const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
+  return WANTS_CBU_NO_RE.test(t) || isComplaint(text);
+}
+// Promesas / "ya está" en una respuesta de la IA: no salen (el bot no acredita ni paga).
+const PROMISE_RE = /\b(ya )?te (lo |la |los )?(cargo|cargue|acredito|acredite|pago|pague|transfiero|transferi|devuelvo|regalo)\b|\bya (esta|estan|fue|quedo|te quedo|se) (cargad|acreditad|pagad|acredito|cargo|pago)|\bya (te )?(entra|sale|impacta|lo tenes|la tenes)\b|\ben \d+ ?(min|hora|hs)|\bte vamos a (pagar|cargar|acreditar|dar|regalar)/;
+function replyPromises(t) { return PROMISE_RE.test(_norm(t)); }
 
 // Nada que pueda servir para estafar a OTROS clientes sale por el bot ni entra a lo aprendido: links, números largos
 // (CBU / CVU / teléfono), mails, @.
 // #260 (auditoría M6): también "palabra.palabra" (un alias tipo sala.vip.mp, bit.ly/x, un dominio) y "punto com / bet".
-const UNSAFE_RE = /https?:|www\.|[a-z0-9]\.[a-z]{2,}|\bpunto\s+(com|net|org|bet|io|ar|vip|xyz)\b|\d[\d .-]{8,}\d|@|whats ?app|telegram|\b(al|nuestro|este|siguiente) alias\b|\b(alias|cbu|cvu)\s*(es\b|:|=)|\ba la cuenta de\b/i;
+const UNSAFE_RE = /https?:|www\.|[a-z0-9]\.[a-z]{2,}|\bpunto\s+(com|net|org|bet|io|ar|vip|xyz)\b|\d[\d .-]{8,}\d|@|whats ?app|\bwsp\b|\bwpp\b|\bwasap\w*|telegram|\b(al|nuestro|este|siguiente) alias\b|\b(alias|cbu|cvu)\s*(es\b|:|=)|\ba la cuenta de\b/i;
 function textIsSafe(t) { return !UNSAFE_RE.test(String(t || '')); }
 function learnIsSafe(q, a) { return !!(q && a) && textIsSafe(q) && textIsSafe(a); }
 
@@ -288,7 +300,9 @@ async function generateReply(p) {
   };
   try {
     try { resp = await post(fb); }
-    catch (e1) { if (fb && e1.response && e1.response.status === 400 && !/credit balance|billing/i.test(JSON.stringify(e1.response.data || ''))) resp = await post(false); else throw e1; } // (M7) sin la beta del respaldo
+    catch (e1) { const s1 = e1.response && e1.response.status;
+      if (!e1.response || s1 === 429 || s1 >= 500) { await new Promise((r) => setTimeout(r, 2500)); resp = await post(fb); } // #260f: un reintento ante saturación / red
+      else if (fb && e1.response && e1.response.status === 400 && !/credit balance|billing/i.test(JSON.stringify(e1.response.data || ''))) resp = await post(false); else throw e1; } // (M7) sin la beta del respaldo
   } catch (e) {
     const st = e.response && e.response.status;
     const msg = (e.response && e.response.data && e.response.data.error && e.response.data.error.message) || e.message;
@@ -311,6 +325,8 @@ async function generateReply(p) {
   let handoffReason = String(out.handoff_reason || '').slice(0, 300);
   // Cinturón: una respuesta con un link, un CBU o un teléfono no sale nunca ⇒ la sigue una persona.
   if (reply && !textIsSafe(reply)) { reply = ''; handoff = true; handoffReason = 'La respuesta de la IA traía un número largo o un link (no se envió).'; }
+  // #260f: una respuesta que promete una carga / un pago o dice que "ya está" no sale ⇒ persona, con la frase fija.
+  if (reply && replyPromises(reply)) { reply = ''; handoff = true; handoffReason = handoffReason || 'La respuesta de la IA prometía una carga o un pago (no se envió).'; }
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
@@ -403,7 +419,7 @@ function qSimilarity(a, b) {
 }
 function qCommon(a, b) { const B = new Set(b); let n = 0; for (const x of new Set(a)) if (B.has(x)) n++; return n; }
 // Reclamos / plata trabada: nunca se contestan con algo aprendido ni se guardan para aprender; en modo respuesta van a una persona.
-const COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact|dej|permit|sal)|no (lleg|acredit|aparec|impact|puedo|pude|funciona|anda|carga|entra)|todavia no|sigo esperando|reclam|estaf|robar|robo|chorr|devolv|devuelv|bloque|demor|tarda|cuanto falta|hace (una|dos|tres|\d+) (hora|min)|perdi (la|mi|plata|todo)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me falta|me deben|error|problema|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|(sos|es) un bot|\bgane\b|me (gane|toco|salio|dieron|corresponde)|sal(io|i) (el|la|un|una) |\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|\?{2,}\s*$/i;
+const COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact|dej|permit|sal)|no (lleg|acredit|aparec|impact|puedo|pude|funciona|anda|carga|entra)|todavia no|sigo esperando|reclam|estaf|robar|robo|chorr|devolv|devuelv|bloque|demor|tarda|cuanto falta|hace (una|dos|tres|\d+) (hora|min)|perdi (la|mi|plata|todo)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me falta|me deben|error|problema|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|(sos|es) un bot|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|sale|salen|cargan|acreditan|llega)|me pagan|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron|^(y |hola |buenas )*(mi|el|la) (carga|retiro|premio|bono|plata|saldo|pago)\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b|\?{2,}\s*$/i;
 function isComplaint(text) { return COMPLAINT_RE.test(String(text || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')); }
 const LEARN_MIN_SCORE = 0.7;
 /** Mejor respuesta aprendida para `text` entre `entries` [{id, question, variants:[String], answer}]; null si no hay o es un reclamo. */
@@ -415,6 +431,10 @@ function bestLearned(text, entries) {
     for (const c of [e.question].concat(e.variants || [])) {
       const ct = qTokens(c);
       if (qCommon(q, ct) < 2) continue; // (A1) una sola palabra en común no alcanza
+      // #260f: lo que el cliente dice DE MÁS cambia el sentido ("cómo hago para cargar" ≠ "cargué y no se acreditó cómo hago"):
+      // como mucho una palabra fuera de la aprendida, y ninguna de plata / negación.
+      const cs = new Set(ct), extra = q.filter((x) => !cs.has(x));
+      if (extra.length > 1 || extra.some((x) => x === 'no' || /^(reti|cobr|pag|bono|prem|rech|acre|tran|carg|depo|sald|plat|gan)/.test(x))) continue;
       const sc = qSimilarity(q, ct);
       if (sc >= LEARN_MIN_SCORE && (!best || sc > best.score)) best = { entry: e, score: sc };
     }
@@ -431,6 +451,6 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  applyConfig, isAvailable, generateReply, judgeLearned, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
+  applyConfig, isAvailable, generateReply, judgeLearned, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

@@ -239,10 +239,12 @@ const CBU_SHORT_WORDS = new Set('cbu cvu alias el la los un me por favor porfa p
 // reclamo). Vale también cuando es la IA la que pide mandarlo (`send_cbu`).
 function cbuBlocked(text) {
   const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
-  return WANTS_CBU_NO_RE.test(t) || isComplaint(text);
+  return CBU_BLOCK_RE.test(t) || isComplaint(text);
 }
+// Más angosta que WANTS_CBU_NO_RE (esa es para el atajo sin IA): un "no", un monto o "mercado pago" no frenan un pedido normal.
+const CBU_BLOCK_RE = /retir|cobr|\bpag(an|uen|ame|aron)\b|premio|\b(mi|mis|te paso|este es|aca va)\b.{0,14}\b(cbu|cvu|alias)\b|\d{10,}/;
 // Promesas / "ya está" en una respuesta de la IA: no salen (el bot no acredita ni paga).
-const PROMISE_RE = /\b(ya )?te (lo |la |los )?(cargo|cargue|acredito|acredite|pago|pague|transfiero|transferi|devuelvo|regalo)\b|\bya (esta|estan|fue|quedo|te quedo|se) (cargad|acreditad|pagad|acredito|cargo|pago)|\bya (te )?(entra|sale|impacta|lo tenes|la tenes)\b|\ben \d+ ?(min|hora|hs)|\bte vamos a (pagar|cargar|acreditar|dar|regalar)/;
+const PROMISE_RE = /\b(ya|ahora|enseguida|hoy|recien|ahi) te (lo |la |los )?(cargo|cargue|acredito|acredite|pago|pague|transfiero|devuelvo|regalo|cargan|acreditan|pagan)\b|\bte (lo |la |los )(cargo|acredito|pago|transfiero|devuelvo|regalo) (ya|ahora|enseguida)|\bya (esta|estan|fue|quedo|te quedo) (cargad|acreditad|pagad)|\bya se (te )?(acredito|cargo|pago)\b|\bya te (entra|impacta)\b|\b(enseguida|hoy|ahora) te (lo |la )?(cargan|acreditan|pagan)|\ben (unos|un par de|\d+) ?(min\w*|horas?|hs)\b.{0,25}(te (lo|la|llega|entra)|lo tenes|la tenes)|\bte vamos a (pagar|cargar|acreditar|dar|regalar)/;
 function replyPromises(t) { return PROMISE_RE.test(_norm(t)); }
 
 // Nada que pueda servir para estafar a OTROS clientes sale por el bot ni entra a lo aprendido: links, números largos
@@ -301,7 +303,7 @@ async function generateReply(p) {
   try {
     try { resp = await post(fb); }
     catch (e1) { const s1 = e1.response && e1.response.status;
-      if (!e1.response || s1 === 429 || s1 >= 500) { await new Promise((r) => setTimeout(r, 2500)); resp = await post(fb); } // #260f: un reintento ante saturación / red
+      if ((!e1.response && e1.code !== 'ECONNABORTED') || s1 === 429 || s1 >= 500) { await new Promise((r) => setTimeout(r, 2500)); resp = await post(fb); } // #260f: un reintento ante saturación / red
       else if (fb && e1.response && e1.response.status === 400 && !/credit balance|billing/i.test(JSON.stringify(e1.response.data || ''))) resp = await post(false); else throw e1; } // (M7) sin la beta del respaldo
   } catch (e) {
     const st = e.response && e.response.status;
@@ -419,7 +421,7 @@ function qSimilarity(a, b) {
 }
 function qCommon(a, b) { const B = new Set(b); let n = 0; for (const x of new Set(a)) if (B.has(x)) n++; return n; }
 // Reclamos / plata trabada: nunca se contestan con algo aprendido ni se guardan para aprender; en modo respuesta van a una persona.
-const COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact|dej|permit|sal)|no (lleg|acredit|aparec|impact|puedo|pude|funciona|anda|carga|entra)|todavia no|sigo esperando|reclam|estaf|robar|robo|chorr|devolv|devuelv|bloque|demor|tarda|cuanto falta|hace (una|dos|tres|\d+) (hora|min)|perdi (la|mi|plata|todo)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me falta|me deben|error|problema|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|(sos|es) un bot|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|sale|salen|cargan|acreditan|llega)|me pagan|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron|^(y |hola |buenas )*(mi|el|la) (carga|retiro|premio|bono|plata|saldo|pago)\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b|\?{2,}\s*$/i;
+const COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact|dej|permit|sal)|no (lleg|acredit|aparec|impact|puedo|pude|funciona|anda|carga|entra)|todavia no|sigo esperando|reclam|estaf|robar|robo|chorr|devolv|devuelv|bloque|demor|tarda|cuanto falta|hace (una|dos|tres|\d+) (hora|min)|perdi (la|mi|plata|todo)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me falta|me deben|error|problema|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|(sos|es) un bot|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|cargan|acreditan)\s*\?*$|cuando (sale|llega|entra) (mi|el) (retiro|pago|premio)|cuando (sale|llega|entra) (mi|la) (plata|carga)|(no|todavia|cuando|ya) me pagan|^me pagan\s*\?*$|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron (la |el |mi )?(plata|saldo|\d)|^(y |hola |buenas )*(mi (carga|retiro|premio|bono|plata|pago)|(el|la) (carga|retiro|plata|pago))\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b|\?{2,}\s*$/i;
 function isComplaint(text) { return COMPLAINT_RE.test(String(text || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')); }
 const LEARN_MIN_SCORE = 0.7;
 /** Mejor respuesta aprendida para `text` entre `entries` [{id, question, variants:[String], answer}]; null si no hay o es un reclamo. */

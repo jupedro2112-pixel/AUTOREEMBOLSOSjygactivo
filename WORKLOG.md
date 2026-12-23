@@ -7821,3 +7821,13 @@ Auditor independiente sobre el camino de modo Responder (nunca revisado desde 71
 - "Errores" del panel: eran fallos de la IA sin reintento (429 / red) y respuestas vacías ante un "ok". Ahora un reintento y lo vacío no cuenta.
 Sin hacer (bajo): el bot no sabe si un agente está TIPEANDO (puede contestar mientras escribe); `textIsSafe` toma "ok.dale" como link.
 Tests: `node scripts/test-support-bot.js` (158 OK). No toca `platform.js`.
+
+## #260g — Soporte con IA: ajustes de la segunda revisión del #260f (2026-12-23)
+
+Segundo auditor sobre el diff del #260f: ningún hallazgo ALTO (todo fallaba hacia "lo atiende una persona" o silencio). Corregido:
+`cbuBlocked` con regla propia y angosta (`CBU_BLOCK_RE`: un "no", un monto o "mercado pago" ya no frenan el CBU que pide la IA);
+el reclamo se mira en el conjunto Y en cada mensaje (un saludo adelante tapaba "mi retiro?"); `PROMISE_RE` ya no frena respuestas
+informativas ("se acredita en 5 minutos") y suma "ya te lo acreditan / hoy te lo pagan"; `COMPLAINT_RE` deja pasar preguntas
+generales ("cuando pagan los retiros", "como me pagan los referidos"); `_sbHistory` tapa solo el número largo (no el mensaje
+entero); la pregunta que se guarda para APRENDER vuelve a ser el último mensaje (el conjunto es solo para decidir); sin reintento
+ante un timeout; Probar aplica `cbuBlocked`. Estos ajustes NO tuvieron una tercera auditoría (sí tests: 162 OK).

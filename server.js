@@ -9181,8 +9181,8 @@ async function _sbHistory(userId, upto) {
     .sort({ timestamp: -1 }).limit(20).select('senderId senderRole senderUsername content type metadata').lean();
   return rows.reverse().map((m) => {
     // #260f: la IA no ve NUNCA una cuenta (ni la que mandó el botón de la app, ni la del bot, ni la que pasó el cliente).
-    const hasAcct = (m.metadata && m.metadata.kind === 'cbu') || /\d{10,}/.test(String(m.content || '').replace(/[ .-]/g, ''));
-    const body = m.type === 'image' ? '(mandó una imagen)' : hasAcct ? (m.senderRole === 'user' ? '(pasó los datos de una cuenta)' : '(se le mandaron los datos para transferir)') : String(m.content || '').replace(/\[(agente|aviso automático|cliente)\]/gi, '').replace(/\s+/g, ' ').slice(0, 600);
+    const isCbu = !!(m.metadata && m.metadata.kind === 'cbu');
+    const body = m.type === 'image' ? '(mandó una imagen)' : isCbu ? '(se le mandaron los datos para transferir)' : String(m.content || '').replace(/\[(agente|aviso automático|cliente)\]/gi, '').replace(/\s+/g, ' ').replace(/\d(?:[ .-]?\d){9,}/g, '[número oculto]').slice(0, 600);
     if (m.senderId === 'support-bot') return { role: 'assistant', text: body };
     if (m.senderRole === 'user') return { role: 'user', text: (_isAutoClientMessage(m.content) ? '[aviso automático] ' : '[cliente] ') + body };
     return { role: 'user', text: ((m.type === 'system' || m.senderUsername === 'Sistema') ? '[aviso automático] ' : '[agente] ') + body };
@@ -9322,17 +9322,20 @@ async function _sbRun(userId, username, messageId) {
   if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: msg.timestamp } })) return 'hay uno más nuevo';
   // #260f: si mandó VARIOS mensajes seguidos ("quiero retirar" + "cbu?"), se leen juntos: todos sus textos desde lo último que
   // se le escribió (hasta 5 min atrás, 6 como mucho). Las decisiones sin IA miran el conjunto, no solo el último.
-  let text = String(msg.content || '').trim();
+  const lastText = String(msg.content || '').trim();
+  let text = lastText, parts = [];
   try {
     const ts = new Date(msg.timestamp).getTime();
     const lastIn = await Message.findOne({ receiverId: userId, adminOnly: { $ne: true }, timestamp: { $lt: msg.timestamp } }).sort({ timestamp: -1 }).select('timestamp').lean();
     const from = new Date(Math.max(ts - 5 * 60000, lastIn ? (new Date(lastIn.timestamp).getTime() || 0) : 0));
     const prev = await Message.find({ senderId: userId, senderRole: 'user', type: 'text', timestamp: { $gt: from, $lt: msg.timestamp } }).sort({ timestamp: -1 }).limit(5).select('content').lean();
-    const parts = prev.reverse().map((m) => String(m.content || '').trim()).filter((c) => c && !_isAutoClientMessage(c));
-    if (parts.length) text = parts.concat(text).join(' ').replace(/\s+/g, ' ').slice(0, 600);
+    parts = prev.reverse().map((m) => String(m.content || '').trim()).filter((c) => c && c[0] !== '/' && !_isAutoClientMessage(c));
+    if (parts.length) text = parts.concat(text).join(' ').replace(/\s+/g, ' ').slice(-600); // si no entra, se pierde lo más viejo
   } catch (_) {}
+  // Reclamo: alcanza con que lo sea CUALQUIERA de los mensajes (las reglas de "frase entera" no ven el conjunto).
+  const complaint = supportBot.isComplaint(text) || supportBot.isComplaint(lastText) || parts.some((c) => supportBot.isComplaint(c));
   // Turno entre instancias: una sola fila por mensaje.
-  try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: text.slice(0, 600) }); }
+  try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: lastText.slice(0, 600) }); /* se aprende del ÚLTIMO mensaje; el conjunto es para decidir */ }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
   const end = (kind, set, inc) => {
     SupportBotLog.updateOne({ messageId }, { $set: Object.assign({ kind }, set || {}) }).catch(() => {});
@@ -9362,7 +9365,7 @@ async function _sbRun(userId, username, messageId) {
   }
 
   // Reclamo o plata trabada: directo a una persona, sin IA.
-  if (uf.blocked || supportBot.isComplaint(text)) {
+  if (uf.blocked || complaint) {
     const reason = uf.blocked ? 'cuenta bloqueada' : 'reclamo / plata';
     if (reply) await _sbHandoff(userId, username, reason, cfg, msg, '');
     return end('complaint', { reason, draft: reply ? '' : '(pasa a una persona)' }, { complaints: 1, handoffs: 1 });
@@ -9562,6 +9565,7 @@ app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate
     _sbCost(r);
     if (!r.ok) return res.status(502).json({ error: r.error || 'La IA no respondió' });
     const _used = _ex.length ? ` Usó ${_ex.length} respuesta(s) aprendida(s) de los agentes como referencia.` : '';
+    if (r.sendCbu && supportBot.cbuBlocked(text)) return res.json({ success: true, kind: 'handoff', reply: '', note: 'Pide una cuenta pero habla de un retiro o de su propia cuenta: no le manda el CBU, lo deja para una persona.' });
     res.json({ success: true, kind: r.sendCbu ? 'cbu' : (r.unknown ? 'unknown' : (r.handoff ? 'handoff' : (r.ignore ? 'ignore' : 'ai'))), reply: r.reply, note: (r.sendCbu ? 'Le manda el CBU oficial (el mismo del botón de la app).' : (r.unknown ? 'No sabe: no le escribe nada, lo deja para una persona y aprende de lo que conteste.' : (r.handoff ? `Pasa a una persona: ${r.handoffReason || ''}` : (r.ignore ? 'Fuera de tema: deja de contestarle.' : '')))) + _used, seconds: supportBot.typingSeconds(r.reply, cfg.waitMin, cfg.waitMax, 0.5) });
   } catch (e) { res.status(500).json({ error: 'No se pudo probar' }); }
 });

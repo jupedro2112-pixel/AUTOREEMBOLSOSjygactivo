@@ -14,7 +14,10 @@ const schema = new mongoose.Schema({
   agentAnswer: { type: String, default: '' },         // lo que contestó una persona después
   agentName: { type: String, default: '' },
   agentAt: { type: Date, default: null },
-  sugStatus: { type: String, default: '' },           // #260k modo PROPONER: '' | open | sent | edited | discarded | ignored | stale
+  sugStatus: { type: String, default: '' },           // #260k modo PROPONER: '' | open | note (sin sugerencia: solo el aviso) | sent | edited | discarded | ignored | stale
+  sugDraft: { type: String, default: '' },            // #260l lo que se le sugirió al agente
+  sugNote: { type: String, default: '' },             // por qué se lo deja al agente / aviso
+  sugClose: { type: Boolean, default: false },        // al enviarla, el panel cierra el chat
   sugBy: { type: String, default: '' },
   sugAt: { type: Date, default: null },
   sugText: { type: String, default: '' },             // lo que mandó el agente cuando la editó

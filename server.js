@@ -9191,8 +9191,8 @@ async function _sbHistory(userId, upto) {
 async function _sbLearnedApproved() {
   if (_sbLearnedCache.v && Date.now() - _sbLearnedCache.at < 60000) return _sbLearnedCache.v;
   // Dos lecturas: las aprobadas por una persona no compiten por lugar con las aprobadas solas.
-  const man = await SupportBotLearned.find({ status: 'approved', auto: { $ne: true } }).sort({ updatedAt: -1 }).select('id question variants answer auto').limit(1000).lean();
-  const aut = await SupportBotLearned.find({ status: 'approved', auto: true }).sort({ updatedAt: -1 }).select('id question variants answer auto').limit(2000).lean();
+  const man = await SupportBotLearned.find({ status: 'approved', auto: { $ne: true } }).sort({ updatedAt: -1 }).select('id question variants answer auto sensitive').limit(1000).lean();
+  const aut = await SupportBotLearned.find({ status: 'approved', auto: true }).sort({ updatedAt: -1 }).select('id question variants answer auto sensitive').limit(2000).lean();
   const v = man.concat(aut);
   _sbLearnedCache = { at: Date.now(), v };
   return v;
@@ -9200,10 +9200,10 @@ async function _sbLearnedApproved() {
 // Guarda una pregunta–respuesta como candidata. Si ya hay una parecida, suma; nunca toca una aprobada ni una rechazada.
 // Con la aprobación automática prendida, la respuesta de un AGENTE reemplaza a una pendiente que escribió la IA o que la revisión
 // descartó (mientras le queden intentos), y la candidata va a revisión. `context` = la charla, para la revisión.
-async function _sbLearnSave({ question, answer, source, agent, context }) {
+async function _sbLearnSave({ question, answer, source, agent, context, sensitive }) {
   try {
     const q = String(question || '').replace(/\s+/g, ' ').trim().slice(0, 300), a = String(answer || '').replace(/\s+/g, ' ').trim().slice(0, 800);
-    if (q.length < 8 || a.length < 5 || !supportBot.learnIsSafe(q, a) || supportBot.isComplaint(q) || !supportBot.qTokens(q).length) return null;
+    if (q.length < 8 || a.length < 5 || !supportBot.learnIsSafe(q, a) || (supportBot.isComplaint(q) && sensitive !== true) || !supportBot.qTokens(q).length) return null; // #260l: un reclamo solo entra marcado `sensitive`
     const qt = supportBot.qTokens(q);
     const auto = source === 'agent' && (await _sbCfg()).autoApprove === true;
     const near = (await SupportBotLearned.find({}).sort({ updatedAt: -1 }).limit(1000).select('id question variants status source autoChecked autoTries count').lean())
@@ -9225,7 +9225,7 @@ async function _sbLearnSave({ question, answer, source, agent, context }) {
       if (!old.length) return null;
       await SupportBotLearned.deleteMany({ status: 'pending', id: { $in: old.map((x) => x.id) } });
     }
-    const doc = await SupportBotLearned.create({ id: uuidv4(), question: q, answer: a, source: source || 'agent', agent: agent || null, status: 'pending' });
+    const doc = await SupportBotLearned.create({ id: uuidv4(), question: q, answer: a, source: source || 'agent', agent: agent || null, status: 'pending', sensitive: sensitive === true });
     if (auto) _sbAutoReview(doc.id, context).catch(() => {});
     return doc.id;
   } catch (e) { logger.warn(`[support-bot] no se pudo guardar lo aprendido: ${e.message}`); return null; }
@@ -9249,7 +9249,7 @@ async function _sbAutoReview(id, context) {
     const it = await SupportBotLearned.findOneAndUpdate({ id, status: 'pending', source: 'agent', autoChecked: { $ne: true }, autoTries: { $not: { $gte: SB_AUTO_TRIES } } }, { $set: { autoChecked: true }, $inc: { autoTries: 1 } }).lean();
     if (!it) return false;
     _sbJudgeHour.n++;
-    const r = await supportBot.judgeLearned({ question: it.question, answer: it.answer, facts: await _sbFacts(cfg), context: context || [], model: cfg.model });
+    const r = await supportBot.judgeLearned({ question: it.question, answer: it.answer, facts: await _sbFacts(cfg), context: context || [], model: cfg.model, sensitive: it.sensitive === true });
     if (r.usage) { _sbCost(r); _sbStat({ judgeCalls: 1 }); }
     // Un intento solo cuenta si la IA opinó: un fallo o un rechazo del filtro propio (sin IA) no gasta intentos.
     if (!r.ok) { if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; await SupportBotLearned.updateOne({ id }, { $set: { autoChecked: false, autoNote: String(r.error || '').slice(0, 200) }, $inc: { autoTries: -1 } }); return false; }
@@ -9304,7 +9304,10 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
 async function _sbLearnFromLog(messageId, quietMs) {
   try {
     const log = await SupportBotLog.findOneAndUpdate({ messageId, learnedAt: null, agentAnswer: { $ne: '' }, agentAt: { $lte: new Date(Date.now() - (quietMs == null ? SB_PAIR_QUIET_MS : quietMs)) } }, { $set: { learnedAt: new Date() } }).lean();
-    if (!log || !log.question || log.kind === 'complaint' || log.sent === true) return null;
+    if (!log || !log.question || log.sent === true) return null;
+    // #260l: de un reclamo / tema de plata también se aprende (el primer paso que da el agente), marcado `sensitive`: esos
+    // ejemplos solo se usan cuando el bot le PROPONE la respuesta a un agente, nunca cuando contesta solo.
+    const sensitive = log.kind === 'complaint' || supportBot.isComplaint(log.question);
     // #260k: si el agente mandó TAL CUAL lo que sugirió el bot, no es una respuesta de agente: no se aprende (la regla es "solo
     // respuestas de agentes, nunca lo que propone la IA"). Lo que edita o escribe él sí. Se compara el texto (no depende del aviso del panel).
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -9313,13 +9316,15 @@ async function _sbLearnFromLog(messageId, quietMs) {
     if (a.length < 12 || a.length > 700 || supportBot.qTokens(a).length < 2) return null; // un "hola, buenas" no es la respuesta
     let context = [];
     try { context = (await _sbHistory(log.userId, log.agentAt || new Date())).slice(-6).map((h) => (h.role === 'assistant' ? '[bot] ' : '') + h.text); } catch (_) {}
-    return await _sbLearnSave({ question: log.question, answer: a, source: 'agent', agent: log.agentName, context });
+    return await _sbLearnSave({ question: log.question, answer: a, source: 'agent', agent: log.agentName, context, sensitive });
   } catch (e) { logger.warn(`[support-bot] aprender del par: ${e.message}`); return null; }
 }
 
 // ── #260k MODO PROPONER ── el bot no le escribe al cliente: le muestra al agente lo que mandaría y el agente lo envía, lo edita
 // o lo descarta. El mensaje sale por el camino normal del agente (con su nombre), así que se aprende de él como de cualquier otro.
 const SB_SUG_KINDS = ['ai', 'learned', 'cbu'];
+// #260l Cuando NO sugiere una respuesta, le dice al agente por qué se lo deja.
+const SB_SUG_NOTES = { complaint: 'Reclamo o tema de plata: revisalo vos', handoff: 'Mejor que lo vea una persona', unknown: 'No sé esta respuesta: contestala vos y aprendo de lo que digas' };
 const SB_SUG_ROLES = ['admin', 'depositor', 'withdrawer', 'comunidad'];
 const SB_SUG_ACTIONS = { sent: 'sugSent', edited: 'sugEdited', discarded: 'sugDiscarded', ignored: 'sugIgnored' };
 const SB_SUG_TTL_MS = 30 * 60 * 1000;
@@ -9328,11 +9333,11 @@ async function _sbSuggestStale(userId, ts) {
   if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: ts } })) return true;
   return !!(await Message.exists(_sbHumanQuery(userId, ts)));
 }
-async function _sbSuggestEmit(userId, username, messageId, kind, text, question, ts) {
+async function _sbSuggestEmit(userId, username, messageId, kind, sg, question, ts) {
   try {
-    if (await _sbSuggestStale(userId, ts)) { SupportBotLog.updateOne({ messageId, sugStatus: 'open' }, { $set: { sugStatus: 'stale' } }).catch(() => {}); return; }
-    _sbStat({ sugShown: 1 });
-    io.to(`chat_${userId}`).emit('sb_suggestion', { id: messageId, userId, username, kind, text, question: String(question || '').slice(0, 300) });
+    if (await _sbSuggestStale(userId, ts)) { SupportBotLog.updateOne({ messageId, sugStatus: { $in: ['open', 'note'] } }, { $set: { sugStatus: 'stale' } }).catch(() => {}); return; }
+    if (sg.sugStatus === 'open') _sbStat({ sugShown: 1 });
+    io.to(`chat_${userId}`).emit('sb_suggestion', { id: messageId, userId, username, kind, open: sg.sugStatus === 'open', text: sg.sugDraft || '', note: sg.sugNote || '', close: sg.sugClose === true, question: String(question || '').slice(0, 300) });
   } catch (e) { logger.warn(`[support-bot] propuesta para ${username}: ${e.message}`); }
 }
 async function _sbRun(userId, username, messageId) {
@@ -9362,11 +9367,21 @@ async function _sbRun(userId, username, messageId) {
   try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: lastText.slice(0, 600) }); /* se aprende del ÚLTIMO mensaje; el conjunto es para decidir */ }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
   const end = (kind, set, inc) => {
-    // #260k PROPONER: lo que el bot habría mandado (una respuesta o el CBU) se le muestra al agente, que decide.
-    // Con plata pendiente (comprobante esperando, imagen reciente, retiro sin terminar) no sugiere: una respuesta general ahí confunde.
-    const sug = cfg.mode === 'suggest' && SB_SUG_KINDS.includes(kind) && (kind === 'cbu' || !!(set && set.draft)) && !(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
-    SupportBotLog.updateOne({ messageId }, { $set: Object.assign({ kind }, set || {}, sug ? { sugStatus: 'open' } : {}) })
-      .then(() => { if (sug) return _sbSuggestEmit(userId, username, messageId, kind, kind === 'cbu' ? '' : String(set.draft), lastText, msg.timestamp); }).catch(() => {});
+    // #260k / #260l PROPONER: al agente se le muestra lo que el bot mandaría (una respuesta o el CBU) o, si no sugiere nada, POR QUÉ
+    // se lo deja a él. Con plata pendiente (comprobante esperando, imagen reciente, retiro sin terminar) no sugiere texto.
+    const sg = {};
+    if (cfg.mode === 'suggest' && (SB_SUG_KINDS.includes(kind) || Object.prototype.hasOwnProperty.call(SB_SUG_NOTES, kind))) {
+      const money = !!(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
+      const text = money || kind === 'cbu' ? '' : String((set && (set.sugText != null ? set.sugText : (SB_SUG_KINDS.includes(kind) ? set.draft : ''))) || '').trim();
+      const open = !money && (kind === 'cbu' || !!text);
+      sg.sugStatus = open ? 'open' : 'note';
+      sg.sugDraft = text;
+      sg.sugNote = (money ? 'Tiene un comprobante o un retiro pendiente: te lo dejo a vos.' : (SB_SUG_NOTES[kind] || '') + (SB_SUG_NOTES[kind] && set && set.reason && kind !== 'unknown' ? ' — ' + String(set.reason).slice(0, 160) : '')).trim();
+      sg.sugClose = open && cfg.closeOnReply === true && (kind === 'ai' || kind === 'learned') && !soft;
+    }
+    const upd = Object.assign({ kind }, set || {}, sg); delete upd.sugText;
+    SupportBotLog.updateOne({ messageId }, { $set: upd })
+      .then(() => { if (sg.sugStatus) return _sbSuggestEmit(userId, username, messageId, kind, sg, lastText, msg.timestamp); }).catch(() => {});
     _sbStat(Object.assign({ seen: 1 }, inc || {}));
     return kind;
   };
@@ -9393,7 +9408,11 @@ async function _sbRun(userId, username, messageId) {
   }
 
   // Reclamo o plata trabada: directo a una persona, sin IA.
-  if (uf.blocked || complaint) {
+  // #260l En PROPONER un reclamo no se corta acá: la IA propone el PRIMER paso (con lo que el equipo contestó en casos parecidos) y
+  // el agente decide. En aprendizaje y en responder sigue igual: directo a una persona, sin IA.
+  const assist = cfg.mode === 'suggest' && complaint && !uf.blocked;
+  const endAssist = (draft, why) => end('complaint', { reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, { complaints: 1, handoffs: 1 });
+  if ((uf.blocked || complaint) && !assist) {
     const reason = uf.blocked ? 'cuenta bloqueada' : 'reclamo / plata';
     if (reply) await _sbHandoff(userId, username, reason, cfg, msg, '');
     return end('complaint', { reason, draft: reply ? '' : '(pasa a una persona)' }, { complaints: 1, handoffs: 1 });
@@ -9404,10 +9423,10 @@ async function _sbRun(userId, username, messageId) {
   }
 
   // 0) Pide los datos para transferir: los manda la app (el mismo CBU del botón), sin IA.
-  if (supportBot.wantsCbu(text)) return _sbCbu(userId, username, cfg, msg, reply, end);
+  if (!assist && supportBot.wantsCbu(text)) return _sbCbu(userId, username, cfg, msg, reply, end);
   // 1) Lo aprendido y aprobado POR UNA PERSONA sale literal (sin IA). Lo aprobado solo es referencia para la IA (más abajo).
   const approved = await _sbLearnedApproved();
-  const hit = supportBot.bestLearned(text, approved.filter((e) => e.auto !== true));
+  const hit = assist ? null : supportBot.bestLearned(text, approved.filter((e) => e.auto !== true && e.sensitive !== true));
   if (hit) {
     let sent = false;
     if (reply) sent = await _sbSend(userId, username, hit.entry.answer, cfg, msg, { kind: 'learned', close: cfg.closeOnReply });
@@ -9415,13 +9434,16 @@ async function _sbRun(userId, username, messageId) {
     return end('learned', { draft: hit.entry.answer, sent }, Object.assign({ learned: 1 }, sent ? { sent: 1 } : {}));
   }
   // 2) La IA
+  if (assist && (!supportBot.isAvailable() || now < _sbAiDownUntil)) return endAssist('', '');
   if (!supportBot.isAvailable() || now < _sbAiDownUntil) return end('skipped', { reason: 'IA no disponible (sin clave o sin saldo)' }, { skipped: 1 });
   const noBudget = await _sbAiBudget(userId, cfg);
-  if (noBudget) return end('skipped', { reason: noBudget }, { skipped: 1 });
-  const examples = supportBot.pickExamples(text, approved, 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
+  if (noBudget) return assist ? endAssist('', '') : end('skipped', { reason: noBudget }, { skipped: 1 });
+  // los ejemplos de reclamos (`sensitive`) solo se usan cuando el bot le propone a un agente
+  const examples = supportBot.pickExamples(text, approved.filter((e) => assist ? true : e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
-  const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model });
+  const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist });
   _sbCost(r);
+  if (assist) return endAssist(r.ok ? r.reply : '', r.ok ? r.handoffReason : '');
   if (!r.ok) {
     if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
     if (r.handoff && reply) { await _sbHandoff(userId, username, 'la IA no quiso responder', cfg, msg, '', { silent: true }); return end('handoff', { reason: r.error }, { handoffs: 1 }); }
@@ -9443,7 +9465,7 @@ async function _sbRun(userId, username, messageId) {
   }
   if (r.handoff) {
     if (reply) await _sbHandoff(userId, username, r.handoffReason || 'la IA no lo puede resolver', cfg, msg, r.reply);
-    return end('handoff', { draft: r.reply, reason: r.handoffReason }, { handoffs: 1 });
+    return end('handoff', { draft: r.reply, reason: r.handoffReason, sugText: r.reply }, { handoffs: 1 });
   }
   if (r.ignore) {
     let sent = false;
@@ -9584,9 +9606,9 @@ app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate
     if (supportBot.isHardComplaint(text)) return res.json({ success: true, kind: 'complaint', reply: '', note: 'Es un reclamo o un tema de plata: va directo a una persona, sin IA.' });
     if (supportBot.wantsCbu(text)) return res.json({ success: true, kind: 'cbu', reply: '', note: 'Pide los datos para transferir: le manda el CBU oficial (el mismo del botón de la app), sin IA.' });
     const _appr = await _sbLearnedApproved();
-    const hit = supportBot.bestLearned(text, _appr.filter((e) => e.auto !== true));
+    const hit = supportBot.bestLearned(text, _appr.filter((e) => e.auto !== true && e.sensitive !== true));
     if (hit) return res.json({ success: true, kind: 'learned', reply: hit.entry.answer, note: 'Respuesta aprendida y aprobada por una persona (sin IA).' });
-    const _ex = supportBot.pickExamples(text, _appr, 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
+    const _ex = supportBot.pickExamples(text, _appr.filter((e) => e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
     if (!supportBot.isAvailable()) return res.status(400).json({ error: 'La IA no tiene clave configurada (Config privada → IA de comprobantes).' });
     const cargo = (req.body || {}).stage === 'cargo';
     const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), examples: _ex, agentName: cfg.agentName, model: cfg.model, history: [{ role: 'user', text: '[cliente] ' + text }],
@@ -9652,14 +9674,15 @@ app.get('/api/admin/support-bot/suggestion/:userId', authMiddleware, adminMiddle
     if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
     if (!(await featureFlags.isOn('supportBot')) || (await _sbCfg()).mode !== 'suggest') return res.json({ success: true, on: false, suggestion: null });
     const userId = String(req.params.userId || '').slice(0, 80);
-    const log = await SupportBotLog.findOne({ userId, sugStatus: 'open', createdAt: { $gte: new Date(Date.now() - SB_SUG_TTL_MS) } }).sort({ createdAt: -1 }).select('messageId userId username kind draft question').lean();
+    const log = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(Date.now() - SB_SUG_TTL_MS) } }).sort({ createdAt: -1 }).select('messageId userId username kind question sugStatus sugDraft sugNote sugClose').lean();
+    if (log && log.sugStatus !== 'open' && log.sugStatus !== 'note') return res.json({ success: true, on: true, suggestion: null }); // solo la del ÚLTIMO mensaje
     if (!log) return res.json({ success: true, on: true, suggestion: null });
     const m = await Message.findOne({ id: log.messageId }).select('timestamp').lean();
     if (!m || (await _sbSuggestStale(userId, m.timestamp))) {
-      SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'open' }, { $set: { sugStatus: 'stale' } }).catch(() => {});
+      SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: { $in: ['open', 'note'] } }, { $set: { sugStatus: 'stale' } }).catch(() => {});
       return res.json({ success: true, on: true, suggestion: null });
     }
-    res.json({ success: true, on: true, suggestion: { id: log.messageId, userId, username: log.username, kind: log.kind, text: log.kind === 'cbu' ? '' : log.draft, question: String(log.question || '').slice(0, 300) } });
+    res.json({ success: true, on: true, suggestion: { id: log.messageId, userId, username: log.username, kind: log.kind, open: log.sugStatus === 'open', text: log.sugDraft || '', note: log.sugNote || '', close: log.sugClose === true, question: String(log.question || '').slice(0, 300) } });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
 // Qué hizo el agente con la propuesta: la envió tal cual, la editó, la descartó, o escribió otra cosa (ignored). Solo ANOTA (el

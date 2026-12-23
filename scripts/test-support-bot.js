@@ -45,6 +45,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260g preguntas generales no son reclamo', ['cuando pagan los retiros', 'cuando sale el sorteo', 'cuando llega el reembolso', 'como me pagan los referidos', 'a que cuenta me pagan', 'el bono', 'mi saldo', 'me sacaron del juego'].every((x) => !sb.isComplaint(x)));
   t('#260h "para cargara??" / "para cargar" / "me cargas" = pide el CBU, no es reclamo', ['para cargara??', 'para cargar', 'Para cargar??', 'kiero cargar', 'Hola me cargas', 'hola quiero cargar??', 'cbu??'].every((x) => !sb.isComplaint(x) && sb.wantsCbu(x)) && sb.isComplaint('hola??') && sb.isComplaint('??') && !sb.wantsCbu('ya cargue') && !sb.wantsCbu('no puedo cargar'));
   t('#260i fuerte vs dudoso', ['no me llego la carga', 'ya transferi', 'son unos estafadores', 'gane 15%', 'cuando me pagan', 'mi retiro?'].every((x) => sb.isHardComplaint(x)) && ['no puedo entrar al casino', 'cuanto tarda un retiro', 'como reclamo el reembolso', 'hola??', 'me sale error'].every((x) => !sb.isHardComplaint(x) && sb.isComplaint(x)));
+  t('#260l cinturón de lo aprendido de un reclamo', sb.autoBeltOk('no me llego la carga', 'Envienos el comprobante completo por favor', { sensitive: true }) && !sb.autoBeltOk('no me llego la carga', 'Envienos el comprobante completo por favor') && !sb.autoBeltOk('no me llego la carga', 'ya cuenta con su carga', { sensitive: true }) && !sb.autoBeltOk('no me llego la carga', 'transferi al alias sala.mp', { sensitive: true }));
   t('un saludo no es un reclamo', !sb.isComplaint('hola') && !sb.isComplaint('buenas tardes') && !sb.isComplaint('gracias!'));
   t('alias y links cortos no son seguros', !sb.textIsSafe('alias sala.vip.mp') && !sb.textIsSafe('bit.ly/abc') && !sb.textIsSafe('jugaygana44 punto bet') && sb.textIsSafe('Listo. Tocá el botón CBU del chat y mandá el comprobante.'));
   t('demora: entre el mínimo y el máximo, más larga si el texto es largo', sb.typingSeconds('hola', 5, 10, 0) === 5 && sb.typingSeconds('hola', 5, 10, 1) === 10 && sb.typingSeconds('x'.repeat(300), 5, 10, 0) > 5 && sb.typingSeconds('x'.repeat(5000), 5, 10, 1) === 25);
@@ -223,11 +224,17 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   res = await run({ cfg: { mode: 'suggest' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'pasame el cbu', timestamp: new Date(Date.now() - 1000) } });
   t('#260k PROPONER + pide CBU: sugiere mandar el CBU (sin texto ni número) y no lo manda', res === 'cbu' && !S.sent.length && sugEv().length === 1 && sugEv()[0][2].kind === 'cbu' && sugEv()[0][2].text === '' && S.cbuFor === undefined, { res, ev: sugEv() });
   res = await run({ cfg: { mode: 'suggest' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llego la carga', timestamp: new Date(Date.now() - 1000) } });
-  t('#260k PROPONER + reclamo: no sugiere nada', res === 'complaint' && !sugEv().length && !S.sent.length && !S.logs.m1.sugStatus, { res });
+  t('#260l PROPONER + reclamo: la IA propone el primer paso (modo asistente) y el agente decide; no se cierra solo', res === 'complaint' && S.aiCalls === 1 && S.aiArgs.assist === true && !S.sent.length && sugEv().length === 1 && sugEv()[0][2].open === true && sugEv()[0][2].text === S.ai.reply && /Reclamo/.test(sugEv()[0][2].note) && sugEv()[0][2].close === false && S.logs.m1.sugStatus === 'open', { res, ev: sugEv() });
+  res = await run({ cfg: { mode: 'suggest' }, ai: { ok: true, reply: '', unknown: true, usage: {}, model: 'claude-haiku-5-5' } });
+  t('#260l PROPONER + no sabe: sin sugerencia, pero le avisa al agente por qué se lo deja', res === 'unknown' && sugEv().length === 1 && sugEv()[0][2].open === false && sugEv()[0][2].text === '' && /No sé/.test(sugEv()[0][2].note) && S.logs.m1.sugStatus === 'note' && !S.stats.sugShown, { res, ev: sugEv() });
+  res = await run({ cfg: { mode: 'suggest', closeOnReply: true } });
+  t('#260l PROPONER: una respuesta común de la IA viaja con "cerrar el chat al enviarla"', sugEv().length === 1 && sugEv()[0][2].close === true && S.logs.m1.sugClose === true && S.cs.status === 'open', { ev: sugEv() });
+  res = await run({ cfg: { mode: 'learn' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llego la carga', timestamp: new Date(Date.now() - 1000) } });
+  t('#260l en APRENDIZAJE el reclamo sigue sin IA', res === 'complaint' && S.aiCalls === 0);
   res = await run({ cfg: { mode: 'suggest' }, humanAfter: true });
   t('#260k PROPONER: si el agente ya contestó, la sugerencia no se muestra (queda vencida)', res === 'ai' && !sugEv().length && S.logs.m1.sugStatus === 'stale' && !S.stats.sugShown, { res, log: S.logs.m1 });
   res = await run({ cfg: { mode: 'suggest' }, anyOpenPayout: true });
-  t('#260k PROPONER: con un retiro sin terminar no sugiere', !sugEv().length && !S.logs.m1.sugStatus, { res });
+  t('#260l PROPONER: con un retiro sin terminar no sugiere texto, solo avisa', sugEv().length === 1 && sugEv()[0][2].open === false && sugEv()[0][2].text === '' && /pendiente/.test(sugEv()[0][2].note) && S.logs.m1.sugStatus === 'note', { res, ev: sugEv() });
   res = await run({ cfg: { mode: 'learn' } });
   t('#260k APRENDIZAJE no sugiere nada', res === 'ai' && !sugEv().length && !S.logs.m1.sugStatus);
   t('#260k rutas de sugerencia: roles permitidos por lista y solo anotan', (src.slice(g, z).match(/if \(!SB_SUG_ROLES\.includes\(req\.user\.role\)\) return res\.status\(403\)/g) || []).length === 2 && /sugStatus: 'open' \},\s*\{ \$set: \{ sugStatus: action/.test(src.slice(g, z)) && api._sbNormCfg({ mode: 'suggest' }).mode === 'suggest' && api._sbNormCfg({ mode: 'x' }).mode === 'learn');
@@ -343,7 +350,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('un saludo solo del agente no se toma como la respuesta', !S.created.length);
   reset({ cfg: { mode: 'learn' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llegó la carga', timestamp: new Date(Date.now() - 1000) } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
   await api._sbOnAgentMessage('u1', 'Admi1', 'Ahí lo estoy revisando, aguardame un momento', 'text'); await api._sbLearnFromLog('m1', 0);
-  t('de un RECLAMO no se aprende', !S.created.length);
+  t('#260l de un RECLAMO se aprende marcado `sensitive` (queda pendiente; solo sirve cuando el bot le propone a un agente)', S.created.length === 1 && S.created[0].sensitive === true && S.created[0].status === 'pending', S.created);
   reset(); api.reset(); await api._sbRun('u1', 'ana', 'm1');
   await api._sbOnAgentMessage('u1', 'Admi1', LONG, 'text');
   t('si el bot ya contestó ese mensaje, lo que escriba después un agente no es un par', !S.logs.m1.agentAnswer);

@@ -434,12 +434,13 @@
                             
                             <!-- #260k Soporte con IA, modo PROPONER: lo que mandaría el bot; el agente lo envía, lo edita o lo descarta -->
                             <div id="sbSuggestBar" style="display:none;margin:0 0 8px;padding:8px 10px;border:1px solid rgba(129,140,248,.55);border-radius:10px;background:rgba(99,102,241,.12)">
-                                <div style="font-size:.72rem;color:#a5b4fc;margin-bottom:4px">🤖 Respuesta sugerida (el cliente todavía no la ve)</div>
+                                <div id="sbSuggestTitle" style="font-size:.72rem;color:#a5b4fc;margin-bottom:4px">🤖 Respuesta sugerida (el cliente todavía no la ve)</div>
+                                <div id="sbSuggestNote" style="display:none;font-size:.8rem;color:#fbbf24;margin-bottom:4px"></div>
                                 <div id="sbSuggestText" style="white-space:pre-wrap;font-size:.9rem;margin-bottom:6px"></div>
                                 <div style="display:flex;gap:6px;flex-wrap:wrap">
-                                    <button type="button" class="btn btn-primary btn-small" onclick="sbSuggestSend()">✅ Enviar</button>
+                                    <button type="button" id="sbSuggestSendBtn" class="btn btn-primary btn-small" onclick="sbSuggestSend()">✅ Enviar</button>
                                     <button type="button" id="sbSuggestEditBtn" class="btn btn-secondary btn-small" onclick="sbSuggestEdit()">✏️ Editar</button>
-                                    <button type="button" class="btn btn-secondary btn-small" onclick="sbSuggestDiscard()">🚫 Descartar</button>
+                                    <button type="button" id="sbSuggestDiscardBtn" class="btn btn-secondary btn-small" onclick="sbSuggestDiscard()">🚫 Descartar</button>
                                 </div>
                             </div>
                             <div class="input-wrapper">
@@ -1793,7 +1794,7 @@
                     <b>Responder:</b> contesta él, con "escribiendo…" y unos segundos de demora. Todo reclamo o tema de plata pasa a una persona (nota 🤖➡️👤 en el chat) y si un agente escribe, se calla.<br>
                     Si piden el CBU, manda el oficial (el mismo del botón de la app). Si no sabe, no contesta: lo deja para una persona y aprende de su respuesta.<br>
                     Nunca toca plata; la IA nunca escribe CBU, links ni teléfonos. Las imágenes (comprobantes) no las contesta: las cargas las acredita la app como siempre.<br>
-                    <b>Proponer:</b> tampoco le escribe a nadie. En el chat, al agente le aparece lo que mandaría el bot con los botones Enviar / Editar / Descartar; sale con el nombre del agente. Aprende de lo que el agente edita o escribe distinto.<br>
+                    <b>Proponer:</b> tampoco le escribe a nadie. En el chat, al agente le aparece lo que mandaría el bot con los botones Enviar / Editar / Descartar; sale con el nombre del agente. Si no sugiere nada, le dice por qué se lo deja. En un reclamo propone solo el primer paso. Aprende de lo que el agente edita o escribe distinto. Al enviar una respuesta común, el chat se cierra solo (si está la tilde "Cerrar el chat").<br>
                     <b>Aprobadas solas:</b> la IA las usa como referencia de cómo contesta el equipo. Las que apruebes vos salen tal cual.
                 </div>
                 <div id="sbStatus" style="margin-bottom:.6rem;font-size:.85rem"></div>

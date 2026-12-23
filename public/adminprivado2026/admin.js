@@ -18490,12 +18490,20 @@ let _sbData = null, _sbLearn = [];
 let _sbSug = null, _sbSugEdit = false, _sbSugOffUntil = 0;
 function _sbSugBar(show) { const b = document.getElementById('sbSuggestBar'); if (b) b.style.display = show ? '' : 'none'; }
 function sbSuggestHide() { _sbSug = null; _sbSugEdit = false; _sbSugBar(false); }
+// `s.open` = hay algo para enviar (un texto o el CBU). Si no, es solo un aviso: por qué el bot se lo deja al agente (#260l).
 function sbSuggestShow(s) {
     if (!s || !s.id || s.userId !== selectedUserId) return;
     const t = document.getElementById('sbSuggestText'); if (!t) return;
-    _sbSug = { id: String(s.id), userId: s.userId, kind: s.kind, text: String(s.text || '') }; _sbSugEdit = false;
-    t.textContent = s.kind === 'cbu' ? '💳 Mandarle los datos para transferir (el CBU que le toca a este cliente)' : _sbSug.text;
-    const e = document.getElementById('sbSuggestEditBtn'); if (e) e.style.display = s.kind === 'cbu' ? 'none' : '';
+    const open = s.open !== false && (s.kind === 'cbu' || !!s.text);
+    const g = (id) => document.getElementById(id) || { style: {} };
+    _sbSug = open ? { id: String(s.id), userId: s.userId, kind: s.kind, text: String(s.text || ''), close: s.close === true } : null; _sbSugEdit = false;
+    t.textContent = !open ? '' : (s.kind === 'cbu' ? '💳 Mandarle los datos para transferir (el CBU que le toca a este cliente)' : String(s.text || ''));
+    t.style.display = open ? '' : 'none';
+    g('sbSuggestTitle').textContent = open ? '🤖 Respuesta sugerida (el cliente todavía no la ve)' + (s.close === true ? ' · al enviarla se cierra el chat' : '') : '🤖 Sin sugerencia: este chat te lo dejo a vos';
+    const n = g('sbSuggestNote'); n.textContent = s.note ? '⚠️ ' + s.note : ''; n.style.display = s.note ? '' : 'none';
+    g('sbSuggestSendBtn').style.display = open ? '' : 'none';
+    g('sbSuggestEditBtn').style.display = open && s.kind !== 'cbu' ? '' : 'none';
+    g('sbSuggestDiscardBtn').textContent = open ? '🚫 Descartar' : 'Entendido';
     _sbSugBar(true);
 }
 // Al abrir un chat: ¿hay una sugerencia vigente? Si el modo no es Proponer, no vuelve a preguntar por 5 minutos.
@@ -18532,17 +18540,20 @@ function sbSuggestEdit() {
 function sbSuggestDiscard() { const s = _sbSug; sbSuggestHide(); if (s) _sbSugResolve(s.id, 'discarded'); }
 // El agente mandó un mensaje de texto: ¿era la sugerencia tal cual, editada, u otra cosa?
 function sbSuggestOnAgentSend(text) {
-    const s = _sbSug; if (!s) return;
+    const s = _sbSug; if (!s) return _sbSugBar(false); // era solo un aviso: se va cuando el agente contesta
     if (s.userId !== selectedUserId) return sbSuggestHide();
     const same = String(text || '').trim() === s.text.trim();
     const action = same ? 'sent' : (_sbSugEdit ? 'edited' : 'ignored');
     sbSuggestHide(); _sbSugResolve(s.id, action, action === 'edited' ? text : '');
+    // #260l: aceptó la respuesta de la IA (tal cual o corregida) ⇒ el chat se cierra solo, como cuando lo resuelve el bot.
+    if (s.close && action !== 'ignored') setTimeout(() => { try { if (selectedUserId === s.userId && typeof closeChat === 'function') closeChat(); } catch (_) {} }, 1500);
 }
 // Llegó un mensaje nuevo a ese chat (del cliente o de otro agente): la sugerencia ya no corresponde.
 function sbSuggestOnIncoming(m) {
-    const s = _sbSug; if (!s || !m) return;
-    if (m.senderId === s.userId) return sbSuggestHide();
-    if (m.receiverId !== s.userId || m.adminOnly || m.senderRole === 'user') return;
+    if (!m || !selectedUserId) return;
+    const uid = _sbSug ? _sbSug.userId : selectedUserId; // con un aviso solo (sin sugerencia) vale el chat abierto
+    if (m.senderId === uid) return sbSuggestHide();
+    if (m.receiverId !== uid || m.adminOnly || m.senderRole === 'user') return;
     // un mensaje de una persona del equipo (o un comando rápido suyo: 'system' / 'system'); los avisos de "Sistema" no cuentan
     if (m.senderId === 'system' ? m.type === 'system' : (m.type !== 'system' && m.senderUsername !== 'Sistema')) sbSuggestHide();
 }

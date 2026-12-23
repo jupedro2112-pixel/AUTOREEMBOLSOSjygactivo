@@ -11,6 +11,7 @@ const schema = new mongoose.Schema({
   count: { type: Number, default: 1 },                // veces que apareció la misma pregunta
   uses: { type: Number, default: 0 },                 // veces que el bot contestó con esta
   autoChecked: { type: Boolean, default: false },      // #260c: la revisión automática ya la miró (no se vuelve a gastar IA)
+  sensitive: { type: Boolean, default: false },        // #260l: la pregunta es un RECLAMO / plata ⇒ solo sirve de ejemplo cuando el bot le PROPONE a un agente (nunca en modo responder)
   auto: { type: Boolean, default: false },             // #260d: aprobada por la revisión automática ⇒ solo REFERENCIA para la IA (no sale literal)
   autoTries: { type: Number, default: 0 },             // veces que la revisó la IA (tope SB_AUTO_TRIES)
   autoNote: { type: String, default: '' },             // qué dijo la revisión automática

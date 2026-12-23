@@ -7865,3 +7865,17 @@ try/catch en el envío, confirmación si había texto a medio escribir, el CBU s
 pendiente. Sin costo extra: el bot ya miraba cada mensaje en aprendizaje; 2 consultas chicas por sugerencia y 1 por apertura de
 chat (ninguna si el modo no es Proponer, salvo un GET cada 5 min que no toca la base). Tests 175 OK. SW v128. No toca plata.
 Sabido y sin hacer: una sugerencia que se oculta sola (cambió de chat, llegó otro mensaje) no se cuenta en "no usadas".
+
+## #260l / #260m — modo PROPONER: aviso cuando se lo deja al agente, reclamos, cierre al aceptar, y UN solo envío (2026-12-23)
+
+Pedidos del owner tras prender Proponer: (1) "no aparece en todas… que si deja al agente aparezca que deja al agente, y que se
+guarde ese contexto como responder en ese caso"; (2) "cuando se pone aceptar un chat de IA, que se cierre el chat automático".
+**Incidente en producción (23/12 19:01):** tres agentes con el mismo chat abierto tocaron Enviar en la misma sugerencia y el CBU
+le salió tres veces al cliente (el #260k anotaba DESPUÉS de enviar y no borraba la barra de los otros paneles).
+- #260m: la sugerencia se RECLAMA en el servidor antes de enviar (uno solo gana, chequeo de vigencia) y `sb_suggestion_done`
+  la borra de los demás; también al contestar a mano o con el botón CBU.
+- #260l: la barra aparece siempre (sugerencia o motivo); en un reclamo, solo en Proponer, la IA propone el primer paso; de los
+  reclamos se aprende marcado `sensitive` (solo para proponer; cinturón propio); cierre automático al enviar tal cual.
+- Auditoría del #260l: A1 (un reclamo se mezclaba con una consulta común parecida y podía terminar de ejemplo en modo responder)
+  y A2 (el cinturón dejaba pasar resultados con verbo conjugado) corregidos, más M1–M4 y B1–B5.
+Tests 180 OK. SW v131. No toca plata ni `platform.js`.

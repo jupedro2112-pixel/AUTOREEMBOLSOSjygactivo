@@ -18513,6 +18513,7 @@ function sbSuggestShow(s) {
 // Al abrir un chat: ¿hay una sugerencia vigente? Si el modo no es Proponer, no vuelve a preguntar por 5 minutos.
 async function sbSuggestLoad(userId) {
     sbSuggestHide();
+    if (_sbSugCloseTimer) { clearTimeout(_sbSugCloseTimer); _sbSugCloseTimer = null; } // cambió de chat: no se cierra nada
     if (!userId || Date.now() < _sbSugOffUntil) return;
     try {
         const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(userId)}`, { headers: { 'Authorization': `Bearer ${currentToken}` } });
@@ -18528,7 +18529,7 @@ function _sbSugResolve(id, action, text) {
 }
 // #260m Reclamar la sugerencia ANTES de enviar: si otro agente ya la tomó (o ya contestó), el servidor dice que no y acá no sale
 // nada. Así tres agentes con el mismo chat abierto no mandan tres veces lo mismo.
-let _sbSugBusy = false, _sbSugClaimed = false;
+let _sbSugBusy = false, _sbSugClaimed = false, _sbSugCloseTimer = null;
 async function _sbSugClaim(id, action) {
     try {
         const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: JSON.stringify({ action }) });
@@ -18570,11 +18571,15 @@ function sbSuggestDiscard() { const s = _sbSug; sbSuggestHide(); if (s) _sbSugRe
 function sbSuggestOnAgentSend(text) {
     const s = _sbSug; if (!s) return _sbSugBar(false); // era solo un aviso: se va cuando el agente contesta
     if (s.userId !== selectedUserId) return sbSuggestHide();
-    const mine = _sbSugClaimed;
+    const mine = _sbSugClaimed, same = String(text || '').trim() === s.text.trim();
     sbSuggestHide();
     if (!mine) return _sbSugResolve(s.id, 'ignored');
-    // aceptó la respuesta de la IA (tal cual o corregida) ⇒ el chat se cierra solo, como cuando lo resuelve el bot.
-    if (s.close) setTimeout(() => { try { if (selectedUserId === s.userId && typeof closeChat === 'function') closeChat(); } catch (_) {} }, 1500);
+    // Aceptó la respuesta de la IA TAL CUAL ⇒ el chat se cierra solo, como cuando lo resuelve el bot. No si la cambió (puede ser
+    // una pregunta), no en la pestaña Pagos, y no si el cliente escribe en el medio (sbSuggestOnIncoming corta el temporizador).
+    if (s.close && same && currentTab !== 'payments') {
+        clearTimeout(_sbSugCloseTimer);
+        _sbSugCloseTimer = setTimeout(() => { _sbSugCloseTimer = null; try { if (selectedUserId === s.userId && currentTab !== 'payments' && typeof closeChat === 'function') closeChat(); } catch (_) {} }, 2500);
+    }
 }
 // Otro agente tomó la sugerencia: se borra de este panel.
 function sbSuggestOnDone(d) {
@@ -18585,6 +18590,7 @@ function sbSuggestOnDone(d) {
 function sbSuggestOnIncoming(m) {
     if (!m || !selectedUserId) return;
     const uid = _sbSug ? _sbSug.userId : selectedUserId; // con un aviso solo (sin sugerencia) vale el chat abierto
+    if (m.senderId === selectedUserId && _sbSugCloseTimer) { clearTimeout(_sbSugCloseTimer); _sbSugCloseTimer = null; } // escribió: no se cierra
     if (m.senderId === uid) return sbSuggestHide();      // el cliente escribió de nuevo: viene otra sugerencia
     if (m.receiverId !== uid || m.adminOnly || m.senderRole === 'user') return;
     if (m.senderUsername === 'Sistema' || m.senderId === 'support-bot') return; // avisos automáticos: no cuentan
@@ -18645,7 +18651,7 @@ async function loadSupportBotLearned() {
         if (!_sbLearn.length) { box.textContent = 'Nada por acá.'; return; }
         const src = { agent: '👤 agente', ai: '🤖 IA', manual: '✍️ a mano' };
         box.innerHTML = _sbLearn.map((it, i) => '<div style="border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:8px;margin-bottom:8px;font-size:.85rem">'
-            + '<div style="color:#94a3b8;font-size:.75rem">' + escapeHtml(src[it.source] || it.source) + (it.agent ? ' (' + escapeHtml(it.agent) + ')' : '') + ' · apareció ' + (it.count || 1) + ' vez/veces' + (it.uses ? ' · usada ' + it.uses : '') + (it.autoNote ? ' · 🤖 ' + escapeHtml(it.autoNote) : '') + '</div>'
+            + '<div style="color:#94a3b8;font-size:.75rem">' + escapeHtml(src[it.source] || it.source) + (it.agent ? ' (' + escapeHtml(it.agent) + ')' : '') + (it.sensitive ? ' · ⚠️ reclamo (solo se usa para proponerle al agente; nunca sale sola)' : '') + ' · apareció ' + (it.count || 1) + ' vez/veces' + (it.uses ? ' · usada ' + it.uses : '') + (it.autoNote ? ' · 🤖 ' + escapeHtml(it.autoNote) : '') + '</div>'
             + '<div style="margin-top:4px">Pregunta<br><input class="form-input" style="width:100%" maxlength="300" data-sb-q="' + i + '" value="' + escapeHtml(it.question) + '"></div>'
             + '<div style="margin-top:4px">Respuesta<br><textarea class="form-input" style="width:100%" rows="2" maxlength="800" data-sb-a="' + i + '">' + escapeHtml(it.answer) + '</textarea></div>'
             + '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">'

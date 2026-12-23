@@ -9206,8 +9206,9 @@ async function _sbLearnSave({ question, answer, source, agent, context, sensitiv
     if (q.length < 8 || a.length < 5 || !supportBot.learnIsSafe(q, a) || (supportBot.isComplaint(q) && sensitive !== true) || !supportBot.qTokens(q).length) return null; // #260l: un reclamo solo entra marcado `sensitive`
     const qt = supportBot.qTokens(q);
     const auto = source === 'agent' && (await _sbCfg()).autoApprove === true;
-    const near = (await SupportBotLearned.find({}).sort({ updatedAt: -1 }).limit(1000).select('id question variants status source autoChecked autoTries count').lean())
-      .find((e) => [e.question].concat(e.variants || []).some((c) => supportBot.qSimilarity(qt, c) >= 0.8));
+    const near = (await SupportBotLearned.find({}).sort({ updatedAt: -1 }).limit(1000).select('id question variants status source autoChecked autoTries count sensitive').lean())
+      // #260l: un reclamo (`sensitive`) y una consulta común NUNCA se juntan en la misma entrada, aunque se parezcan.
+      .find((e) => (e.sensitive === true) === (sensitive === true) && [e.question].concat(e.variants || []).some((c) => supportBot.qSimilarity(qt, c) >= 0.8));
     if (near) {
       const upd = { $inc: { count: 1 } };
       // (M2) a una APROBADA no se le suman formas de preguntar solas.
@@ -9217,11 +9218,12 @@ async function _sbLearnSave({ question, answer, source, agent, context, sensitiv
       if (auto && near.status === 'pending') _sbAutoReview(near.id, context).catch(() => {});
       return near.id;
     }
-    if ((await SupportBotLearned.countDocuments({ status: 'pending' })) >= SB_PENDING_MAX) {
+    const _sq = sensitive === true ? { sensitive: true } : { sensitive: { $ne: true } }; // cada grupo con su propio cupo
+    if ((await SupportBotLearned.countDocuments(Object.assign({ status: 'pending' }, _sq))) >= (sensitive === true ? 200 : SB_PENDING_MAX)) {
       // (M4) cola llena. Con la aprobación automática se van las 50 más viejas que YA no van a aprobarse solas (las descartó la
       // revisión o las propuso la IA). Las que una persona todavía puede querer mirar no se tocan. Sin lugar ⇒ no se junta.
       if (!auto) return null;
-      const old = await SupportBotLearned.find({ status: 'pending', $or: [{ autoChecked: true }, { source: 'ai' }] }).sort({ updatedAt: 1 }).limit(50).select('id').lean();
+      const old = await SupportBotLearned.find(Object.assign({ status: 'pending', $or: [{ autoChecked: true }, { source: 'ai' }] }, _sq)).sort({ updatedAt: 1 }).limit(50).select('id').lean();
       if (!old.length) return null;
       await SupportBotLearned.deleteMany({ status: 'pending', id: { $in: old.map((x) => x.id) } });
     }
@@ -9324,7 +9326,7 @@ async function _sbLearnFromLog(messageId, quietMs) {
 // o lo descarta. El mensaje sale por el camino normal del agente (con su nombre), así que se aprende de él como de cualquier otro.
 const SB_SUG_KINDS = ['ai', 'learned', 'cbu'];
 // #260l Cuando NO sugiere una respuesta, le dice al agente por qué se lo deja.
-const SB_SUG_NOTES = { complaint: 'Reclamo o tema de plata: revisalo vos', handoff: 'Mejor que lo vea una persona', unknown: 'No sé esta respuesta: contestala vos y aprendo de lo que digas' };
+const SB_SUG_NOTES = { complaint: 'Reclamo o tema de plata: revisalo vos', handoff: 'Mejor que lo vea una persona', unknown: 'No sé esta respuesta: contestala vos y aprendo de lo que digas', skipped: 'No intervine', error: 'La IA no pudo responder ahora', ignore: 'Parece fuera de tema' };
 const SB_SUG_ROLES = ['admin', 'depositor', 'withdrawer', 'comunidad'];
 const SB_SUG_ACTIONS = { sent: 'sugSent', edited: 'sugEdited', discarded: 'sugDiscarded', ignored: 'sugIgnored' };
 const SB_SUG_TTL_MS = 30 * 60 * 1000;
@@ -9371,13 +9373,15 @@ async function _sbRun(userId, username, messageId) {
     // se lo deja a él. Con plata pendiente (comprobante esperando, imagen reciente, retiro sin terminar) no sugiere texto.
     const sg = {};
     if (cfg.mode === 'suggest' && (SB_SUG_KINDS.includes(kind) || Object.prototype.hasOwnProperty.call(SB_SUG_NOTES, kind))) {
-      const money = !!(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
+      // Con plata pendiente no se sugiere TEXTO (sí el CBU, si lo pide): una respuesta general ahí confunde.
+      const money = kind !== 'cbu' && !!(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
       const text = money || kind === 'cbu' ? '' : String((set && (set.sugText != null ? set.sugText : (SB_SUG_KINDS.includes(kind) ? set.draft : ''))) || '').trim();
       const open = !money && (kind === 'cbu' || !!text);
+      const why = set && set.reason && kind !== 'unknown' && !/^reclamo \/ plata$/.test(String(set.reason)) ? String(set.reason).replace(/^reclamo \/ plata: /, '').slice(0, 160) : '';
       sg.sugStatus = open ? 'open' : 'note';
       sg.sugDraft = text;
-      sg.sugNote = (money ? 'Tiene un comprobante o un retiro pendiente: te lo dejo a vos.' : (SB_SUG_NOTES[kind] || '') + (SB_SUG_NOTES[kind] && set && set.reason && kind !== 'unknown' ? ' — ' + String(set.reason).slice(0, 160) : '')).trim();
-      sg.sugClose = open && cfg.closeOnReply === true && (kind === 'ai' || kind === 'learned') && !soft;
+      sg.sugNote = (money ? 'Tiene un comprobante o un retiro pendiente: te lo dejo a vos.' : (SB_SUG_NOTES[kind] ? SB_SUG_NOTES[kind] + (why ? ' — ' + why : '') : '')).trim();
+      sg.sugClose = open && sugCloseOk === true && (kind === 'ai' || kind === 'learned') && !soft;
     }
     const upd = Object.assign({ kind }, set || {}, sg); delete upd.sugText;
     SupportBotLog.updateOne({ messageId }, { $set: upd })
@@ -9387,6 +9391,7 @@ async function _sbRun(userId, username, messageId) {
   };
   const now = Date.now();
   const reply = cfg.mode === 'reply';
+  let sugCloseOk = false; // #260l: ¿al aceptar la sugerencia se puede cerrar el chat? (se calcula más abajo, solo en PROPONER)
 
   let cs0 = null;
   if (reply) {
@@ -9410,6 +9415,11 @@ async function _sbRun(userId, username, messageId) {
   // Reclamo o plata trabada: directo a una persona, sin IA.
   // #260l En PROPONER un reclamo no se corta acá: la IA propone el PRIMER paso (con lo que el equipo contestó en casos parecidos) y
   // el agente decide. En aprendizaje y en responder sigue igual: directo a una persona, sin IA.
+  const sugMoney = cfg.mode === 'suggest' && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage);
+  if (cfg.mode === 'suggest' && cfg.closeOnReply === true && !sugMoney) {
+    // mismas condiciones que cuando cierra el bot: chat en Abiertos y nada esperando a una persona
+    try { const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean(); sugCloseOk = !!(cs1 && cs1.status === 'open') && !(await _sbPendingForHuman(userId, now, cs1)); } catch (_) { sugCloseOk = false; }
+  }
   const assist = cfg.mode === 'suggest' && complaint && !uf.blocked;
   const endAssist = (draft, why) => end('complaint', { reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, { complaints: 1, handoffs: 1 });
   if ((uf.blocked || complaint) && !assist) {
@@ -9434,6 +9444,7 @@ async function _sbRun(userId, username, messageId) {
     return end('learned', { draft: hit.entry.answer, sent }, Object.assign({ learned: 1 }, sent ? { sent: 1 } : {}));
   }
   // 2) La IA
+  if (sugMoney) return assist ? endAssist('', '') : end('handoff', { reason: 'tiene un comprobante o un retiro pendiente', draft: '(pasa a una persona)' }, { handoffs: 1 }); // sin IA
   if (assist && (!supportBot.isAvailable() || now < _sbAiDownUntil)) return endAssist('', '');
   if (!supportBot.isAvailable() || now < _sbAiDownUntil) return end('skipped', { reason: 'IA no disponible (sin clave o sin saldo)' }, { skipped: 1 });
   const noBudget = await _sbAiBudget(userId, cfg);
@@ -9443,7 +9454,7 @@ async function _sbRun(userId, username, messageId) {
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
   const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist });
   _sbCost(r);
-  if (assist) return endAssist(r.ok ? r.reply : '', r.ok ? r.handoffReason : '');
+  if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
     if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
     if (r.handoff && reply) { await _sbHandoff(userId, username, 'la IA no quiso responder', cfg, msg, '', { silent: true }); return end('handoff', { reason: r.error }, { handoffs: 1 }); }
@@ -9624,7 +9635,7 @@ app.get('/api/admin/support-bot/learned', authMiddleware, adminMiddleware, _sbGa
   try {
     const st = String(req.query.status || '');
     const status = ['pending', 'approved', 'rejected'].includes(st) ? st : (st === 'auto' ? 'approved' : 'pending');
-    const items = await SupportBotLearned.find(st === 'auto' ? { status, auto: true } : (st === 'approved' ? { status, auto: { $ne: true } } : { status })).sort(status === 'pending' ? { count: -1, createdAt: -1 } : { updatedAt: -1 }).limit(200).select('id question answer variants status source agent count uses createdAt autoNote reviewedBy auto').lean();
+    const items = await SupportBotLearned.find(st === 'auto' ? { status, auto: true } : (st === 'approved' ? { status, auto: { $ne: true } } : { status })).sort(status === 'pending' ? { count: -1, createdAt: -1 } : { updatedAt: -1 }).limit(200).select('id question answer variants status source agent count uses createdAt autoNote reviewedBy auto sensitive').lean();
     res.json({ success: true, items });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });

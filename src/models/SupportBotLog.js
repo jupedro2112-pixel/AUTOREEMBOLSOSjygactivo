@@ -5,7 +5,7 @@ const schema = new mongoose.Schema({
   messageId: { type: String, required: true, unique: true },
   userId: { type: String, required: true },
   username: { type: String, default: '' },
-  mode: { type: String, default: 'learn' },           // learn | reply
+  mode: { type: String, default: 'learn' },           // learn | suggest | reply
   question: { type: String, default: '' },
   kind: { type: String, default: 'claimed' },         // claimed | ai | learned | handoff | complaint | ignore | skipped | error
   draft: { type: String, default: '' },               // lo que contestó / habría contestado el bot

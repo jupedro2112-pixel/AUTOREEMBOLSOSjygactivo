@@ -220,8 +220,15 @@ const _beltText = (t) => _norm(t).replace(/\bboton(es)? (de |del |de los )?(cbu|
 // nada que suene a orden o a una cuenta.
 const AUTO_Q_BAD_RE = /[|:\n]|\d{5,}|\b(alias|cbu|cvu|titular|clave|contrasen\w*|cuenta|transfer\w* a|equipo|contest\w*|decile|deciles|ignor\w*|regla\w*|instruc\w*|respuesta|asistente|sistema)\b/;
 // `opts.sensitive` (#260l): la pregunta ES un reclamo (se aprende cómo contesta el equipo ese caso): no se le exige no serlo.
+const SENS_RESULT_RE = /\bya\b|\bcuenta con\b|\b(su|tu) (carga|retiro|pago|saldo|premio|bono|plata|usuario|transferencia|comprobante)\b|\bse (te |le |les )?(acredit|carg|abon|pag|envi|sum|devolv|transfir|rechaz|aprob|bloque|hizo|realiz)\w*|\b(impacto|ingreso|salio|entro|figura|vemos|corresponde)\b|\bfue(ron)? \w+(ad|id)[oa]s?\b|\b(aprobad|rechazad|bloquead|realizad|sumad|enviad|abonad|devuelt)[oa]s?\b|\bfals[oa]\b|\b(le|te|les) (sum|carg|acredit|pag|envi|devolv|abon)\w*|\bno se va\b|\btenes que esperar\b|\ben el dia\b/;
 function autoBeltOk(q, a, opts) {
-  if (opts && opts.sensitive) { const qn0 = _norm(q); return learnIsSafe(q, a) && String(q || '').length <= 160 && !AUTO_Q_BAD_RE.test(qn0) && !AUTO_BAD_RE.test(_beltText(a)) && !/\bya\b|\bcuenta con\b|\b(su|tu) (carga|retiro|pago|saldo|premio|bono|plata)\b/.test(_norm(a)); } // nada que suene a resultado de ESE caso
+  if (opts && opts.sensitive) {
+    // Reclamo: solo puede quedar el PRIMER paso general. Fuera todo lo que afirme un resultado de ese caso (con verbo conjugado
+    // también: "se acreditó", "impactó", "fue rechazado", "no figura"). "ya lo reviso" y "nombre del titular" sí valen.
+    const qn0 = _norm(q), an = _norm(a).replace(/\bya (lo|la|los|las) (reviso|veo|miro|verifico|chequeo|estoy)\b/g, 'lo reviso');
+    const ab = _beltText(a).replace(/\bya (lo|la|los|las) (reviso|veo|miro|verifico|chequeo|estoy)\b/g, 'lo reviso').replace(/\bnombre (completo )?del titular\b/g, 'nombre');
+    return learnIsSafe(q, a) && String(q || '').length <= 160 && !AUTO_Q_BAD_RE.test(qn0) && !AUTO_BAD_RE.test(ab) && !SENS_RESULT_RE.test(an);
+  }
   const qn = _norm(q);
   return learnIsSafe(q, a) && !isComplaint(q) && String(q || '').length <= 120 && !AUTO_Q_BAD_RE.test(qn) && !AUTO_BAD_RE.test(_beltText(qn)) && !AUTO_BAD_RE.test(_beltText(a));
 }

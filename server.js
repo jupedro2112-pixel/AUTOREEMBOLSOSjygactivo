@@ -9305,6 +9305,10 @@ async function _sbLearnFromLog(messageId, quietMs) {
   try {
     const log = await SupportBotLog.findOneAndUpdate({ messageId, learnedAt: null, agentAnswer: { $ne: '' }, agentAt: { $lte: new Date(Date.now() - (quietMs == null ? SB_PAIR_QUIET_MS : quietMs)) } }, { $set: { learnedAt: new Date() } }).lean();
     if (!log || !log.question || log.kind === 'complaint' || log.sent === true) return null;
+    // #260k: si el agente mandó TAL CUAL lo que sugirió el bot, no es una respuesta de agente: no se aprende (la regla es "solo
+    // respuestas de agentes, nunca lo que propone la IA"). Lo que edita o escribe él sí. Se compara el texto (no depende del aviso del panel).
+    const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (log.draft && _nt(log.agentAnswer) === _nt(log.draft)) return null;
     const a = String(log.agentAnswer || '');
     if (a.length < 12 || a.length > 700 || supportBot.qTokens(a).length < 2) return null; // un "hola, buenas" no es la respuesta
     let context = [];
@@ -9359,7 +9363,8 @@ async function _sbRun(userId, username, messageId) {
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
   const end = (kind, set, inc) => {
     // #260k PROPONER: lo que el bot habría mandado (una respuesta o el CBU) se le muestra al agente, que decide.
-    const sug = cfg.mode === 'suggest' && SB_SUG_KINDS.includes(kind) && (kind === 'cbu' || !!(set && set.draft));
+    // Con plata pendiente (comprobante esperando, imagen reciente, retiro sin terminar) no sugiere: una respuesta general ahí confunde.
+    const sug = cfg.mode === 'suggest' && SB_SUG_KINDS.includes(kind) && (kind === 'cbu' || !!(set && set.draft)) && !(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
     SupportBotLog.updateOne({ messageId }, { $set: Object.assign({ kind }, set || {}, sug ? { sugStatus: 'open' } : {}) })
       .then(() => { if (sug) return _sbSuggestEmit(userId, username, messageId, kind, kind === 'cbu' ? '' : String(set.draft), lastText, msg.timestamp); }).catch(() => {});
     _sbStat(Object.assign({ seen: 1 }, inc || {}));

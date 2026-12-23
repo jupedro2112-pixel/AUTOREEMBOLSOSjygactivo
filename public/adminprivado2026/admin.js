@@ -1128,6 +1128,8 @@ function initSocket() {
     socket.on('authenticated', (data) => {
         if (data.success) {
             joinAdminRoom();
+            // #260k: tras una reconexión, volver a la sala del chat abierto (si no, las sugerencias del bot dejan de llegar).
+            try { if (selectedUserId) { socket.emit('join_chat_room', { userId: selectedUserId }); sbSuggestLoad(selectedUserId); } } catch (_) {}
         } else {
             console.error('❌ Socket authentication failed');
         }
@@ -2118,7 +2120,7 @@ async function sendMessage() {
         return;
     }
     
-    sbSuggestOnAgentSend(messageToSend); // #260k: anota qué pasó con la respuesta sugerida (enviada / editada / escribió otra cosa)
+    try { sbSuggestOnAgentSend(messageToSend); } catch (_) {} // #260k: anota qué pasó con la respuesta sugerida (enviada / editada / escribió otra cosa)
     // Clear input immediately for better UX
     elements.messageInput.value = '';
     elements.messageInput.style.height = 'auto';
@@ -3315,10 +3317,11 @@ async function sendCBU() {
         
         // Reload messages to show the CBU message
         loadMessages(selectedUserId);
-        
+        return true; // #260k
     } catch (error) {
         console.error('Error sending CBU:', error);
         showToast(error.message || 'Error al enviar CBU', 'error');
+        return false;
     } finally {
         setButtonLoading(btnCBU, false, '<span class="icon icon-credit-card"></span> Enviar CBU');
     }
@@ -18514,7 +18517,9 @@ function _sbSugResolve(id, action, text) {
 function sbSuggestSend() {
     const s = _sbSug;
     if (!s || s.userId !== selectedUserId) return sbSuggestHide();
-    if (s.kind === 'cbu') { sbSuggestHide(); _sbSugResolve(s.id, 'sent'); sendCBU(); return; }
+    if (s.kind === 'cbu') { sbSuggestHide(); Promise.resolve(sendCBU()).then((ok) => { if (ok === true) _sbSugResolve(s.id, 'sent'); }).catch(() => {}); return; }
+    const typed = String(elements.messageInput.value || '').trim();
+    if (typed && typed !== s.text.trim() && !confirm('Tenés un mensaje a medio escribir. ¿Lo reemplazo por la respuesta sugerida y la envío?')) return;
     elements.messageInput.value = s.text; _sbSugEdit = true;
     sendMessage(); // sale por el camino de siempre, con el nombre del agente
 }
@@ -18528,6 +18533,7 @@ function sbSuggestDiscard() { const s = _sbSug; sbSuggestHide(); if (s) _sbSugRe
 // El agente mandó un mensaje de texto: ¿era la sugerencia tal cual, editada, u otra cosa?
 function sbSuggestOnAgentSend(text) {
     const s = _sbSug; if (!s) return;
+    if (s.userId !== selectedUserId) return sbSuggestHide();
     const same = String(text || '').trim() === s.text.trim();
     const action = same ? 'sent' : (_sbSugEdit ? 'edited' : 'ignored');
     sbSuggestHide(); _sbSugResolve(s.id, action, action === 'edited' ? text : '');
@@ -18536,7 +18542,9 @@ function sbSuggestOnAgentSend(text) {
 function sbSuggestOnIncoming(m) {
     const s = _sbSug; if (!s || !m) return;
     if (m.senderId === s.userId) return sbSuggestHide();
-    if (m.receiverId === s.userId && !m.adminOnly && m.type !== 'system' && m.senderUsername !== 'Sistema' && m.senderRole !== 'user') sbSuggestHide();
+    if (m.receiverId !== s.userId || m.adminOnly || m.senderRole === 'user') return;
+    // un mensaje de una persona del equipo (o un comando rápido suyo: 'system' / 'system'); los avisos de "Sistema" no cuentan
+    if (m.senderId === 'system' ? m.type === 'system' : (m.type !== 'system' && m.senderUsername !== 'Sistema')) sbSuggestHide();
 }
 const _sbKind = { cbu: '💳 Manda el CBU', unknown: '🤷 No sabe → persona (aprende)', ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
 async function loadSupportBot() {

@@ -7852,3 +7852,16 @@ Las listas quedan como cinturón de seguridad, no como el que entiende. Sin audi
 El owner creía que tenía que aprobar a mano las pendientes ("por qué debería presionar aceptar yo?"). La lista de 🧠 Respuestas
 aprendidas ahora abre en "✅ Lo que aprendió solo"; las pendientes pasan a llamarse "No aprendidas (no las usa; no hace falta
 tocarlas)" y el texto de ayuda lo explica. Solo panel (`index.html`, `admin.js`, SW v127).
+
+## #260k — Soporte con IA: modo PROPONER (el agente aprueba cada mensaje) (2026-12-23)
+
+Pedido del owner: antes de que responda solo, que "salte el mensaje que enviaría la IA y el agente dé el ok o no"; activable
+ya, sin afectar la velocidad. Tercer modo `suggest` entre Aprendizaje y Responder: al agente le aparece en el chat la respuesta
+sugerida con Enviar / Editar / Descartar (el CBU, como "mandarle los datos": Enviar = botón CBU). Nada le llega al cliente sin el
+clic. Sale con el nombre del agente por el camino de siempre. Columnas nuevas en la tabla: sugeridas, enviadas tal cual (%),
+editadas, no usadas — ese % es la medida para pasar a Responder. Auditor independiente: ningún hallazgo alto; corregido: lo
+enviado tal cual NO se aprende (era la IA aprobando su propio texto con un clic), reingreso a la sala del chat al reconectar,
+try/catch en el envío, confirmación si había texto a medio escribir, el CBU se anota recién si salió, no sugiere con plata
+pendiente. Sin costo extra: el bot ya miraba cada mensaje en aprendizaje; 2 consultas chicas por sugerencia y 1 por apertura de
+chat (ninguna si el modo no es Proponer, salvo un GET cada 5 min que no toca la base). Tests 175 OK. SW v128. No toca plata.
+Sabido y sin hacer: una sugerencia que se oculta sola (cambió de chat, llegó otro mensaje) no se cuenta en "no usadas".

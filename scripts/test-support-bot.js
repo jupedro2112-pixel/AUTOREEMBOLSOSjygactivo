@@ -226,6 +226,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260k PROPONER + reclamo: no sugiere nada', res === 'complaint' && !sugEv().length && !S.sent.length && !S.logs.m1.sugStatus, { res });
   res = await run({ cfg: { mode: 'suggest' }, humanAfter: true });
   t('#260k PROPONER: si el agente ya contestó, la sugerencia no se muestra (queda vencida)', res === 'ai' && !sugEv().length && S.logs.m1.sugStatus === 'stale' && !S.stats.sugShown, { res, log: S.logs.m1 });
+  res = await run({ cfg: { mode: 'suggest' }, anyOpenPayout: true });
+  t('#260k PROPONER: con un retiro sin terminar no sugiere', !sugEv().length && !S.logs.m1.sugStatus, { res });
   res = await run({ cfg: { mode: 'learn' } });
   t('#260k APRENDIZAJE no sugiere nada', res === 'ai' && !sugEv().length && !S.logs.m1.sugStatus);
   t('#260k rutas de sugerencia: roles permitidos por lista y solo anotan', (src.slice(g, z).match(/if \(!SB_SUG_ROLES\.includes\(req\.user\.role\)\) return res\.status\(403\)/g) || []).length === 2 && /sugStatus: 'open' \},\s*\{ \$set: \{ sugStatus: action/.test(src.slice(g, z)) && api._sbNormCfg({ mode: 'suggest' }).mode === 'suggest' && api._sbNormCfg({ mode: 'x' }).mode === 'learn');
@@ -318,6 +320,14 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('el mismo par se aprende UNA sola vez', S.created.length === 1);
   await api._sbOnAgentMessage('u1', 'Admi1', 'y avisame cualquier cosa que necesites', 'text');
   t('un mensaje del agente después de aprendido ya no cambia el par', S.logs.m1.agentAnswer === 'Hola, buenas ' + LONG);
+  reset({ cfg: { mode: 'suggest' }, ai: { ok: true, reply: 'Entrá por el botón del casino con tu mismo usuario', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', 'Entrá por el botón del casino  con tu mismo usuario', 'text');
+  await api._sbLearnFromLog('m1', 0);
+  t('#260k la sugerencia del bot enviada TAL CUAL no se aprende como respuesta de agente', !S.created.length, S.created);
+  reset({ cfg: { mode: 'suggest' }, ai: { ok: true, reply: 'Entrá por el botón del casino con tu mismo usuario', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1');
+  await api._sbOnAgentMessage('u1', 'Admi1', 'Entrá por el botón del casino, arriba a la derecha, con tu mismo usuario', 'text');
+  await api._sbLearnFromLog('m1', 0);
+  t('#260k la sugerencia EDITADA por el agente sí se aprende', S.created.length === 1 && S.created[0].source === 'agent', S.created);
   reset({ cfg: { mode: 'learn' } }); api.reset(); await api._sbRun('u1', 'ana', 'm1'); S.newer = true;
   await api._sbOnAgentMessage('u1', 'Admi1', LONG, 'text');
   t('si el cliente mandó algo DESPUÉS de la pregunta (un comprobante), la respuesta del agente no se le pega', !S.logs.m1.agentAnswer);

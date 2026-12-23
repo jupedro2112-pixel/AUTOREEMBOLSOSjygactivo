@@ -7831,3 +7831,9 @@ informativas ("se acredita en 5 minutos") y suma "ya te lo acreditan / hoy te lo
 generales ("cuando pagan los retiros", "como me pagan los referidos"); `_sbHistory` tapa solo el número largo (no el mensaje
 entero); la pregunta que se guarda para APRENDER vuelve a ser el último mensaje (el conjunto es solo para decidir); sin reintento
 ante un timeout; Probar aplica `cbuBlocked`. Estos ajustes NO tuvieron una tercera auditoría (sí tests: 162 OK).
+
+## #260h — Soporte con IA: "para cargara??" era tomado como reclamo (2026-12-23)
+
+Captura del owner en Probar: "para cargara??" ⇒ "Reclamo → persona" y "quiero cargar" ⇒ CBU (mismo pedido). Causa: la regla "termina
+en ??" de `COMPLAINT_RE`. Ahora "??" solo es reclamo si va solo o tras un saludo ("hola??"). Y `wantsCbu` reconoce como frase
+entera "para cargar", "kiero cargar", "me cargas" (con saludo y errores de tipeo de una letra). Test: 163 OK. Solo `supportBot.js`.

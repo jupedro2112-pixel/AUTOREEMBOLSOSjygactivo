@@ -1135,8 +1135,10 @@ function initSocket() {
     
     // NEW MESSAGE - INSTANT
     socket.on('new_message', (data) => {
+        try { sbSuggestOnIncoming(data && (data.message || data)); } catch (_) {}
         handleNewMessage(data);
     });
+    socket.on('sb_suggestion', (d) => { try { sbSuggestShow(d); } catch (_) {} }); // #260k
     
     // MESSAGE SENT CONFIRMATION
     socket.on('message_sent', (data) => {
@@ -1705,6 +1707,7 @@ async function selectConversation(userId, username) {
     selectedUserId = userId;
     selectedUsername = username;
     activeConversationId = userId; // Identificador estable para verificar respuestas tardías
+    sbSuggestLoad(userId); // #260k (sin await: no frena la apertura del chat)
     
     // Update UI inmediatamente
     document.querySelectorAll('.conversation-item').forEach(item => {
@@ -2115,6 +2118,7 @@ async function sendMessage() {
         return;
     }
     
+    sbSuggestOnAgentSend(messageToSend); // #260k: anota qué pasó con la respuesta sugerida (enviada / editada / escribió otra cosa)
     // Clear input immediately for better UX
     elements.messageInput.value = '';
     elements.messageInput.style.height = 'auto';
@@ -18479,6 +18483,61 @@ window.loadAutopilotCard = loadAutopilotCard; window.apRunToday = apRunToday;
 
 // ===== #260 SOPORTE CON IA (panel) =====
 let _sbData = null, _sbLearn = [];
+// ===== #260k Soporte con IA — modo PROPONER: barra en el chat con lo que mandaría el bot =====
+let _sbSug = null, _sbSugEdit = false, _sbSugOffUntil = 0;
+function _sbSugBar(show) { const b = document.getElementById('sbSuggestBar'); if (b) b.style.display = show ? '' : 'none'; }
+function sbSuggestHide() { _sbSug = null; _sbSugEdit = false; _sbSugBar(false); }
+function sbSuggestShow(s) {
+    if (!s || !s.id || s.userId !== selectedUserId) return;
+    const t = document.getElementById('sbSuggestText'); if (!t) return;
+    _sbSug = { id: String(s.id), userId: s.userId, kind: s.kind, text: String(s.text || '') }; _sbSugEdit = false;
+    t.textContent = s.kind === 'cbu' ? '💳 Mandarle los datos para transferir (el CBU que le toca a este cliente)' : _sbSug.text;
+    const e = document.getElementById('sbSuggestEditBtn'); if (e) e.style.display = s.kind === 'cbu' ? 'none' : '';
+    _sbSugBar(true);
+}
+// Al abrir un chat: ¿hay una sugerencia vigente? Si el modo no es Proponer, no vuelve a preguntar por 5 minutos.
+async function sbSuggestLoad(userId) {
+    sbSuggestHide();
+    if (!userId || Date.now() < _sbSugOffUntil) return;
+    try {
+        const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(userId)}`, { headers: { 'Authorization': `Bearer ${currentToken}` } });
+        const j = r.ok ? await r.json() : null;
+        if (!j || !j.on) { _sbSugOffUntil = Date.now() + 5 * 60 * 1000; return; }
+        if (j.suggestion && userId === selectedUserId) sbSuggestShow(j.suggestion);
+    } catch (_) {}
+}
+function _sbSugResolve(id, action, text) {
+    try {
+        fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: JSON.stringify({ action, text: text || '' }) }).catch(() => {});
+    } catch (_) {}
+}
+function sbSuggestSend() {
+    const s = _sbSug;
+    if (!s || s.userId !== selectedUserId) return sbSuggestHide();
+    if (s.kind === 'cbu') { sbSuggestHide(); _sbSugResolve(s.id, 'sent'); sendCBU(); return; }
+    elements.messageInput.value = s.text; _sbSugEdit = true;
+    sendMessage(); // sale por el camino de siempre, con el nombre del agente
+}
+function sbSuggestEdit() {
+    const s = _sbSug;
+    if (!s || s.userId !== selectedUserId) return sbSuggestHide();
+    elements.messageInput.value = s.text; _sbSugEdit = true; _sbSugBar(false);
+    try { elements.messageInput.focus(); elements.messageInput.dispatchEvent(new Event('input')); } catch (_) {}
+}
+function sbSuggestDiscard() { const s = _sbSug; sbSuggestHide(); if (s) _sbSugResolve(s.id, 'discarded'); }
+// El agente mandó un mensaje de texto: ¿era la sugerencia tal cual, editada, u otra cosa?
+function sbSuggestOnAgentSend(text) {
+    const s = _sbSug; if (!s) return;
+    const same = String(text || '').trim() === s.text.trim();
+    const action = same ? 'sent' : (_sbSugEdit ? 'edited' : 'ignored');
+    sbSuggestHide(); _sbSugResolve(s.id, action, action === 'edited' ? text : '');
+}
+// Llegó un mensaje nuevo a ese chat (del cliente o de otro agente): la sugerencia ya no corresponde.
+function sbSuggestOnIncoming(m) {
+    const s = _sbSug; if (!s || !m) return;
+    if (m.senderId === s.userId) return sbSuggestHide();
+    if (m.receiverId === s.userId && !m.adminOnly && m.type !== 'system' && m.senderUsername !== 'Sistema' && m.senderRole !== 'user') sbSuggestHide();
+}
 const _sbKind = { cbu: '💳 Manda el CBU', unknown: '🤷 No sabe → persona (aprende)', ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
 async function loadSupportBot() {
     const st = document.getElementById('sbStatus'); if (!st) return;
@@ -18495,11 +18554,11 @@ async function loadSupportBot() {
         const names = { 'claude-haiku-5-5': 'Haiku 5.5 (la más barata) — recomendada', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5 (la más cara)' };
         const sel = document.getElementById('sbModel');
         if (sel) { sel.innerHTML = (j.models || []).map((m) => '<option value="' + escapeHtml(m) + '">' + escapeHtml(names[m] || m) + '</option>').join(''); sel.value = c.model; }
-        st.innerHTML = (c.mode === 'reply' ? '<b style="color:#4ade80">🟢 RESPONDIENDO a los clientes</b>' : '<b style="color:#fbbf24">🟡 Modo APRENDIZAJE: no le escribe a nadie</b>')
+        st.innerHTML = (c.mode === 'reply' ? '<b style="color:#4ade80">🟢 RESPONDIENDO a los clientes</b>' : (c.mode === 'suggest' ? '<b style="color:#818cf8">🟣 Modo PROPONER: le sugiere la respuesta al agente (al cliente no le escribe)</b>' : '<b style="color:#fbbf24">🟡 Modo APRENDIZAJE: no le escribe a nadie</b>'))
             + ' · ' + (j.aiAvailable ? (j.aiDown ? '<span style="color:#f87171">IA en pausa (sin saldo o clave rechazada)</span>' : 'IA con clave') : '<span style="color:#f87171">IA SIN clave (Config privada → IA de comprobantes)</span>')
-            + ' · para aprobar: <b>' + (j.pending || 0) + '</b> · aprobadas: <b>' + (j.approved || 0) + '</b>';
-        const rows = (j.stats || []).map((s) => '<tr><td>' + escapeHtml(s.day) + '</td><td>' + (s.seen || 0) + '</td><td>' + (s.ai || 0) + '</td><td>' + (s.learned || 0) + '</td><td>' + (s.handoffs || 0) + '</td><td>' + (s.skipped || 0) + '</td><td>' + (s.errors || 0) + '</td><td>' + (s.sent || 0) + '</td><td>' + (s.agentPairs || 0) + '</td><td>' + (s.autoApproved || 0) + '</td><td>US$ ' + ((s.costMicro || 0) / 1e6).toFixed(3) + '</td></tr>').join('');
-        document.getElementById('sbStats').innerHTML = rows ? '<div style="overflow:auto"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Día</th><th>Mensajes mirados</th><th>IA</th><th>Aprendidas</th><th>A una persona</th><th>No intervino</th><th>Errores</th><th>Enviados al cliente</th><th>Respuestas de agentes</th><th>Aprobadas solas</th><th>Costo IA</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : 'Todavía no hay datos.';
+            + ' · no aprendidas: <b>' + (j.pending || 0) + '</b> · aprobadas: <b>' + (j.approved || 0) + '</b>';
+        const rows = (j.stats || []).map((s) => '<tr><td>' + escapeHtml(s.day) + '</td><td>' + (s.seen || 0) + '</td><td>' + (s.ai || 0) + '</td><td>' + (s.learned || 0) + '</td><td>' + (s.handoffs || 0) + '</td><td>' + (s.skipped || 0) + '</td><td>' + (s.errors || 0) + '</td><td>' + (s.sent || 0) + '</td><td>' + (s.agentPairs || 0) + '</td><td>' + (s.autoApproved || 0) + '</td><td>' + (s.sugShown || 0) + '</td><td>' + (s.sugSent || 0) + (s.sugShown ? ' (' + Math.round(100 * (s.sugSent || 0) / s.sugShown) + '%)' : '') + '</td><td>' + (s.sugEdited || 0) + '</td><td>' + ((s.sugDiscarded || 0) + (s.sugIgnored || 0)) + '</td><td>US$ ' + ((s.costMicro || 0) / 1e6).toFixed(3) + '</td></tr>').join('');
+        document.getElementById('sbStats').innerHTML = rows ? '<div style="overflow:auto"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Día</th><th>Mensajes mirados</th><th>IA</th><th>Aprendidas</th><th>A una persona</th><th>No intervino</th><th>Errores</th><th>Enviados al cliente</th><th>Respuestas de agentes</th><th>Aprobadas solas</th><th>Sugeridas</th><th>Enviadas tal cual</th><th>Editadas</th><th>No usadas</th><th>Costo IA</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : 'Todavía no hay datos.';
         loadSupportBotLearned(); loadSupportBotLog();
     } catch (e) { st.innerHTML = '<span style="color:#f87171">No se pudo cargar: ' + escapeHtml(e.message) + '</span>'; }
 }

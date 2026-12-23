@@ -14,6 +14,10 @@ const schema = new mongoose.Schema({
   agentAnswer: { type: String, default: '' },         // lo que contestó una persona después
   agentName: { type: String, default: '' },
   agentAt: { type: Date, default: null },
+  sugStatus: { type: String, default: '' },           // #260k modo PROPONER: '' | open | sent | edited | discarded | ignored | stale
+  sugBy: { type: String, default: '' },
+  sugAt: { type: Date, default: null },
+  sugText: { type: String, default: '' },             // lo que mandó el agente cuando la editó
   learnedAt: { type: Date, default: null },           // #260d: el par pregunta–respuesta ya se mandó a aprender (una sola vez)
   createdAt: { type: Date, default: Date.now }
 });

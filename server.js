@@ -9101,7 +9101,7 @@ function _sbNormCfg(c) {
   const num = (v, min, max, def) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n >= min && n <= max ? n : def; };
   const waitMin = num(c.waitMin, 2, 60, SB_DEFAULTS.waitMin);
   return {
-    mode: c.mode === 'reply' ? 'reply' : 'learn',
+    mode: c.mode === 'reply' ? 'reply' : (c.mode === 'suggest' ? 'suggest' : 'learn'), // #260k suggest = propone y un agente decide
     model: supportBot.MODELS.includes(c.model) ? c.model : SB_DEFAULTS.model,
     agentName: (String(c.agentName || '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 24)) || SB_DEFAULTS.agentName,
     waitMin, waitMax: Math.max(waitMin, num(c.waitMax, 2, 60, SB_DEFAULTS.waitMax)),
@@ -9313,6 +9313,24 @@ async function _sbLearnFromLog(messageId, quietMs) {
   } catch (e) { logger.warn(`[support-bot] aprender del par: ${e.message}`); return null; }
 }
 
+// ── #260k MODO PROPONER ── el bot no le escribe al cliente: le muestra al agente lo que mandaría y el agente lo envía, lo edita
+// o lo descarta. El mensaje sale por el camino normal del agente (con su nombre), así que se aprende de él como de cualquier otro.
+const SB_SUG_KINDS = ['ai', 'learned', 'cbu'];
+const SB_SUG_ROLES = ['admin', 'depositor', 'withdrawer', 'comunidad'];
+const SB_SUG_ACTIONS = { sent: 'sugSent', edited: 'sugEdited', discarded: 'sugDiscarded', ignored: 'sugIgnored' };
+const SB_SUG_TTL_MS = 30 * 60 * 1000;
+// ¿La propuesta sigue sirviendo? No, si el cliente escribió de nuevo o una persona ya contestó después de ese mensaje.
+async function _sbSuggestStale(userId, ts) {
+  if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: ts } })) return true;
+  return !!(await Message.exists(_sbHumanQuery(userId, ts)));
+}
+async function _sbSuggestEmit(userId, username, messageId, kind, text, question, ts) {
+  try {
+    if (await _sbSuggestStale(userId, ts)) { SupportBotLog.updateOne({ messageId, sugStatus: 'open' }, { $set: { sugStatus: 'stale' } }).catch(() => {}); return; }
+    _sbStat({ sugShown: 1 });
+    io.to(`chat_${userId}`).emit('sb_suggestion', { id: messageId, userId, username, kind, text, question: String(question || '').slice(0, 300) });
+  } catch (e) { logger.warn(`[support-bot] propuesta para ${username}: ${e.message}`); }
+}
 async function _sbRun(userId, username, messageId) {
   if (!(await featureFlags.isOn('supportBot'))) return 'apagado';
   const cfg = await _sbCfg();
@@ -9340,7 +9358,10 @@ async function _sbRun(userId, username, messageId) {
   try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: lastText.slice(0, 600) }); /* se aprende del ÚLTIMO mensaje; el conjunto es para decidir */ }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
   const end = (kind, set, inc) => {
-    SupportBotLog.updateOne({ messageId }, { $set: Object.assign({ kind }, set || {}) }).catch(() => {});
+    // #260k PROPONER: lo que el bot habría mandado (una respuesta o el CBU) se le muestra al agente, que decide.
+    const sug = cfg.mode === 'suggest' && SB_SUG_KINDS.includes(kind) && (kind === 'cbu' || !!(set && set.draft));
+    SupportBotLog.updateOne({ messageId }, { $set: Object.assign({ kind }, set || {}, sug ? { sugStatus: 'open' } : {}) })
+      .then(() => { if (sug) return _sbSuggestEmit(userId, username, messageId, kind, kind === 'cbu' ? '' : String(set.draft), lastText, msg.timestamp); }).catch(() => {});
     _sbStat(Object.assign({ seen: 1 }, inc || {}));
     return kind;
   };
@@ -9619,11 +9640,43 @@ app.post('/api/admin/support-bot/auto-reset', authMiddleware, adminMiddleware, _
     res.json({ success: true, count: (r && (r.modifiedCount || r.nModified)) || 0 });
   } catch (e) { res.status(500).json({ error: 'No se pudo hacer' }); }
 });
+// #260k La propuesta vigente de un chat (la pide el panel al abrirlo). Con el modo en otra cosa contesta `on:false` y el panel deja
+// de preguntar por un rato. Lista de roles PERMITIDOS (#236): los que atienden el chat.
+app.get('/api/admin/support-bot/suggestion/:userId', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
+    if (!(await featureFlags.isOn('supportBot')) || (await _sbCfg()).mode !== 'suggest') return res.json({ success: true, on: false, suggestion: null });
+    const userId = String(req.params.userId || '').slice(0, 80);
+    const log = await SupportBotLog.findOne({ userId, sugStatus: 'open', createdAt: { $gte: new Date(Date.now() - SB_SUG_TTL_MS) } }).sort({ createdAt: -1 }).select('messageId userId username kind draft question').lean();
+    if (!log) return res.json({ success: true, on: true, suggestion: null });
+    const m = await Message.findOne({ id: log.messageId }).select('timestamp').lean();
+    if (!m || (await _sbSuggestStale(userId, m.timestamp))) {
+      SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'open' }, { $set: { sugStatus: 'stale' } }).catch(() => {});
+      return res.json({ success: true, on: true, suggestion: null });
+    }
+    res.json({ success: true, on: true, suggestion: { id: log.messageId, userId, username: log.username, kind: log.kind, text: log.kind === 'cbu' ? '' : log.draft, question: String(log.question || '').slice(0, 300) } });
+  } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
+});
+// Qué hizo el agente con la propuesta: la envió tal cual, la editó, la descartó, o escribió otra cosa (ignored). Solo ANOTA (el
+// mensaje ya salió por el camino normal del agente); una propuesta se resuelve una sola vez.
+app.post('/api/admin/support-bot/suggestion/:id/resolve', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
+    if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, done: false });
+    const action = String((req.body || {}).action || '');
+    if (!Object.prototype.hasOwnProperty.call(SB_SUG_ACTIONS, action)) return res.status(400).json({ error: 'Acción inválida' });
+    const r = await SupportBotLog.updateOne({ messageId: String(req.params.id || '').slice(0, 80), sugStatus: 'open' },
+      { $set: { sugStatus: action, sugBy: String(req.user.username || '').slice(0, 60), sugAt: new Date(), sugText: action === 'edited' ? String((req.body || {}).text || '').slice(0, 1200) : '' } });
+    const done = !!(r && (r.modifiedCount || r.nModified));
+    if (done) _sbStat({ [SB_SUG_ACTIONS[action]]: 1 });
+    res.json({ success: true, done });
+  } catch (e) { res.status(500).json({ error: 'No se pudo guardar' }); }
+});
 // Comparación: qué habría contestado el bot y qué contestó la persona.
 app.get('/api/admin/support-bot/log', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
   try {
     const q = req.query.only === 'agent' ? { agentAnswer: { $ne: '' } } : {};
-    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('username mode question kind draft reason sent agentAnswer agentName createdAt').lean();
+    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('username mode question kind draft reason sent agentAnswer agentName createdAt sugStatus sugBy').lean();
     res.json({ success: true, items });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });

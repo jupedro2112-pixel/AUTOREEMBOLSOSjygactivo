@@ -130,7 +130,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('el bloque existe y está marcado', a > 0 && g > a && z > g);
   t('las rutas van después de authMiddleware (TDZ)', a > src.indexOf('const authMiddleware'));
   const routes = src.slice(g, z).match(/app\.(get|post)\('[^']+'[^\n]*/g) || [];
-  t('todas las rutas pasan por sesión, rol y la llave', routes.length === 8 && routes.every((l) => /authMiddleware, adminMiddleware, _sbGate/.test(l)), routes.length);
+  t('todas las rutas pasan por sesión, rol y la llave', routes.length === 10 && routes.every((l) => /authMiddleware, adminMiddleware, _sbGate/.test(l) || (/support-bot\/suggestion\//.test(l) && /authMiddleware, adminMiddleware,/.test(l))), routes.length); // #260k: las 2 de sugerencia las usan los agentes (lista de roles propia + llave adentro)
   t('la llave nace APAGADA', /supportBot: false/.test(fs.readFileSync(path.join(root, 'src/services/featureFlags.js'), 'utf8')));
   t('los dos caminos del mensaje del cliente y los dos del agente llaman al bot', (src.match(/_sbOnUserMessage\(/g) || []).length === 3 && (src.match(/_sbOnAgentMessage\(/g) || []).length === 3);
   const fnSrc = src.slice(a, g);
@@ -217,6 +217,18 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260i dudoso ("no puedo entrar") ⇒ decide la IA, sale la respuesta y el chat NO se cierra', res === 'ai' && S.aiCalls === 1 && toClient().length === 1 && S.cs.status === 'open' && /puede ser un reclamo/.test(S.aiArgs.user.platformNote), { res, st: S.cs.status });
   res = await run({ msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llego la carga', timestamp: new Date(Date.now() - 1000) } });
   t('#260i reclamo claro ⇒ persona sin IA', res === 'complaint' && S.aiCalls === 0, { res });
+  const sugEv = () => S.emits.filter((e) => e[1] === 'sb_suggestion');
+  res = await run({ cfg: { mode: 'suggest' } });
+  t('#260k PROPONER: no le escribe al cliente; le manda la sugerencia SOLO al panel de ese chat', res === 'ai' && !S.sent.length && sugEv().length === 1 && sugEv()[0][0] === 'chat_u1' && sugEv()[0][2].id === 'm1' && sugEv()[0][2].kind === 'ai' && sugEv()[0][2].text === S.logs.m1.draft && S.logs.m1.sugStatus === 'open' && S.stats.sugShown === 1 && S.cs.status === 'open' && !S.emits.some((e) => e[0] === 'user_u1'), { res, ev: sugEv(), log: S.logs.m1 });
+  res = await run({ cfg: { mode: 'suggest' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'pasame el cbu', timestamp: new Date(Date.now() - 1000) } });
+  t('#260k PROPONER + pide CBU: sugiere mandar el CBU (sin texto ni número) y no lo manda', res === 'cbu' && !S.sent.length && sugEv().length === 1 && sugEv()[0][2].kind === 'cbu' && sugEv()[0][2].text === '' && S.cbuFor === undefined, { res, ev: sugEv() });
+  res = await run({ cfg: { mode: 'suggest' }, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llego la carga', timestamp: new Date(Date.now() - 1000) } });
+  t('#260k PROPONER + reclamo: no sugiere nada', res === 'complaint' && !sugEv().length && !S.sent.length && !S.logs.m1.sugStatus, { res });
+  res = await run({ cfg: { mode: 'suggest' }, humanAfter: true });
+  t('#260k PROPONER: si el agente ya contestó, la sugerencia no se muestra (queda vencida)', res === 'ai' && !sugEv().length && S.logs.m1.sugStatus === 'stale' && !S.stats.sugShown, { res, log: S.logs.m1 });
+  res = await run({ cfg: { mode: 'learn' } });
+  t('#260k APRENDIZAJE no sugiere nada', res === 'ai' && !sugEv().length && !S.logs.m1.sugStatus);
+  t('#260k rutas de sugerencia: roles permitidos por lista y solo anotan', (src.slice(g, z).match(/if \(!SB_SUG_ROLES\.includes\(req\.user\.role\)\) return res\.status\(403\)/g) || []).length === 2 && /sugStatus: 'open' \},\s*\{ \$set: \{ sugStatus: action/.test(src.slice(g, z)) && api._sbNormCfg({ mode: 'suggest' }).mode === 'suggest' && api._sbNormCfg({ mode: 'x' }).mode === 'learn');
   res = await run({ anyOpenPayout: true });
   t('#260f con cualquier retiro sin terminar (no solo el último) no contesta', res === 'skipped' && !toClient().length, { res });
   res = await run({ ai: { ok: true, reply: '', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } });

@@ -17,6 +17,11 @@ const schema = new mongoose.Schema({
   judgeCalls: { type: Number, default: 0 },    // #260d: revisiones automáticas hechas
   cbu: { type: Number, default: 0 },           // veces que mandó (o habría mandado) el CBU
   unknown: { type: Number, default: 0 },       // consultas que no supo y dejó para una persona  // #260c: aprendidas que se aprobaron solas
+  sugShown: { type: Number, default: 0 },      // #260k propuestas mostradas a un agente
+  sugSent: { type: Number, default: 0 },       // enviadas tal cual
+  sugEdited: { type: Number, default: 0 },     // editadas y enviadas
+  sugDiscarded: { type: Number, default: 0 },  // descartadas con el botón
+  sugIgnored: { type: Number, default: 0 },    // el agente escribió otra cosa
   agentPairs: { type: Number, default: 0 }   // respuestas de agentes guardadas para aprender
 });
 module.exports = mongoose.models.SupportBotStat || mongoose.model('SupportBotStat', schema);

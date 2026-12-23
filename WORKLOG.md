@@ -7837,3 +7837,12 @@ ante un timeout; Probar aplica `cbuBlocked`. Estos ajustes NO tuvieron una terce
 Captura del owner en Probar: "para cargara??" ⇒ "Reclamo → persona" y "quiero cargar" ⇒ CBU (mismo pedido). Causa: la regla "termina
 en ??" de `COMPLAINT_RE`. Ahora "??" solo es reclamo si va solo o tras un saludo ("hola??"). Y `wantsCbu` reconoce como frase
 entera "para cargar", "kiero cargar", "me cargas" (con saludo y errores de tipeo de una letra). Test: 163 OK. Solo `supportBot.js`.
+
+## #260i — Soporte con IA: dos niveles de reclamo; lo dudoso lo decide la IA (2026-12-23)
+
+Pedido del owner: "no te quiero pasar cada detalle para que lo corrijas… tiene que saber resolver solo". El problema de fondo eran
+las listas de frases (regex) decidiendo ANTES que la IA: cada variante con un error de tipeo caía mal. Cambio de diseño:
+`HARD_COMPLAINT_RE` (reclamo / plata sin duda ⇒ persona sin IA) y `SOFT_COMPLAINT_RE` (dudoso: "no puedo…", "cuánto tarda",
+"reclamar", "error", "??"…) ⇒ va a la IA con un aviso en los datos del cliente; con un dudoso el bot contesta pero NO cierra el
+chat. `isComplaint` sigue siendo los dos juntos (cinturones de lo aprendido / CBU sin IA); `cbuBlocked` usa solo el fuerte.
+Las listas quedan como cinturón de seguridad, no como el que entiende. Sin auditoría independiente (sí tests: 166 OK).

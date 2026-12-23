@@ -9333,7 +9333,9 @@ async function _sbRun(userId, username, messageId) {
     if (parts.length) text = parts.concat(text).join(' ').replace(/\s+/g, ' ').slice(-600); // si no entra, se pierde lo más viejo
   } catch (_) {}
   // Reclamo: alcanza con que lo sea CUALQUIERA de los mensajes (las reglas de "frase entera" no ven el conjunto).
-  const complaint = supportBot.isComplaint(text) || supportBot.isComplaint(lastText) || parts.some((c) => supportBot.isComplaint(c));
+  const _all = [text, lastText].concat(parts);
+  const complaint = _all.some((c) => supportBot.isHardComplaint(c));
+  const soft = !complaint && _all.some((c) => supportBot.isComplaint(c)); // #260i dudoso: decide la IA y el bot no cierra el chat
   // Turno entre instancias: una sola fila por mensaje.
   try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: lastText.slice(0, 600) }); /* se aprende del ÚLTIMO mensaje; el conjunto es para decidir */ }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
@@ -9391,6 +9393,7 @@ async function _sbRun(userId, username, messageId) {
   const noBudget = await _sbAiBudget(userId, cfg);
   if (noBudget) return end('skipped', { reason: noBudget }, { skipped: 1 });
   const examples = supportBot.pickExamples(text, approved, 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
+  if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
   const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model });
   _sbCost(r);
   if (!r.ok) {
@@ -9427,7 +9430,7 @@ async function _sbRun(userId, username, messageId) {
   }
   if (!r.reply) return end('skipped', { reason: 'nada para contestar (un "ok" / "gracias")' }, { skipped: 1 }); // #260f: no es un error
   let sent = false;
-  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply });
+  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft });
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}));
 }
 
@@ -9552,7 +9555,7 @@ app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate
     // Se prueba con lo que está escrito en el formulario (nombre, IA, texto extra), aunque todavía no se haya guardado.
     const _tb = req.body || {};
     if (_tb.agentName != null || _tb.model != null || _tb.extraInfo != null) { const n = _sbNormCfg(Object.assign({}, cfg, { agentName: _tb.agentName != null ? _tb.agentName : cfg.agentName, model: _tb.model != null ? _tb.model : cfg.model, extraInfo: _tb.extraInfo != null ? _tb.extraInfo : cfg.extraInfo })); cfg.agentName = n.agentName; cfg.model = n.model; cfg.extraInfo = n.extraInfo; }
-    if (supportBot.isComplaint(text)) return res.json({ success: true, kind: 'complaint', reply: '', note: 'Es un reclamo o un tema de plata: va directo a una persona, sin IA.' });
+    if (supportBot.isHardComplaint(text)) return res.json({ success: true, kind: 'complaint', reply: '', note: 'Es un reclamo o un tema de plata: va directo a una persona, sin IA.' });
     if (supportBot.wantsCbu(text)) return res.json({ success: true, kind: 'cbu', reply: '', note: 'Pide los datos para transferir: le manda el CBU oficial (el mismo del botón de la app), sin IA.' });
     const _appr = await _sbLearnedApproved();
     const hit = supportBot.bestLearned(text, _appr.filter((e) => e.auto !== true));

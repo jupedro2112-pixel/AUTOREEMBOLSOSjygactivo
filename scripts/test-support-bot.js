@@ -44,6 +44,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260g respuestas informativas no son promesas', ['La carga se acredita en 5 minutos', 'Los retiros se pagan en 30 min', 'El bono vence en 24 horas', 'El sorteo ya sale el viernes', 'No te pago yo: los retiros los paga el equipo'].every((x) => !sb.replyPromises(x)) && ['ya te lo acreditan', 'enseguida te lo cargan', 'hoy te lo pagan', 'ya te lo cargo', 'ya está acreditado'].every((x) => sb.replyPromises(x)));
   t('#260g preguntas generales no son reclamo', ['cuando pagan los retiros', 'cuando sale el sorteo', 'cuando llega el reembolso', 'como me pagan los referidos', 'a que cuenta me pagan', 'el bono', 'mi saldo', 'me sacaron del juego'].every((x) => !sb.isComplaint(x)));
   t('#260h "para cargara??" / "para cargar" / "me cargas" = pide el CBU, no es reclamo', ['para cargara??', 'para cargar', 'Para cargar??', 'kiero cargar', 'Hola me cargas', 'hola quiero cargar??', 'cbu??'].every((x) => !sb.isComplaint(x) && sb.wantsCbu(x)) && sb.isComplaint('hola??') && sb.isComplaint('??') && !sb.wantsCbu('ya cargue') && !sb.wantsCbu('no puedo cargar'));
+  t('#260i fuerte vs dudoso', ['no me llego la carga', 'ya transferi', 'son unos estafadores', 'gane 15%', 'cuando me pagan', 'mi retiro?'].every((x) => sb.isHardComplaint(x)) && ['no puedo entrar al casino', 'cuanto tarda un retiro', 'como reclamo el reembolso', 'hola??', 'me sale error'].every((x) => !sb.isHardComplaint(x) && sb.isComplaint(x)));
   t('un saludo no es un reclamo', !sb.isComplaint('hola') && !sb.isComplaint('buenas tardes') && !sb.isComplaint('gracias!'));
   t('alias y links cortos no son seguros', !sb.textIsSafe('alias sala.vip.mp') && !sb.textIsSafe('bit.ly/abc') && !sb.textIsSafe('jugaygana44 punto bet') && sb.textIsSafe('Listo. Tocá el botón CBU del chat y mandá el comprobante.'));
   t('demora: entre el mínimo y el máximo, más larga si el texto es largo', sb.typingSeconds('hola', 5, 10, 0) === 5 && sb.typingSeconds('hola', 5, 10, 1) === 10 && sb.typingSeconds('x'.repeat(300), 5, 10, 0) > 5 && sb.typingSeconds('x'.repeat(5000), 5, 10, 1) === 25);
@@ -212,6 +213,10 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260f un reclamo en el mensaje anterior ⇒ persona', res === 'complaint' && S.aiCalls === 0, { res });
   res = await run({ cfg: { mode: 'learn' }, prev: ['buenas tardes'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'mi retiro?', timestamp: new Date(Date.now() - 1000) } });
   t('#260g un saludo adelante no tapa el reclamo ("buenas tardes" + "mi retiro?")', res === 'complaint', { res });
+  res = await run({ msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no puedo entrar al casino', timestamp: new Date(Date.now() - 1000) } });
+  t('#260i dudoso ("no puedo entrar") ⇒ decide la IA, sale la respuesta y el chat NO se cierra', res === 'ai' && S.aiCalls === 1 && toClient().length === 1 && S.cs.status === 'open' && /puede ser un reclamo/.test(S.aiArgs.user.platformNote), { res, st: S.cs.status });
+  res = await run({ msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'no me llego la carga', timestamp: new Date(Date.now() - 1000) } });
+  t('#260i reclamo claro ⇒ persona sin IA', res === 'complaint' && S.aiCalls === 0, { res });
   res = await run({ anyOpenPayout: true });
   t('#260f con cualquier retiro sin terminar (no solo el último) no contesta', res === 'skipped' && !toClient().length, { res });
   res = await run({ ai: { ok: true, reply: '', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } });

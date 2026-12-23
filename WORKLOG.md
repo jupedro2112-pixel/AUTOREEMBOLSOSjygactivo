@@ -7846,3 +7846,9 @@ las listas de frases (regex) decidiendo ANTES que la IA: cada variante con un er
 "reclamar", "error", "??"…) ⇒ va a la IA con un aviso en los datos del cliente; con un dudoso el bot contesta pero NO cierra el
 chat. `isComplaint` sigue siendo los dos juntos (cinturones de lo aprendido / CBU sin IA); `cbuBlocked` usa solo el fuerte.
 Las listas quedan como cinturón de seguridad, no como el que entiende. Sin auditoría independiente (sí tests: 166 OK).
+
+## #260j — Soporte con IA: la lista del panel abre en "Lo que aprendió solo" (2026-12-23)
+
+El owner creía que tenía que aprobar a mano las pendientes ("por qué debería presionar aceptar yo?"). La lista de 🧠 Respuestas
+aprendidas ahora abre en "✅ Lo que aprendió solo"; las pendientes pasan a llamarse "No aprendidas (no las usa; no hace falta
+tocarlas)" y el texto de ayuda lo explica. Solo panel (`index.html`, `admin.js`, SW v127).

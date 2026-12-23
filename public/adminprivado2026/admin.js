@@ -18525,7 +18525,7 @@ async function testSupportBot() {
 }
 async function loadSupportBotLearned() {
     const box = document.getElementById('sbLearnList'); if (!box) return;
-    const status = (document.getElementById('sbLearnStatus') || {}).value || 'pending';
+    const status = (document.getElementById('sbLearnStatus') || {}).value || 'auto';
     try {
         const r = await authFetch('/api/admin/support-bot/learned?status=' + status); const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'error');

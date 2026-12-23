@@ -6401,6 +6401,7 @@ app.get('/api/auth/check-username', authLimiter, async (req, res) => {
 });
 
 // Endpoint para enviar CBU al chat
+const CBU_AGENT_GAP_MS = 20 * 1000; // #261
 app.post('/api/admin/send-cbu', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { userId } = req.body;
@@ -6411,6 +6412,22 @@ app.post('/api/admin/send-cbu', authMiddleware, adminMiddleware, async (req, res
       return res.status(400).json({ error: 'CBU no configurado' });
     }
     
+    // #261 FRENO ENTRE AGENTES: si otro agente (o el mismo, con doble clic) le mandó el CBU a este cliente hace menos de 20 s, no
+    // se manda de nuevo (incidente 23/12: tres agentes con el mismo chat abierto se lo mandaron tres veces). Reserva atómica en
+    // ChatStatus, así vale también entre instancias. Si la reserva falla por otra cosa, se manda igual (como siempre).
+    try {
+      const _now = new Date(), _lim = new Date(_now.getTime() - CBU_AGENT_GAP_MS);
+      const _got = await ChatStatus.findOneAndUpdate(
+        { userId, $or: [{ cbuSentAt: null }, { cbuSentAt: { $exists: false } }, { cbuSentAt: { $lt: _lim } }] },
+        { $set: { cbuSentAt: _now, cbuSentBy: String(req.user.username || '').slice(0, 60) } }).select('userId').lean();
+      if (!_got) {
+        const _cur = await ChatStatus.findOne({ userId }).select('cbuSentAt cbuSentBy').lean();
+        if (_cur && _cur.cbuSentAt && new Date(_cur.cbuSentAt) >= _lim) {
+          return res.json({ success: true, skipped: true, message: `El CBU ya se lo mandó ${_cur.cbuSentBy || 'otro agente'} hace unos segundos: no se repitió.` });
+        }
+      }
+    } catch (_) {}
+
     const timestamp = new Date();
 
     // 1. Mensaje completo con todos los datos (editable desde COMANDOS /sys_cbu)

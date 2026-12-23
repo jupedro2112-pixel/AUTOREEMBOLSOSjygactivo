@@ -7883,3 +7883,12 @@ Auditoría del #260m (tercera del día): sin hallazgos altos; el envío triple p
 del panel: si la reserva falla por red no se culpa a "otro agente" (la barra queda para reintentar), y si la sugerencia se reservó
 pero el mensaje no salió, el agente recibe un aviso. SW v132. Sabido: el botón "Enviar CBU" de siempre no tiene freno entre
 agentes (ya era así); un panel con el JS viejo en caché envía primero — los agentes tienen que recargar antes de prender Proponer.
+
+## #261 — Botón "Enviar CBU" del panel: freno de 20 s entre agentes (2026-12-23)
+
+A pedido del owner tras el incidente del 23/12 (tres agentes le mandaron el CBU al mismo cliente). `POST /api/admin/send-cbu`
+reserva en `ChatStatus.cbuSentAt / cbuSentBy` (escritura condicional, vale entre instancias): si otro agente —o el mismo con
+doble clic— lo mandó hace menos de `CBU_AGENT_GAP_MS` (20 s), contesta `skipped:true` y no manda nada; el panel muestra "ya se
+lo mandó X hace unos segundos". Sin fila de ChatStatus o si la reserva falla, se manda como siempre. No cambia QUÉ CBU se manda
+(`_cbuForUser`). El botón CBU del CLIENTE y el bot no se tocan. SW v133. Sin auditoría independiente (cambio chico; tests
+`test-dni-cbu.js` 418 OK, `test-support-bot.js` 180 OK).

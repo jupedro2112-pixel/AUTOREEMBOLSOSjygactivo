@@ -3313,8 +3313,9 @@ async function sendCBU() {
         }
         
         let _cbuSpecial = false; // #242: a este cliente le corresponde el CBU especial
-        try { const _d = await response.json(); _cbuSpecial = !!(_d && _d.special === true); } catch (_) {}
-        showToast(_cbuSpecial ? '🏦 Se envió el CBU ESPECIAL (este cliente transfiere a la cuenta especial)' : 'CBU enviado correctamente', 'success');
+        let _cbuSkipped = ''; // #261: otro agente se lo acaba de mandar ⇒ no se repitió
+        try { const _d = await response.json(); _cbuSpecial = !!(_d && _d.special === true); if (_d && _d.skipped) _cbuSkipped = String(_d.message || 'El CBU ya se lo mandó otro agente hace unos segundos.'); } catch (_) {}
+        if (_cbuSkipped) showToast(_cbuSkipped, 'info'); else showToast(_cbuSpecial ? '🏦 Se envió el CBU ESPECIAL (este cliente transfiere a la cuenta especial)' : 'CBU enviado correctamente', 'success');
         
         // Reload messages to show the CBU message
         loadMessages(selectedUserId);

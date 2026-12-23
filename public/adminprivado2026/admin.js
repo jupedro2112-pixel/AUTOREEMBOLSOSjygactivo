@@ -1141,6 +1141,7 @@ function initSocket() {
         handleNewMessage(data);
     });
     socket.on('sb_suggestion', (d) => { try { sbSuggestShow(d); } catch (_) {} }); // #260k
+    socket.on('sb_suggestion_done', (d) => { try { sbSuggestOnDone(d); } catch (_) {} }); // #260m
     
     // MESSAGE SENT CONFIRMATION
     socket.on('message_sent', (data) => {
@@ -3317,6 +3318,8 @@ async function sendCBU() {
         
         // Reload messages to show the CBU message
         loadMessages(selectedUserId);
+        // #260m: mandó el CBU con el botón de siempre teniendo una sugerencia a la vista ⇒ se anota como no usada y se les borra a los demás
+        try { const _s = _sbSug; if (_s && _s.userId === selectedUserId) { sbSuggestHide(); _sbSugResolve(_s.id, 'ignored'); } else { _sbSugBar(false); } } catch (_) {}
         return true; // #260k
     } catch (error) {
         console.error('Error sending CBU:', error);
@@ -18489,13 +18492,14 @@ let _sbData = null, _sbLearn = [];
 // ===== #260k Soporte con IA — modo PROPONER: barra en el chat con lo que mandaría el bot =====
 let _sbSug = null, _sbSugEdit = false, _sbSugOffUntil = 0;
 function _sbSugBar(show) { const b = document.getElementById('sbSuggestBar'); if (b) b.style.display = show ? '' : 'none'; }
-function sbSuggestHide() { _sbSug = null; _sbSugEdit = false; _sbSugBar(false); }
+function sbSuggestHide() { _sbSug = null; _sbSugEdit = false; _sbSugClaimed = false; _sbSugBar(false); }
 // `s.open` = hay algo para enviar (un texto o el CBU). Si no, es solo un aviso: por qué el bot se lo deja al agente (#260l).
 function sbSuggestShow(s) {
     if (!s || !s.id || s.userId !== selectedUserId) return;
     const t = document.getElementById('sbSuggestText'); if (!t) return;
     const open = s.open !== false && (s.kind === 'cbu' || !!s.text);
     const g = (id) => document.getElementById(id) || { style: {} };
+    _sbSugClaimed = false;
     _sbSug = open ? { id: String(s.id), userId: s.userId, kind: s.kind, text: String(s.text || ''), close: s.close === true } : null; _sbSugEdit = false;
     t.textContent = !open ? '' : (s.kind === 'cbu' ? '💳 Mandarle los datos para transferir (el CBU que le toca a este cliente)' : String(s.text || ''));
     t.style.display = open ? '' : 'none';
@@ -18522,40 +18526,70 @@ function _sbSugResolve(id, action, text) {
         fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: JSON.stringify({ action, text: text || '' }) }).catch(() => {});
     } catch (_) {}
 }
-function sbSuggestSend() {
+// #260m Reclamar la sugerencia ANTES de enviar: si otro agente ya la tomó (o ya contestó), el servidor dice que no y acá no sale
+// nada. Así tres agentes con el mismo chat abierto no mandan tres veces lo mismo.
+let _sbSugBusy = false, _sbSugClaimed = false;
+async function _sbSugClaim(id, action) {
+    try {
+        const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: JSON.stringify({ action }) });
+        const j = r.ok ? await r.json() : null;
+        return !!(j && j.done === true);
+    } catch (_) { return false; }
+}
+function _sbSugTaken() { sbSuggestHide(); try { showToast('Esa sugerencia ya la tomó otro agente (o ya se respondió).', 'info'); } catch (_) {} }
+async function sbSuggestSend() {
     const s = _sbSug;
     if (!s || s.userId !== selectedUserId) return sbSuggestHide();
-    if (s.kind === 'cbu') { sbSuggestHide(); Promise.resolve(sendCBU()).then((ok) => { if (ok === true) _sbSugResolve(s.id, 'sent'); }).catch(() => {}); return; }
-    const typed = String(elements.messageInput.value || '').trim();
-    if (typed && typed !== s.text.trim() && !confirm('Tenés un mensaje a medio escribir. ¿Lo reemplazo por la respuesta sugerida y la envío?')) return;
-    elements.messageInput.value = s.text; _sbSugEdit = true;
+    if (_sbSugBusy) return;
+    if (s.kind !== 'cbu') {
+        const typed = String(elements.messageInput.value || '').trim();
+        if (typed && typed !== s.text.trim() && !confirm('Tenés un mensaje a medio escribir. ¿Lo reemplazo por la respuesta sugerida y la envío?')) return;
+    }
+    _sbSugBusy = true;
+    let ok = false; try { ok = await _sbSugClaim(s.id, 'sent'); } finally { _sbSugBusy = false; }
+    if (!ok) return _sbSugTaken();
+    if (_sbSug !== s || s.userId !== selectedUserId) return sbSuggestHide(); // cambió de chat mientras tanto
+    if (s.kind === 'cbu') { sbSuggestHide(); sendCBU(); return; }
+    elements.messageInput.value = s.text; _sbSugClaimed = true;
     sendMessage(); // sale por el camino de siempre, con el nombre del agente
 }
-function sbSuggestEdit() {
+async function sbSuggestEdit() {
     const s = _sbSug;
     if (!s || s.userId !== selectedUserId) return sbSuggestHide();
-    elements.messageInput.value = s.text; _sbSugEdit = true; _sbSugBar(false);
+    if (_sbSugBusy) return;
+    _sbSugBusy = true;
+    let ok = false; try { ok = await _sbSugClaim(s.id, 'edited'); } finally { _sbSugBusy = false; }
+    if (!ok) return _sbSugTaken();
+    if (_sbSug !== s || s.userId !== selectedUserId) return sbSuggestHide();
+    elements.messageInput.value = s.text; _sbSugClaimed = true; _sbSugBar(false);
     try { elements.messageInput.focus(); elements.messageInput.dispatchEvent(new Event('input')); } catch (_) {}
 }
 function sbSuggestDiscard() { const s = _sbSug; sbSuggestHide(); if (s) _sbSugResolve(s.id, 'discarded'); }
-// El agente mandó un mensaje de texto: ¿era la sugerencia tal cual, editada, u otra cosa?
+// El agente mandó un mensaje de texto. Si la sugerencia ya era suya (Enviar / Editar), solo falta cerrar el chat si corresponde;
+// si escribió por su cuenta con una sugerencia a la vista, se anota como no usada (y se les borra a los demás).
 function sbSuggestOnAgentSend(text) {
     const s = _sbSug; if (!s) return _sbSugBar(false); // era solo un aviso: se va cuando el agente contesta
     if (s.userId !== selectedUserId) return sbSuggestHide();
-    const same = String(text || '').trim() === s.text.trim();
-    const action = same ? 'sent' : (_sbSugEdit ? 'edited' : 'ignored');
-    sbSuggestHide(); _sbSugResolve(s.id, action, action === 'edited' ? text : '');
-    // #260l: aceptó la respuesta de la IA (tal cual o corregida) ⇒ el chat se cierra solo, como cuando lo resuelve el bot.
-    if (s.close && action !== 'ignored') setTimeout(() => { try { if (selectedUserId === s.userId && typeof closeChat === 'function') closeChat(); } catch (_) {} }, 1500);
+    const mine = _sbSugClaimed;
+    sbSuggestHide();
+    if (!mine) return _sbSugResolve(s.id, 'ignored');
+    // aceptó la respuesta de la IA (tal cual o corregida) ⇒ el chat se cierra solo, como cuando lo resuelve el bot.
+    if (s.close) setTimeout(() => { try { if (selectedUserId === s.userId && typeof closeChat === 'function') closeChat(); } catch (_) {} }, 1500);
+}
+// Otro agente tomó la sugerencia: se borra de este panel.
+function sbSuggestOnDone(d) {
+    if (!d) return;
+    if (_sbSug ? (_sbSug.id === String(d.id) && !_sbSugClaimed && !_sbSugBusy) : (d.userId === selectedUserId)) sbSuggestHide();
 }
 // Llegó un mensaje nuevo a ese chat (del cliente o de otro agente): la sugerencia ya no corresponde.
 function sbSuggestOnIncoming(m) {
     if (!m || !selectedUserId) return;
     const uid = _sbSug ? _sbSug.userId : selectedUserId; // con un aviso solo (sin sugerencia) vale el chat abierto
-    if (m.senderId === uid) return sbSuggestHide();
+    if (m.senderId === uid) return sbSuggestHide();      // el cliente escribió de nuevo: viene otra sugerencia
     if (m.receiverId !== uid || m.adminOnly || m.senderRole === 'user') return;
-    // un mensaje de una persona del equipo (o un comando rápido suyo: 'system' / 'system'); los avisos de "Sistema" no cuentan
-    if (m.senderId === 'system' ? m.type === 'system' : (m.type !== 'system' && m.senderUsername !== 'Sistema')) sbSuggestHide();
+    if (m.senderUsername === 'Sistema' || m.senderId === 'support-bot') return; // avisos automáticos: no cuentan
+    if (_sbSugClaimed || _sbSugBusy) return;              // es mi propio envío en camino
+    sbSuggestHide();                                      // contestó una persona del equipo (texto, comando o CBU)
 }
 const _sbKind = { cbu: '💳 Manda el CBU', unknown: '🤷 No sabe → persona (aprende)', ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
 async function loadSupportBot() {

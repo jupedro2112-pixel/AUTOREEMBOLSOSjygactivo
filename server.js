@@ -9693,10 +9693,25 @@ app.post('/api/admin/support-bot/suggestion/:id/resolve', authMiddleware, adminM
     if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, done: false });
     const action = String((req.body || {}).action || '');
     if (!Object.prototype.hasOwnProperty.call(SB_SUG_ACTIONS, action)) return res.status(400).json({ error: 'Acción inválida' });
-    const r = await SupportBotLog.updateOne({ messageId: String(req.params.id || '').slice(0, 80), sugStatus: 'open' },
-      { $set: { sugStatus: action, sugBy: String(req.user.username || '').slice(0, 60), sugAt: new Date(), sugText: action === 'edited' ? String((req.body || {}).text || '').slice(0, 1200) : '' } });
-    const done = !!(r && (r.modifiedCount || r.nModified));
-    if (done) _sbStat({ [SB_SUG_ACTIONS[action]]: 1 });
+    // #260m UNA sola persona se queda con la sugerencia (escritura condicional a `open`): el panel la reclama ANTES de enviar. Si
+    // tres agentes tienen el mismo chat abierto, gana el primero y a los demás se les borra la barra (`sb_suggestion_done`).
+    const _sid = String(req.params.id || '').slice(0, 80);
+    if (action === 'sent' || action === 'edited') {
+      // ¿Sigue vigente? Si el cliente escribió de nuevo o una persona ya le contestó, no se entrega (y se borra de los paneles).
+      const cur = await SupportBotLog.findOne({ messageId: _sid, sugStatus: 'open' }).select('messageId userId').lean();
+      const m0 = cur ? await Message.findOne({ id: cur.messageId }).select('timestamp').lean() : null;
+      if (!cur || !m0 || (await _sbSuggestStale(cur.userId, m0.timestamp))) {
+        if (cur) { await SupportBotLog.updateOne({ messageId: _sid, sugStatus: 'open' }, { $set: { sugStatus: 'stale' } }); try { io.to(`chat_${cur.userId}`).emit('sb_suggestion_done', { id: cur.messageId, userId: cur.userId, by: '' }); } catch (_) {} }
+        return res.json({ success: true, done: false });
+      }
+    }
+    const row = await SupportBotLog.findOneAndUpdate({ messageId: _sid, sugStatus: 'open' },
+      { $set: { sugStatus: action, sugBy: String(req.user.username || '').slice(0, 60), sugAt: new Date(), sugText: action === 'edited' ? String((req.body || {}).text || '').slice(0, 1200) : '' } }).select('messageId userId').lean();
+    const done = !!row;
+    if (done) {
+      _sbStat({ [SB_SUG_ACTIONS[action]]: 1 });
+      try { io.to(`chat_${row.userId}`).emit('sb_suggestion_done', { id: row.messageId, userId: row.userId, by: String(req.user.username || '') }); } catch (_) {}
+    }
     res.json({ success: true, done });
   } catch (e) { res.status(500).json({ error: 'No se pudo guardar' }); }
 });

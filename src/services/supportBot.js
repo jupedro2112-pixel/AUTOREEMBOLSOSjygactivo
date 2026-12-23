@@ -86,6 +86,8 @@ function stablePrompt() {
     'CUÁNDO PASA A UNA PERSONA ("handoff": true)',
     '- Cualquier problema con PLATA: carga que no aparece o entró por otro monto, retiro demorado o rechazado, saldo que no cierra,',
     '  un bono o reembolso que reclama, un comprobante que mandó y sigue esperando.',
+    '- Dice que GANÓ o le TOCÓ algo (un premio, un % de bono, algo de la ruleta, una promo) o lo está reclamando: eso lo acredita una',
+    '  persona. Handoff con la frase corta de siempre. No lo felicites ni le pidas que te cuente más.',
     '- Cuenta bloqueada, cambio de datos, pide hablar con una persona o está enojado.',
     '- Juego problemático (no puede parar, perdió plata que necesitaba, está mal) o parece menor de edad: no lo invites a cargar.',
     '- Con handoff, tu "reply" es una frase corta y natural del tipo "Dame un momento que lo reviso" (sin prometer plazos ni montos).',
@@ -401,7 +403,7 @@ function qSimilarity(a, b) {
 }
 function qCommon(a, b) { const B = new Set(b); let n = 0; for (const x of new Set(a)) if (B.has(x)) n++; return n; }
 // Reclamos / plata trabada: nunca se contestan con algo aprendido ni se guardan para aprender; en modo respuesta van a una persona.
-const COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact|dej|permit|sal)|no (lleg|acredit|aparec|impact|puedo|pude|funciona|anda|carga|entra)|todavia no|sigo esperando|reclam|estaf|robar|robo|chorr|devolv|devuelv|bloque|demor|tarda|cuanto falta|hace (una|dos|tres|\d+) (hora|min)|perdi (la|mi|plata|todo)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me falta|me deben|error|problema|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|(sos|es) un bot|\?{2,}\s*$/i;
+const COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact|dej|permit|sal)|no (lleg|acredit|aparec|impact|puedo|pude|funciona|anda|carga|entra)|todavia no|sigo esperando|reclam|estaf|robar|robo|chorr|devolv|devuelv|bloque|demor|tarda|cuanto falta|hace (una|dos|tres|\d+) (hora|min)|perdi (la|mi|plata|todo)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me falta|me deben|error|problema|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|(sos|es) un bot|\bgane\b|me (gane|toco|salio|dieron|corresponde)|sal(io|i) (el|la|un|una) |\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|\?{2,}\s*$/i;
 function isComplaint(text) { return COMPLAINT_RE.test(String(text || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')); }
 const LEARN_MIN_SCORE = 0.7;
 /** Mejor respuesta aprendida para `text` entre `entries` [{id, question, variants:[String], answer}]; null si no hay o es un reclamo. */

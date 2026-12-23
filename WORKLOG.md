@@ -7797,3 +7797,13 @@ se elige nunca como destino y, si está en uso a mano, el motor no la cambia. Si
   comandos `/sys_*`.
 - No hay `node_modules` en el entorno local del owner (Tails) → sólo se puede validar con
   `node --check` (syntax), no correr el server.
+
+## #260e — Soporte con IA: premio / bono reclamado va a una persona (2026-12-23)
+
+Primeros 5 días en modo aprendizaje (19 al 23-dic, capturas del owner): ~3.700 mensajes mirados, 462 respuestas para aprobar,
+solo 4 aprobadas solas (los agentes contestan casi todo con frases de un caso puntual o "le facilito los datos": no hay mucho
+"general" para aprender), ~60% de los mensajes va a una persona, 0 enviados al cliente. La comparación mostró dos fallas:
+"Gane 15%" ⇒ la IA felicitaba y pedía que le cuente más; "El.10 de la ruleta!!!" ⇒ "fuera de tema". En los dos el agente
+acreditó. Cambio: `COMPLAINT_RE` suma el reclamo de un premio / bono / % / ruleta (⇒ persona, sin gastar IA) y el prompt lo dice
+explícito ("no lo felicites"). Test: `node scripts/test-support-bot.js` (146 OK). Solo `src/services/supportBot.js`.
+Sin revisar todavía: qué son los "errores" del día (2 a 27) — pedirle al owner la comparación filtrada por errores.

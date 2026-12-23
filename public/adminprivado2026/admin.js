@@ -18533,9 +18533,15 @@ let _sbSugBusy = false, _sbSugClaimed = false, _sbSugCloseTimer = null;
 async function _sbSugClaim(id, action) {
     try {
         const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: JSON.stringify({ action }) });
-        const j = r.ok ? await r.json() : null;
-        return !!(j && j.done === true);
-    } catch (_) { return false; }
+        if (!r.ok) return 'error';
+        const j = await r.json();
+        return j && j.done === true ? 'ok' : 'taken';
+    } catch (_) { return 'error'; }
+}
+// 'taken' = ya no está disponible (otro agente / ya se respondió). 'error' = no se pudo confirmar: la barra queda para reintentar.
+function _sbSugClaimFail(st) {
+    if (st === 'error') { try { showToast('No se pudo confirmar la sugerencia. Probá de nuevo o contestá a mano.', 'error'); } catch (_) {} return; }
+    _sbSugTaken();
 }
 function _sbSugTaken() { sbSuggestHide(); try { showToast('Esa sugerencia ya la tomó otro agente (o ya se respondió).', 'info'); } catch (_) {} }
 async function sbSuggestSend() {
@@ -18547,20 +18553,28 @@ async function sbSuggestSend() {
         if (typed && typed !== s.text.trim() && !confirm('Tenés un mensaje a medio escribir. ¿Lo reemplazo por la respuesta sugerida y la envío?')) return;
     }
     _sbSugBusy = true;
-    let ok = false; try { ok = await _sbSugClaim(s.id, 'sent'); } finally { _sbSugBusy = false; }
-    if (!ok) return _sbSugTaken();
-    if (_sbSug !== s || s.userId !== selectedUserId) return sbSuggestHide(); // cambió de chat mientras tanto
-    if (s.kind === 'cbu') { sbSuggestHide(); sendCBU(); return; }
+    let st = 'error'; try { st = await _sbSugClaim(s.id, 'sent'); } finally { _sbSugBusy = false; }
+    if (st !== 'ok') return _sbSugClaimFail(st);
+    const lost = () => { try { showToast('La sugerencia no salió: contestale a mano.', 'error'); } catch (_) {} };
+    if (s.userId !== selectedUserId) return lost();                 // cambió de chat mientras se confirmaba
+    if (_sbSug !== s) { if (_sbSug && _sbSug.id === s.id) sbSuggestHide(); return lost(); }
+    if (s.kind === 'cbu') {
+        sbSuggestHide();
+        Promise.resolve(sendCBU()).then((ok) => { if (ok !== true) { try { showToast('No se pudo enviar el CBU: usá el botón CBU.', 'error'); } catch (_) {} } }).catch(() => {});
+        return;
+    }
     elements.messageInput.value = s.text; _sbSugClaimed = true;
-    sendMessage(); // sale por el camino de siempre, con el nombre del agente
+    try { lastSentMessageContent = null; } catch (_) {}             // que el freno de "mensaje repetido" no se coma este envío
+    await sendMessage(); // sale por el camino de siempre, con el nombre del agente
+    if (_sbSug === s) { sbSuggestHide(); lost(); }                  // sendMessage cortó antes de enviar
 }
 async function sbSuggestEdit() {
     const s = _sbSug;
     if (!s || s.userId !== selectedUserId) return sbSuggestHide();
     if (_sbSugBusy) return;
     _sbSugBusy = true;
-    let ok = false; try { ok = await _sbSugClaim(s.id, 'edited'); } finally { _sbSugBusy = false; }
-    if (!ok) return _sbSugTaken();
+    let st = 'error'; try { st = await _sbSugClaim(s.id, 'edited'); } finally { _sbSugBusy = false; }
+    if (st !== 'ok') return _sbSugClaimFail(st);
     if (_sbSug !== s || s.userId !== selectedUserId) return sbSuggestHide();
     elements.messageInput.value = s.text; _sbSugClaimed = true; _sbSugBar(false);
     try { elements.messageInput.focus(); elements.messageInput.dispatchEvent(new Event('input')); } catch (_) {}

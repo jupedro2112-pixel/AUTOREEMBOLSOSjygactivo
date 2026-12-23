@@ -7879,3 +7879,7 @@ le salió tres veces al cliente (el #260k anotaba DESPUÉS de enviar y no borrab
 - Auditoría del #260l: A1 (un reclamo se mezclaba con una consulta común parecida y podía terminar de ejemplo en modo responder)
   y A2 (el cinturón dejaba pasar resultados con verbo conjugado) corregidos, más M1–M4 y B1–B5.
 Tests 180 OK. SW v131. No toca plata ni `platform.js`.
+Auditoría del #260m (tercera del día): sin hallazgos altos; el envío triple por la barra quedó cerrado en el servidor. Corregido
+del panel: si la reserva falla por red no se culpa a "otro agente" (la barra queda para reintentar), y si la sugerencia se reservó
+pero el mensaje no salió, el agente recibe un aviso. SW v132. Sabido: el botón "Enviar CBU" de siempre no tiene freno entre
+agentes (ya era así); un panel con el JS viejo en caché envía primero — los agentes tienen que recargar antes de prender Proponer.

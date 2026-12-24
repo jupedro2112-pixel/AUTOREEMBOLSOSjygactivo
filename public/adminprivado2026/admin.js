@@ -18672,7 +18672,7 @@ async function loadSupportBot() {
         const names = { 'claude-haiku-5-5': 'Haiku 5.5 (la más barata) — recomendada', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5 (la más cara)' };
         const sel = document.getElementById('sbModel');
         if (sel) { sel.innerHTML = (j.models || []).map((m) => '<option value="' + escapeHtml(m) + '">' + escapeHtml(names[m] || m) + '</option>').join(''); sel.value = c.model; }
-        st.innerHTML = (c.mode === 'reply' ? '<b style="color:#4ade80">🟢 RESPONDIENDO a los clientes</b>' : (c.mode === 'suggest' ? '<b style="color:#818cf8">🟣 Modo PROPONER: le sugiere la respuesta al agente (al cliente no le escribe)</b>' : '<b style="color:#fbbf24">🟡 Modo APRENDIZAJE: no le escribe a nadie</b>'))
+        st.innerHTML = (c.mode === 'reply' ? '<b style="color:#4ade80">🟢 RESPONDIENDO a los clientes</b>' : (c.mode === 'suggest' ? '<b style="color:#818cf8">🟣 Modo PROPONER: le sugiere la respuesta al agente' + (c.autoSolo === true ? ' y contesta SOLA lo que ya domina' : ' (al cliente no le escribe)') + '</b>' : '<b style="color:#fbbf24">🟡 Modo APRENDIZAJE: no le escribe a nadie</b>'))
             + ' · ' + (j.aiAvailable ? (j.aiDown ? '<span style="color:#f87171">IA en pausa (sin saldo o clave rechazada)</span>' : 'IA con clave') : '<span style="color:#f87171">IA SIN clave (Config privada → IA de comprobantes)</span>')
             + ' · no aprendidas: <b>' + (j.pending || 0) + '</b> · aprobadas: <b>' + (j.approved || 0) + '</b>';
         const rows = (j.stats || []).map((s) => '<tr><td>' + escapeHtml(s.day) + '</td><td>' + (s.seen || 0) + '</td><td>' + (s.ai || 0) + '</td><td>' + (s.learned || 0) + '</td><td>' + (s.handoffs || 0) + '</td><td>' + (s.skipped || 0) + '</td><td>' + (s.errors || 0) + '</td><td>' + (s.sent || 0) + '</td><td>' + (s.agentPairs || 0) + '</td><td>' + (s.autoApproved || 0) + '</td><td>' + (s.sugShown || 0) + '</td><td>' + (s.sugSent || 0) + (s.sugShown ? ' (' + Math.round(100 * (s.sugSent || 0) / s.sugShown) + '%)' : '') + '</td><td>' + (s.solo || 0) + '</td><td>' + (s.sugEdited || 0) + '</td><td>' + ((s.sugDiscarded || 0) + (s.sugIgnored || 0)) + '</td><td>US$ ' + ((s.costMicro || 0) / 1e6).toFixed(3) + '</td></tr>').join('');
@@ -18749,6 +18749,7 @@ async function addSupportBotLearned() {
 // #260x Qué hizo el agente con la propuesta de la IA, y quién fue.
 function _sbSugCell(x) {
     if (x.sugStatus === 'solo') return '<b>🤖 La IA contestó SOLA</b> (tema dominado)';
+    if (x.sugStatus === 'corrected') return '<b>🤖 La IA contestó SOLA</b> y un agente la CORRIGIÓ después' + (x.sugDraft ? '<br><span style="color:#94a3b8">La IA había dicho:</span> ' + escapeHtml(x.sugDraft) : '');
     const lab = { sent: '✅ ACEPTÓ', edited: '✏️ EDITÓ', discarded: '❌ RECHAZÓ', ignored: '↪️ Contestó otra cosa', open: '⏳ Sin resolver', stale: '⌛ Venció', note: '' }[x.sugStatus || ''];
     if (!lab) return '—';
     let h = '<b>' + lab + '</b>' + (x.sugBy ? ' — ' + escapeHtml(x.sugBy) : '');

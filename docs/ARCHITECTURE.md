@@ -1980,3 +1980,8 @@ extra en modo `suggest`) y `supportBot.mastered(text, cases, kind, draft)`. `cfg
 salir sola una respuesta `ai` o el CBU en modo `suggest`; `_sbSend` acepta `opts.solo` solo si la config releída sigue en `suggest`
 con `autoSolo`. `end()` marca `sugStatus:'solo'` (no emite sugerencia). `_sbNoteClientAfter` también mide las `solo`.
 
+**#260z.** `statesMoney` = `_assertClauses(reply).length > 0 || FUTURE_PROMISE_RE`; `stateBacked` exige `!money.unmatched`, cargas
+≤ 24 h / retiros pagados ≤ 48 h y montos comparables. `mastered` usa `_sameAsk` / `_sameAnswer` y la ventana `MASTER_WINDOW` (8).
+`SupportBotLog.sugStatus` suma `corrected` (una respuesta sola seguida de un mensaje de agente). `_sbNoteClientAfter` anota solo en
+la última fila respondida. `_sbManualRun` lee filas con `agentAt` ≤ ahora − 35 min.
+

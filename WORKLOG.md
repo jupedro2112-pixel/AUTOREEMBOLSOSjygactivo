@@ -8083,3 +8083,28 @@ aprender al extremo." Y: "la auditoría se hace siempre, ¿por qué me preguntá
   vuelve a confirmar con agentes cada tanto.
 - Tests 288 OK. SW v140. Auditoría independiente: se lanza al terminar la del #260w/#260x.
 
+## #260z — correcciones de las dos auditorías (#260w/#260x y #260y) (2026-12-24)
+
+**Auditoría #260w/#260x (12 hallazgos):**
+- `afterKind`: primero lo malo ("gracias pero no me llegó", "listo ya transferí y no aparece", "no gracias" ya no cuentan como cliente conforme).
+- `statesMoney` rehecho por CLÁUSULAS (`_assertClauses`): ya no frena respuestas comunes ("notificaciones apagadas", "una vez cargado
+  el saldo", una pregunta) ni los estados PENDIENTES que sí se pueden decir ("todavía no se acreditó"); y ahora sí caza "ya te llegó",
+  "ya entraron", "ya fue enviado", "ya cobraste", "te lo acreditan en un rato", "mañana te lo pagan", "te devolvemos".
+- `stateBacked`: no respalda montos que no puede comparar (10k, lucas, "diez mil"), números de 3 cifras, mezclar carga con retiro,
+  sumar un regalo, cargas de más de 24 h, ni nada si `money.unmatched`.
+- La carga "posterior al comprobante" vale solo si es de las últimas 6 h; "más comprobantes que cargas" se cuenta en 6 h.
+- Nota de "editar": al tomarla dice "la tomó para EDITARLA"; lo que el agente envía después queda en `sugText` y en otra nota
+  (`_sbOnAgentMessage`). "Editar" sin cambiar nada ya no cuenta como respuesta propia. La reacción del cliente se anota solo en la
+  ÚLTIMA fila respondida y desde que la respuesta salió. El manual lee las charlas con 35 min de espera (para tener esa reacción).
+- La pregunta guardada = mensajes juntos SIN los saludos sueltos y sin cortar el final. `_sbOfferedData` exige un ofrecimiento de
+  verdad ("¿te paso los datos?"); `isYes` y `cbuAskLike` más angostos. Fuera de tema sin frase: no hace nada (ni pase ni pausa).
+**Auditoría #260y (10 hallazgos; con la tilde apagada no había nada grave):**
+- `mastered` estricto: la pregunta tiene que decir LO MISMO (`_sameAsk`: 2+ palabras en común, a lo sumo una de más y nunca "no",
+  un número o una palabra de plata; mismos números) y la respuesta también (`_sameAnswer`: parecido ≥ 0,8, mismo "no", mismos
+  números). Solo cuentan las últimas 8 resueltas por un agente (todas aceptadas, 5+, 3 clientes); las que contestó sola no suman.
+- Contestar sola: respeta `pauseHours` (una persona escribió) y `aiMaxReplies`, y como mucho una respuesta sola cada 10 min por
+  cliente. Si un agente escribe después de una respuesta sola, la fila pasa a `corrected` y el tema deja de estar dominado.
+- `caseExamples`: fuera reclamos, casos puntuales ("ya te lo cargué"), promesas, frases de espera, números de 6+ cifras (DNI).
+- La nota "contestó SOLA" del CBU sale recién cuando de verdad salió. `_sbCases`: 1500 filas, `maxTimeMS`, tokens en memoria.
+- Tests 310 OK. SW v141. Se lanza la auditoría de estas correcciones (regla: siempre).
+

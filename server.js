@@ -3556,7 +3556,9 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     if (!assign) {
       const mu = await User.findOne({ id: user.id }).select('manualChargeAt manualChargeAmount').lean();
       const _mAge = mu && mu.manualChargeAt ? Date.now() - new Date(mu.manualChargeAt).getTime() : Infinity;
-      if (_mAge < (known ? 10 : 3) * 60 * 1000 && _amountsEqual(mu.manualChargeAmount, amount)) {
+      // #262f: 10 min para todos (antes 3): tiene que cubrir la red "posible duplicado" (8 min de fábrica), que NO frena cuando la manual
+      // consumió por monto una transferencia vieja. La marca se borra antes si la manual quedó vinculada a una transferencia limpia.
+      if (_mAge < 10 * 60 * 1000 && _amountsEqual(mu.manualChargeAmount, amount)) {
         if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
         if (known) { await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending', claimingAt: null } }); return { ok: false, reason: 'manual_in_progress' }; }
         await BankMovement.updateOne({ movementId: movement.movementId },
@@ -14714,7 +14716,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   let _mk = null, _mkUid = null;
   // #262e ¿lo que esta carga reservó era una transferencia LIMPIA (recién llegada, sin frenos)? Una vieja en revisión / con error
   // no prueba nada: su plata pudo haberse cargado ya, y la transferencia de ESTA carga puede estar por llegar.
-  const _preClean = () => !!(_preClaim && _preClaim.target && _preClaim.target.matchStatus === 'pending' && !_preClaim.target.chargeError);
+  const _preClean = () => !!(_preClaim && _preClaim.target && _preClaim.target.matchStatus === 'pending' && !_preClaim.target.chargeError
+    && _preClaim.target.createdAt && Date.now() - new Date(_preClaim.target.createdAt).getTime() < 60 * 60 * 1000); // #262f: y de la última hora (una reabierta / devuelta a 'pending' de hace días no es "limpia")
   const _mkClear = () => (_mk && _mkUid) ? User.updateOne({ id: _mkUid, manualChargeAt: _mk }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {}) : Promise.resolve();
   try {
     let { userId, username, amount, bonus = 0, description } = req.body; // `bonus` puede pisarse con el bono de LOTE automático (#149)

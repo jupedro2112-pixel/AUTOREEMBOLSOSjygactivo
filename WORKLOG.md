@@ -8445,3 +8445,14 @@ SOLO con "yes"; ningún camino la saltea. Lo que empeoró eran tres ajustes de f
 - Pendiente menor: en PROPONER el agente no ve el motivo `tema-duda` en la barra (ve la frase como una sugerencia cualquiera).
 - Tests 383 OK. Sigue sin medirse contra la IA real.
 
+## #262f — refuerzos de la auditoría del #262e (2026-12-24)
+
+El auditor EJECUTÓ los casos A–E contra el #262e: dan lo esperado (1 carga donde el #262d daba 2; 409 donde no avisaba). Refuerzos:
+- La marca vale **10 min** para toda carga automática (antes 3): entre los 3 y los 8 min, si la manual había consumido por monto
+  una transferencia vieja, la red "posible duplicado" la daba por "otra" y la nueva se cargaba sola (ya existía antes del #262).
+- `_preClean()` exige además que la transferencia reservada sea de la última hora: una reabierta (`…/reopen`) o devuelta a
+  `pending` de hace días no cuenta como limpia.
+- Costo: si la manual no quedó vinculada a una transferencia limpia, otra transferencia real del mismo monto en esos 10 min va a revisión.
+- Sigue pendiente (preexistente, solo hgcash): segundo aviso de la MISMA transferencia con otro id tras una manual vinculada.
+- Tests 168 OK (de texto).
+

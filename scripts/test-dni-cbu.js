@@ -943,7 +943,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
   const lectores = (srv.match(/getConfig\('cbu'[^)]*\)/g) || []).length;
   t("enganche: los getConfig('cbu') que quedan son los del panel / banco, más los 3 del bloque #242: función central, nombres propios y CBU ocupados (ninguno nuevo sin revisar)", lectores === 13);
   const fnAna = between(srv, 'async function analyzeComprobanteFromMessage(', '\n// ============================================\n// BANCO AUTOMÁTICO');
-  t('enganche comprobante: a la IA se le piden los documentos SOLO con la función activa', /analyzeComprobante\(content, \(_dcCfg \|\| _askOn\) \? \{ payerDoc: !!_dcCfg, looksReceipt: _askOn \} : undefined\)/.test(fnAna));
+  t('enganche comprobante: a la IA se le piden los documentos SOLO con la función activa', /analyzeComprobante\(content, \(_dcCfg \|\| _askOn \|\| _kwOn\) \? \{ payerDoc: !!_dcCfg, looksReceipt: _askOn \|\| _kwOn \} : undefined\)/.test(fnAna));
   t('enganche comprobante: el que va al CBU especial NACE fuera del matcheo y no llama al matcheo del banco', /bankMatchStatus: 'special_cbu', toApiBank: false/.test(fnAna) && fnAna.indexOf('if (_dcSpecial) return;') > 0 && fnAna.indexOf('if (_dcSpecial) return;') < fnAna.indexOf('hgcashMatchFromComprobante({ ...base, status })'));
   t('enganche comprobante: un comprobante REPETIDO no enseña DNI (los enganches están después del corte por duplicado)', fnAna.indexOf('_dniCbuComprobanteDest(_dcCfg, base)') > fnAna.indexOf('// No es duplicado.') && fnAna.indexOf('_dniCbuAfterComprobante(') > fnAna.indexOf('// No es duplicado.') && (fnAna.match(/_dniCbu\w+\(/g) || []).length === 3);
   // H2: aprender el DNI no demora ni puede romper el matcheo / la carga automática

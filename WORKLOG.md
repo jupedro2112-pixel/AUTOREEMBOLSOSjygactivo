@@ -8030,3 +8030,17 @@ Pedida por el owner. Lo grave y lo importante:
 - Sin corregir (anotado): "sí por favor" como respuesta a un ofrecimiento del bot no manda el CBU (lo ve una persona).
 - Tests 260 OK. Estas correcciones NO tuvieron una segunda auditoría. Seguir en PROPONER.
 
+## #260w — "sí por favor" manda el CBU si se lo ofrecieron; "no me acreditó" se contesta mirando la charla (2026-12-24)
+
+- Owner: "corregí lo del sí por favor también". Si la IA pide mandar el CBU y el cliente solo dijo un sí corto (`isYes`), se manda
+  cuando lo último que se le escribió (bot o agente, hasta 30 min) le OFRECÍA los datos (`_sbOfferedData`: una pregunta que nombra
+  datos / CBU / cargar). Si ese último mensaje ya era el CBU o traía una cuenta, no se reenvía. "Por favor" sin ofrecimiento sigue sin mandar nada.
+- Owner: "en una queja de no me acreditó, que revise el último chat si ya se le acreditó, que vea el contexto y responda en base
+  a eso; si no ve nada, ahí sí que intervenga una persona". `uf.money` suma `lastImageMin` (su último comprobante / imagen de 24 h)
+  y `afterImage` (la carga acreditada DESPUÉS de esa imagen). La excepción de RESPONDER ya no depende de los 30 minutos cuando hay
+  un comprobante en la charla: vale si hay una carga posterior a ese comprobante (aunque hayan pasado horas); si la única carga es
+  anterior, o no hay nada, persona. Sin comprobante en la charla sigue la regla de 30 minutos. La IA recibe la línea "su último
+  comprobante lo mandó hace X y DESPUÉS se le acreditó $Y" y la orden de mirar la charla.
+- Siguen valiendo los frenos del #260v (dos comprobantes y una sola carga, premios / "la otra", monto que coincida).
+- Tests 267 OK. Sin auditoría independiente de este cambio. Seguir en PROPONER.
+

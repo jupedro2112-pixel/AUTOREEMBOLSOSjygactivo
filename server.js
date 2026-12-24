@@ -9221,26 +9221,35 @@ async function _sbUserFacts(userId, now) {
   let money = null;
   try {
     const mins = (d) => Math.max(0, Math.round((now - (new Date(d).getTime() || now)) / 60000));
-    const [deps, recs, pays, recHour, depHour] = await Promise.all([
+    const [deps, recs, pays, recHour, depHour, lastImg] = await Promise.all([
       Transaction.find({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(now - 3 * day) } }).sort({ timestamp: -1 }).limit(3).select('amount timestamp').lean(), // una devolución de retiro rechazado NO es una carga
       Comprobante.find({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Math.max(now - day, lastDepTs + 1)) } }).sort({ createdAt: -1 }).limit(3).select('amount createdAt').lean(),
       PendingPayout.find({ userId, createdAt: { $gte: new Date(now - 7 * day) } }).sort({ createdAt: -1 }).limit(3).select('status amount createdAt paidAt hgSendUnknown paidVia').lean(),
       // (auditoría) ¿mandó MÁS comprobantes que cargas se le acreditaron en la última hora? Entonces puede haber una sin acreditar
       // (dos transferencias seguidas): la acreditada puede no ser la que reclama.
       Comprobante.countDocuments({ userId, isComprobante: true, status: 'unique', createdAt: { $gte: new Date(now - 3600 * 1000) } }),
-      Transaction.countDocuments({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(now - 3600 * 1000) } })
+      Transaction.countDocuments({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(now - 3600 * 1000) } }),
+      // #260w (owner 24/12: "que revise el último chat si ya se le acreditó"): lo último que mandó como imagen (su comprobante)
+      Message.findOne({ senderId: userId, type: 'image', timestamp: { $gte: new Date(now - day) } }).sort({ timestamp: -1 }).select('timestamp').lean()
     ]);
+    // ¿Se le acreditó una carga DESPUÉS de su último comprobante? Esa es la respuesta a "no me acreditó".
+    const imgTs = lastImg && lastImg.timestamp ? (new Date(lastImg.timestamp).getTime() || 0) : 0;
+    const after = imgTs ? (deps || []).filter((d) => Number(d.amount) > 0 && (new Date(d.timestamp).getTime() || 0) > imgTs) : [];
     money = {
       deposits: (deps || []).filter((d) => Number(d.amount) > 0).map((d) => ({ amount: Number(d.amount), min: mins(d.timestamp) })),
       receipts: (recs || []).map((c) => ({ amount: Number(c.amount) || 0, min: mins(c.createdAt) })),
       // un envío sin respuesta clara del banco (#221) nunca se informa como pagado ni como rechazado
       payouts: (pays || []).filter((p) => p.paidVia !== 'dismissed').map((p) => ({ amount: Number(p.amount) || 0, min: mins(p.createdAt), status: p.hgSendUnknown === true && p.status !== 'paid' ? 'paying' : p.status, paidMin: p.status === 'paid' && p.paidAt ? mins(p.paidAt) : null })),
-      imageWaiting: !!recentImage, unmatched: (Number(recHour) || 0) > (Number(depHour) || 0)
+      imageWaiting: !!recentImage, unmatched: (Number(recHour) || 0) > (Number(depHour) || 0),
+      lastImageMin: imgTs ? mins(imgTs) : null,
+      afterImage: after.length ? { amount: Number(after[0].amount), min: mins(after[0].timestamp) } : null // la más reciente posterior a su comprobante
     };
   } catch (e) { money = null; logger.warn(`[support-bot] no pudo leer el estado de la plata: ${e.message}`); }
   // ¿Hay algo que YA terminó y es reciente? (una carga acreditada en los últimos 30 MINUTOS o un retiro pagado en el último día).
   // 30 min y no más: una carga de hace horas puede ser una ANTERIOR a la que reclama (transfirió de nuevo) — eso lo mira una persona.
-  const depFresh = !!money && !money.unmatched && money.deposits.some((d) => d.min <= 30);
+  // #260w Con un comprobante en la charla (últimas 24 h) manda la charla: vale si se le acreditó una carga DESPUÉS de ese
+  // comprobante. Sin comprobante en la charla, solo una carga de los últimos 30 minutos. Si no hay nada de eso ⇒ persona.
+  const depFresh = !!money && !money.unmatched && (money.lastImageMin != null ? !!money.afterImage : money.deposits.some((d) => d.min <= 30));
   const payFresh = !!money && money.payouts.some((p) => p.status === 'paid' && p.paidMin != null && p.paidMin <= 1440);
   const moneyFresh = depFresh || payFresh;
   const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
@@ -9669,7 +9678,8 @@ async function _sbRun(userId, username, messageId) {
       return end('handoff', { draft: '(pasa a una persona)', reason: 'CBU frenado: habla de un retiro, de su cuenta o de un regalo / bono' }, { handoffs: 1 });
     }
     // #260t La IA quiso mandar el CBU pero el cliente no habló de cargar ni de una cuenta ("por favor", un nombre): no se manda.
-    if (!supportBot.cbuAskLike(text)) {
+    // #260w …salvo que esté contestando que SÍ a un ofrecimiento ("¿te paso los datos para cargar?" → "sí por favor").
+    if (!supportBot.cbuAskLike(text) && !(supportBot.isYes(text) && await _sbOfferedData(userId, msg))) {
       if (reply) await _sbHandoff(userId, username, 'no quedó claro qué pide (aprende de tu respuesta)', cfg, msg, '', { silent: true });
       return end('unknown', { draft: '(no sabe: lo deja para una persona)', reason: 'no pidió los datos para cargar' }, { unknown: 1, handoffs: 1 });
     }
@@ -9699,6 +9709,17 @@ async function _sbRun(userId, username, messageId) {
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}));
 }
 
+// #260w ¿Lo último que se le escribió al cliente (el bot o un agente, hasta 30 min atrás) le OFRECÍA los datos para cargar? Si ese
+// mensaje ya ERA el CBU (o traía una cuenta), no: ya los tiene.
+async function _sbOfferedData(userId, msg) {
+  try {
+    const m = await Message.findOne({ receiverId: userId, adminOnly: { $ne: true }, timestamp: { $lt: msg.timestamp, $gte: new Date(new Date(msg.timestamp).getTime() - 30 * 60000) } }).sort({ timestamp: -1 }).select('content metadata type').lean();
+    if (!m || (m.type && m.type !== 'text') || (m.metadata && m.metadata.kind === 'cbu')) return false;
+    const c = String(m.content || '');
+    if (/\d(?:[ .-]?\d){9,}/.test(c)) return false;
+    return /\?/.test(c) && /dato|cbu|cvu|alias|transf|carg|deposit/i.test(c);
+  } catch (_) { return false; }
+}
 // (A2) ¿Quedó algo que tiene que ver una PERSONA? Un pase del bot que nadie atendió todavía, o una imagen del cliente (comprobante)
 // de las últimas 24 h posterior al último mensaje de una persona y sin una carga acreditada después. Devuelve el motivo o ''.
 async function _sbPendingForHuman(userId, now, cs) {

@@ -663,6 +663,23 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   const acks = ['gracias genia', 'muchas gracias sofi', 'graciass', 'okk', 'Gracias', 'dale gracias'].filter((x) => sb.ignoreNotAllowed(x, 'Sofi') !== 'ack');
   t('auditoría: un cliente que insulta o está enojado SIEMPRE va a una persona; un "gracias genia" no molesta a nadie', ang.length === 0 && acks.length === 0, { ang, acks });
 
+  // #260w
+  console.log('8) #260w "sí por favor" y "no me acreditó" mirando la charla');
+  const ago = (m) => new Date(Date.now() - m * 60000);
+  t('#260w "si por favor" / "dale pasamelo" son un sí; "no gracias" o una frase larga, no', sb.isYes('si por favor') && sb.isYes('Sí, por favor!') && sb.isYes('dale') && sb.isYes('porfa') && !sb.isYes('no gracias') && !sb.isYes('si pero primero quiero saber cuanto es el minimo para retirar'));
+  res = await run({ msg: mkMsg('si por favor'), lastHuman: { content: '¿Querés que te pase los datos para cargar?', timestamp: ago(2) }, ai: { ok: true, sendCbu: true, reply: '' } });
+  t('#260w le ofrecieron los datos y contesta "si por favor" ⇒ SE MANDA el CBU', res === 'cbu', { res });
+  res = await run({ msg: mkMsg('Por favor'), lastHuman: { content: 'Dame un momento que lo reviso', timestamp: ago(2) }, ai: { ok: true, sendCbu: true, reply: '' } });
+  t('#260w "Por favor" sin que nadie le haya ofrecido los datos ⇒ no se manda (como en el video)', res === 'unknown', { res });
+  res = await run({ msg: mkMsg('si por favor'), lastHuman: { content: 'CBU 0000003100012345678901 ¿lo ves?', metadata: { kind: 'cbu' }, timestamp: ago(2) }, ai: { ok: true, sendCbu: true, reply: '' } });
+  t('#260w si lo último que recibió ya ERA el CBU, no se le manda de nuevo por un "sí"', res === 'unknown', { res });
+  res = await run({ msg: mkMsg('no me acredito la carga'), lastImage: { timestamp: ago(240) }, depAfter: true, deps: [{ amount: 5000, timestamp: ago(200) }], ai: { ok: true, reply: 'Tu carga de $5.000 ya figura acreditada, entró hace 3 horas' } });
+  t('#260w "no me acreditó": mandó el comprobante hace 4 h y DESPUÉS se le acreditó ⇒ contesta con ese dato (aunque pasaron horas), sin cerrar', res === 'ai' && toClient().length === 1 && S.cs.status === 'open' && S.aiArgs.user.money.afterImage.amount === 5000 && /DESPUÉS de eso se le acreditó una carga de \$5\.000/.test(sb.userFactsText(S.aiArgs.user)), { res, m: S.aiArgs && S.aiArgs.user.money });
+  res = await run({ msg: mkMsg('no me acredito la carga'), lastImage: { timestamp: ago(40) }, deps: [{ amount: 5000, timestamp: ago(120) }] });
+  t('#260w "no me acreditó": la carga acreditada es ANTERIOR a su último comprobante ⇒ no hay nada que responder ⇒ persona', res !== 'ai' && S.aiCalls === 0, { res });
+  res = await run({ msg: mkMsg('no me acredito la carga') });
+  t('#260w "no me acreditó" sin comprobante ni carga a la vista ⇒ persona', res === 'complaint' && S.aiCalls === 0);
+
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;
   api._sbOnUserMessage('u1', 'ana', '/cbu', 'text', 'm1'); api._sbOnUserMessage('u1', 'ana', 'x', 'image', 'm1'); api._sbOnUserMessage('u1', 'ana', '🎁 Reembolso reclamado', 'text', 'm1');

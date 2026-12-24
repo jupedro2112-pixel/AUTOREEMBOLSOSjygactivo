@@ -96,6 +96,9 @@ function stablePrompt() {
     '- Si figura ESPERANDO, en revisión, en proceso o con un problema: podés decirle ese estado en una frase, sin prometer cuándo',
     '  sale, y marcá "handoff": true (lo termina una persona).',
     '- Si lo que reclama no figura, no coincide el monto, dice que igual no la ve, o hay dudas: "handoff": true.',
+    '- Si reclama que no se le acreditó: mirá la charla (cuándo mandó el comprobante, qué se le contestó) junto con ESTADO DE SU',
+    '  PLATA. Si después de su comprobante figura una carga acreditada, decíselo con el monto y hace cuánto. Si no ves nada con qué',
+    '  responderle, "handoff": true.',
     '- OJO con confundir cargas: si la acreditada es de hace rato y él habla de una transferencia que hizo DESPUÉS (o de otro monto),',
     '  no es esa: "handoff": true. Esto es solo para cuando pregunta o reclama por una carga o un retiro; si quiere cargar de',
     '  nuevo o tiene otra duda, respondé eso y no le nombres sus cargas anteriores.',
@@ -206,6 +209,8 @@ const PAYOUT_TXT = { pending_review: 'pedido, EN REVISIÓN del equipo (todavía 
 function moneyLines(m) {
   if (!m) return [];
   const L = [];
+  if (m.afterImage) L.push(`- Su último comprobante lo mandó ${agoText(m.lastImageMin)} y DESPUÉS de eso se le acreditó una carga de ${_pesos(m.afterImage.amount)} (${agoText(m.afterImage.min)}): si reclama que no se le acreditó, es esa, ya entró.`);
+  else if (m.lastImageMin != null) L.push(`- Su último comprobante lo mandó ${agoText(m.lastImageMin)} y después de eso NO figura ninguna carga acreditada: si reclama, handoff.`);
   for (const d of (m.deposits || [])) L.push(`- Carga de ${_pesos(d.amount)}: ACREDITADA ${agoText(d.min)}.`);
   for (const c of (m.receipts || [])) L.push(`- Comprobante${c.amount ? ' de ' + _pesos(c.amount) : ''} que mandó ${agoText(c.min)}: ESPERANDO acreditación (todavía no entró; lo revisa el equipo).`);
   if (m.unmatched) L.push('- OJO: en la última hora mandó MÁS comprobantes que cargas se le acreditaron: puede haber una transferencia sin acreditar. Si reclama una carga, handoff.');
@@ -342,6 +347,8 @@ const CBU_LOAD_INTENT_RE = /\b(quiero|kiero|quisiera|voy a|necesito|para) (carga
 const CBU_HARD_BLOCK_RE = /retir|cobr|\bpag(an|uen|ame|aron)\b|premio|\bgan(e|o|aste)\b|me (toco|salio)|\b(mi|mis|te paso|este es|aca va)\b.{0,14}\b(cbu|cvu|alias)\b|\d{10,}/;
 // #260t Cuando es la IA la que pide mandar el CBU: lo que escribió el cliente tiene que hablar de cargar / transferir / la cuenta.
 // ("Por favor", "Mail mail", "dale" no piden nada: en el video el bot mandaba el CBU igual.)
+// #260w Un "sí" corto ("si por favor", "dale", "pasamelo"): solo sirve si lo último que se le escribió le ofrecía los datos.
+function isYes(text) { const t = _norm(text).replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim(); return t.split(' ').length <= 6 && /^(si+|sip|se|dale+|ok\w*|bueno|buenisimo|claro|obvio|por favor|porfa\w*|pasa\w*|manda\w*|quiero|ya|listo|de una)\b/.test(t) && !/\bno\b/.test(t); }
 function cbuAskLike(text) { return /\b(cbu|cvu|alias|c[ra]{1,2}g\w*|recarg\w*|depo\w*|t[ra]{1,2}n?sf\w*|tansf\w*|datos?|cuenta|fichas?|plata|mand\w+|envi\w+|poner|pongo|meter|meto|pag\w+|jugar|mp|mercado|pasame\w*|pasalo|pasa)\b/.test(_norm(text)); }
 // ¿Por qué este mensaje NO puede marcarse "fuera de tema"? 'ack' = un gracias / ok (no se contesta nada); 'person' = lo ve una persona.
 const ACK_WORDS = new Set('gracias grasias muchas muchisimas mil ok oka okey okay okis dale listo bueno buenisimo perfecto genial joya barbaro excelente si sii bien todo de nada igualmente saludos chau abrazo bendiciones vale ya esta entendido'.split(' '));
@@ -813,6 +820,6 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
+  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

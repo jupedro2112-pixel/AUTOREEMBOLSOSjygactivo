@@ -1967,3 +1967,6 @@ acreditada en los últimos 30 min o retiro pagado en el último día.
 `_sbRun` usa `stateEx` (no `soft`) y exige tema: `depFresh` + habla de carga, o `payFresh` + habla de retiro, sin palabras de
 premio / bono / "otra". Las lecturas de `Transaction` deposit del bot excluyen `metadata.source:'payout_refund'`.
 
+**#260w.** `money.lastImageMin` / `money.afterImage`; `depFresh = !unmatched && (hay imagen en 24 h ? hay carga posterior a ella :
+carga de ≤ 30 min)`. `send_cbu` de la IA pasa si `cbuAskLike(text)` o (`isYes(text)` y `_sbOfferedData(userId, msg)`).
+

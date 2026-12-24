@@ -907,11 +907,13 @@
                         <div class="cbu-form" id="knownSenderForm" style="display:none;">
                             <p style="color:#aaa;font-size:12px;line-height:1.5;margin:0 0 10px;">
                                 Entra una transferencia de alguien que <b>ya cargó antes con comprobante</b> y hay <b>un solo cliente posible</b>: al minuto se le carga sola. Ante cualquier duda queda en la bandeja, como siempre.<br>
-                                <b>👀 Modo aviso</b>: no carga nada; deja una nota interna diciendo a quién se lo habría cargado.
+                                <b>👀 Modo aviso</b>: no carga nada; deja una nota interna diciendo a quién se lo habría cargado.<br>
+                                <b>🧾 Esperar el comprobante</b>: la transferencia reconocida queda esperando y se le carga <b>recién cuando ese cliente manda el comprobante</b>, aunque la foto se lea mal o haya mandado uno viejo. Así no le llega la carga antes de mandarlo. Una foto cualquiera, o el comprobante de otro cliente, no la carga.<br>
+                                <b>⚡ Cargar de verdad</b>: se le carga sola al minuto, sin esperar ninguna foto.
                             </p>
                             <div id="knownSenderStats" style="font-size:12.5px;line-height:1.6;margin-bottom:10px;"></div>
                             <div style="display:flex;flex-direction:column;gap:10px;">
-                                <select id="knownMode" style="width:auto;align-self:flex-start;"><option value="shadow">👀 Modo aviso (no carga)</option><option value="auto">⚡ Cargar de verdad</option></select>
+                                <select id="knownMode" style="width:auto;align-self:flex-start;"><option value="shadow">👀 Modo aviso (no carga)</option><option value="receipt">🧾 Esperar el comprobante (carga cuando lo manda, aunque se lea mal)</option><option value="auto">⚡ Cargar de verdad (sin esperar el comprobante)</option></select>
                                 <label style="margin:0;">Hasta cuánto se carga sola ($) <input type="number" id="knownMax" min="1000" max="10000000" step="1000" style="width:150px;"></label>
                                 <label style="margin:0;display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="knownName" style="width:auto;"> Aceptar también cuando solo coincide el NOMBRE (menos seguro: puede haber dos personas con el mismo nombre)</label>
                                 <label style="margin:0;display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="knownSole" style="width:auto;"> Ninguna otra app usa estas cuentas de banco (no exigir el registro compartido)</label>

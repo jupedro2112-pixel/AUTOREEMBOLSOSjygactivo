@@ -74,6 +74,8 @@ const comprobanteSchema = new mongoose.Schema({
     default: 'none',
     index: true
   },
+  looksReceipt: { type: Boolean }, // #252b: parece un comprobante pero no se pudo leer (solo en status 'not_comprobante')
+  knownUsedFor: { type: String, default: null }, // #252b: movementId de la transferencia de cliente conocido que esta foto disparó
   dniCbuAcct: { type: String }, // #244: a cuál cuenta ESPECIAL fue ('s1'…'s3'); solo con bankMatchStatus 'special_cbu' (sin default)
   dniCbuCbu: { type: String },  // #244: el CBU de esa cuenta (manda sobre la clave: las filas del panel se pueden reordenar)
   matchedMovementId: { type: String, default: null }, // movementId de BankMovement matcheado

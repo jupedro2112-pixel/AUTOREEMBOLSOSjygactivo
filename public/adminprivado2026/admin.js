@@ -17034,6 +17034,7 @@ async function loadKnownSender() {
 async function saveKnownSender() {
     const body = { mode: document.getElementById('knownMode').value, maxAmount: Number(document.getElementById('knownMax').value), allowName: document.getElementById('knownName').checked, soleApp: document.getElementById('knownSole').checked };
     if (body.mode === 'auto' && !confirm('Se va a acreditar plata SIN comprobante, hasta $' + body.maxAmount.toLocaleString('es-AR') + ' por transferencia. ¿Confirmás?')) return;
+    if (body.mode === 'receipt' && !confirm('A un cliente conocido se le va a acreditar su transferencia (hasta $' + body.maxAmount.toLocaleString('es-AR') + ') cuando mande un comprobante, aunque no se pueda leer o sea uno viejo. ¿Confirmás?')) return;
     const btn = document.getElementById('knownSaveBtn'); btn.disabled = true;
     try {
         const r = await authFetch('/api/admin/known-sender', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

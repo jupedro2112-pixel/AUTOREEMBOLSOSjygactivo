@@ -1655,7 +1655,10 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     // #250: solo con la función prendida se le pregunta a la IA si la imagen PARECE un comprobante aunque no se llegue a leer.
     let _askOn = false;
     try { _askOn = await featureFlags.isOn('receiptAsk'); } catch (_) { _askOn = false; }
-    const result = await comprobanteAi.analyzeComprobante(content, (_dcCfg || _askOn) ? { payerDoc: !!_dcCfg, looksReceipt: _askOn } : undefined);
+    // #252b modo "esperar el comprobante": también hace falta saber si la foto PARECE un comprobante aunque no se lea
+    let _kwOn = false;
+    try { _kwOn = (await featureFlags.isOn('knownSender')) && (await _knownCfg()).mode === 'receipt'; } catch (_) { _kwOn = false; }
+    const result = await comprobanteAi.analyzeComprobante(content, (_dcCfg || _askOn || _kwOn) ? { payerDoc: !!_dcCfg, looksReceipt: _askOn || _kwOn } : undefined);
 
     // La IA no pudo analizar (error técnico): registrar y salir en silencio.
     if (!result.ok) {
@@ -1676,10 +1679,11 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
         await Comprobante.create({
           id: uuidv4(), userId, username, messageId,
           isComprobante: false, aiConfidence: result.confidence || 0,
-          status: 'not_comprobante', rawText: result.rawText || null,
+          status: 'not_comprobante', rawText: result.rawText || null, looksReceipt: result.looksReceipt === true,
           model: result.model, createdAt: new Date()
         });
       } catch (_) {}
+      if (_kwOn && result.looksReceipt) _knownOnReceipt(userId, username, messageId).catch(() => {}); // #252b: parece un comprobante pero no se lee
       if (_askOn && result.looksReceipt) _receiptAskMaybe({ userId, username, messageId, compId: null, missing: ['los datos de la transferencia'] }); // #250: es un comprobante, pero no se lee
       return;
     }
@@ -1799,6 +1803,7 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
       } catch (_) {}
       // #250: volvió a mandar la MISMA imagen incompleta (y esa transferencia no se cargó): corre el pedido siguiente.
       if (_askOn && sameUser && _receiptMissing(base).length) _receiptAskMaybe({ userId, username, messageId, compId: original.id, missing: _receiptMissing(base), soft: !!(base.amount && opKey), depositSince: original.createdAt });
+      if (_kwOn && sameUser) _knownOnReceipt(userId, username, messageId).catch(() => {}); // #252b: mandó un comprobante suyo viejo
       if (sameUser) {
         // Reenvío inmediato (mismo cliente, < 10 min): casi siempre es el doble
         // toque / "no me contestaron, lo mando de nuevo" — no un intento de
@@ -1860,7 +1865,8 @@ async function analyzeComprobanteFromMessage({ userId, username, content, messag
     _sharedReceiptCheck(base); // #251: ¿el mismo comprobante está en otra app? (sin esperar; apagado no hace nada)
     if (_dcSpecial) return; // #242: destino = CBU especial ⇒ no hay nada que matchear en el banco con API
     // Banco automático: si fue al CBU con API, intentar matchear + cargar.
-    hgcashMatchFromComprobante({ ...base, status }).catch(() => {});
+    hgcashMatchFromComprobante({ ...base, status }).catch(() => {})
+      .then(() => { if (_kwOn) return _knownOnReceipt(userId, username, messageId); }).catch(() => {}); // #252b: si ese comprobante no encontró su transferencia
     if (_askOn) _receiptAskMaybe({ userId, username, messageId, compId: base.id, missing: _receiptMissing(base), soft: !!(base.amount && opKey) }); // #250 (espera adentro: si entra la carga, no escribe)
   } catch (e) {
     // Defensa total: este análisis NUNCA debe romper nada del chat.
@@ -3809,7 +3815,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     } catch (_) {}
     await _emitAdminOnlyChatNote(user.id, user.username, assign
       ? `🏦 ✅ CARGA ASIGNADA desde la bandeja del banco por ${agentLabel} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`
-      : `🏦 ✅ CARGA AUTOMÁTICA ${_bk}${known ? ` SIN COMPROBANTE (cliente conocido: ${known.how})` : ''} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`);
+      : `🏦 ✅ CARGA AUTOMÁTICA ${_bk}${known ? (known.receipt ? ` — cliente conocido (${known.how}): mandó un comprobante que no se pudo leer o no era el de esta transferencia` : ` SIN COMPROBANTE (cliente conocido: ${known.how})`) : ''} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`);
     _emitHgcashUpdate('cargado', movement.movementId);
     logger.info(`[hgcash] ${assign ? 'carga asignada por ' + agentLabel : 'auto-carga'} OK user=${user.username} amount=$${amount} movement=${movement.movementId}`);
     return { ok: true, txId };
@@ -30625,7 +30631,8 @@ app.post('/api/admin/shared-ledger/release', authMiddleware, adminMiddleware, as
 // ===== #252 CARGA SIN COMPROBANTE =====
 // Pedido del dueño (2026-12-16): entra una transferencia de alguien que ya cargó antes con comprobante ⇒ cargarla sola, sin esperar
 // que mande otro. Llave `knownSender` (COMANDOS), APAGADA de fábrica; `Config['knownSender']`: mode 'shadow' (de fábrica: NO carga,
-// solo anota a quién se lo habría cargado) | 'auto', maxAmount, allowName, soleApp.
+// solo anota a quién se lo habría cargado) | 'receipt' (#252b: la carga recién cuando ESE cliente manda un comprobante, aunque se lea
+// mal o sea uno viejo) | 'auto', maxAmount, allowName, soleApp.
 // ES PLATA SIN COMPROBANTE: ante cualquier duda no carga y queda en la bandeja, como siempre. No aflojar estas reglas sin el dueño:
 //   · UN solo cliente posible: si ese titular (CUIT, CBU o nombre) tocó dos usuarios, no.
 //   · Se aprende SOLO de cargas automáticas hechas con comprobante (nunca de una asignada a mano ni de otra sin comprobante).
@@ -30638,12 +30645,14 @@ const KNOWN_WAIT_MS = 60 * 1000;          // espera por si el cliente manda el c
 const KNOWN_MAX_AGE_MS = 30 * 60 * 1000;  // más vieja que esto no se carga sola
 const KNOWN_MAX_BANK_AGE_MS = 6 * 3600 * 1000; // fecha del BANCO (la de hgcash viene corrida 3 h): un aviso atrasado puede ser plata ya cargada a mano
 const KNOWN_APP_ALIVE_MS = 5 * 60 * 1000;
+const KNOWN_RECEIPT_WAIT_MS = 2 * 3600 * 1000;   // #252b: cuánto espera la foto del cliente una transferencia reconocida
+const KNOWN_RECEIPT_BEFORE_MS = 15 * 60 * 1000;  // …y cuánto ANTES de la transferencia pudo haberla mandado
 // Nombres de empresas, billeteras y recaudadoras: por esa cuenta transfieren muchas personas distintas.
 const KNOWN_COMPANY_RE = /(^| )(SA|S A|SAU|S A U|SRL|S R L|SAS|S A S|SCA|SACI|SACIF|SACIFIA|LTDA|COOP|COOPERATIVA|MUTUAL|FUNDACION|ASOCIACION|BANCO|BILLETERA|COBROS|COBRANZAS|PAGO|PAGOS|RECAUDADORA|RECAUDACIONES|DIGITALES|SERVICIOS|MERCADO PAGO|MERCADO LIBRE|MERCADOPAGO|MERCADOLIBRE|FINTECH|WALLET|EXCHANGE)( |$)/;
 const KNOWN_MEMORY_MS = 180 * 24 * 3600 * 1000;
 async function _knownCfg() {
   const c = (await getConfig(KNOWN_KEY, null)) || {}, max = Number(c.maxAmount);
-  return { mode: c.mode === 'auto' ? 'auto' : 'shadow', maxAmount: max >= 1000 && max <= 10000000 ? max : KNOWN_DEFAULTS.maxAmount, allowName: c.allowName === true, soleApp: c.soleApp === true };
+  return { mode: c.mode === 'auto' ? 'auto' : (c.mode === 'receipt' ? 'receipt' : 'shadow'), maxAmount: max >= 1000 && max <= 10000000 ? max : KNOWN_DEFAULTS.maxAmount, allowName: c.allowName === true, soleApp: c.soleApp === true };
 }
 // CUIT de una PERSONA informado por el banco (el de una empresa o billetera identifica a miles de clientes).
 function _knownCuit(m) {
@@ -30707,37 +30716,54 @@ async function _knownOne(m0, kc) {
   if (!d.ok) return save({ ok: false, why: d.why });
   const base = { ok: true, userId: d.user.id, username: d.user.username, basis: d.basis };
   const amt = `$${Number(m.amount).toLocaleString('es-AR')}`, how = { cuit: 'mismo CUIT/CUIL', cbu: 'misma cuenta bancaria', nombre: 'solo por el nombre' }[d.basis];
-  // ¿Por qué no cargarla de verdad? (en modo aviso se anota igual: sirve para decidir)
-  let stop = null;
-  if (Number(m.amount) > kc.maxAmount) stop = `supera el tope de $${kc.maxAmount.toLocaleString('es-AR')}`;
-  else if (d.basis === 'nombre' && !kc.allowName) stop = 'solo coincide por el nombre';
-  else if (cfg.mode !== 'auto') stop = 'el banco está en modo sombra';
-  else if (!kc.soleApp) {
-    const sm = await _sharedMode(), app = _sharedApp(), bf = (await getConfig(SHARED_BACKFILL_KEY, null)) || {};
-    if (sm !== 'block' || !app || !bf.done) stop = 'el registro compartido no está frenando duplicados';
-    else {
-      const co = sharedLedger.normCoelsa(m.coelsaCode);
-      const [el, ap, rc] = await Promise.all([sharedLedger.peopleElsewhere(app, _sharedPeople(m)), sharedLedger.apps(), co ? sharedLedger.receiptElsewhere(app, 'c:' + co) : {}]);
-      const others = (ap.rows || []).filter((a) => a._id !== app);
-      if (el.unavailable || ap.unavailable || rc.unavailable) stop = 'el registro compartido no contesta';
-      else if (!others.length) stop = 'todavía no hay otra app conectada al registro compartido';
-      else if (others.some((a) => a.mode !== 'block' || !a.at || Date.now() - new Date(a.at).getTime() > KNOWN_APP_ALIVE_MS)) stop = 'otra app del registro compartido está desconectada o no está frenando';
-      else if (rc.elsewhere) stop = 'ese comprobante lo mandaron en otra app';
-      else if (others.some((a) => !a.ready)) stop = 'otra app todavía está cargando su historial en el registro compartido';
-      else if (el.apps.length) stop = 'esta persona también carga en otra app';
-    }
-  }
-  if (kc.mode !== 'auto' || stop) {
+  const stop = await _knownStop(m, d, kc, cfg);
+  if (kc.mode === 'shadow' || stop) {
     await save(Object.assign(base, { mode: 'aviso', stop }));
-    await _emitAdminOnlyChatNote(d.user.id, d.user.username, kc.mode !== 'auto'
+    await _emitAdminOnlyChatNote(d.user.id, d.user.username, kc.mode === 'shadow'
       ? `⚡ MODO AVISO — entró una transferencia de ${amt} de ${m.fromName}. Se le habría cargado sola a este cliente (${how})${stop ? `, pero se frenaba: ${stop}` : ''}. NO se cargó: esperá el comprobante como siempre.`
       : `⚡ Entró una transferencia de ${amt} de ${m.fromName} que parece de este cliente (${how}). NO se cargó sola: ${stop}. Esperá el comprobante o asignala desde la bandeja.`);
     return;
   }
+  // #252b "Esperar el comprobante": no se carga hasta que ESTE cliente mande una foto de comprobante (aunque no se lea o sea vieja).
+  if (kc.mode === 'receipt') {
+    const img = await _knownFindImage(d.user.id, m);
+    if (!img) {
+      await save(Object.assign(base, { mode: 'espera' }));
+      await _emitAdminOnlyChatNote(d.user.id, d.user.username, `⚡ ⏳ Entró una transferencia de ${amt} de ${m.fromName} que es de este cliente (${how}). Se le carga sola apenas mande el comprobante, aunque se lea mal. Si no lo manda, asignala desde la bandeja.`);
+      return;
+    }
+    if (!(await _knownTakeImage(img, m))) return save(Object.assign(base, { mode: 'espera' }));
+    return _knownFire(m, d, how, save, base, cfg, img);
+  }
+  return _knownFire(m, d, how, save, base, cfg, null);
+}
+// ¿Por qué NO cargarla de verdad? (texto para la nota) — null = se puede.
+async function _knownStop(m, d, kc, cfg) {
+  if (Number(m.amount) > kc.maxAmount) return `supera el tope de $${kc.maxAmount.toLocaleString('es-AR')}`;
+  if (d.basis === 'nombre' && !kc.allowName) return 'solo coincide por el nombre';
+  if (cfg.mode !== 'auto') return 'el banco está en modo sombra';
+  if (kc.soleApp) return null;
+  const sm = await _sharedMode(), app = _sharedApp(), bf = (await getConfig(SHARED_BACKFILL_KEY, null)) || {};
+  if (sm !== 'block' || !app || !bf.done) return 'el registro compartido no está frenando duplicados';
+  const co = sharedLedger.normCoelsa(m.coelsaCode);
+  const [el, ap, rc] = await Promise.all([sharedLedger.peopleElsewhere(app, _sharedPeople(m)), sharedLedger.apps(), co ? sharedLedger.receiptElsewhere(app, 'c:' + co) : {}]);
+  const others = (ap.rows || []).filter((a) => a._id !== app);
+  if (el.unavailable || ap.unavailable || rc.unavailable) return 'el registro compartido no contesta';
+  if (!others.length) return 'todavía no hay otra app conectada al registro compartido';
+  if (others.some((a) => a.mode !== 'block' || !a.at || Date.now() - new Date(a.at).getTime() > KNOWN_APP_ALIVE_MS)) return 'otra app del registro compartido está desconectada o no está frenando';
+  if (rc.elsewhere) return 'ese comprobante lo mandaron en otra app';
+  if (others.some((a) => !a.ready)) return 'otra app todavía está cargando su historial en el registro compartido';
+  if (el.apps.length) return 'esta persona también carga en otra app';
+  return null;
+}
+// La carga en sí (modo 'auto', o modo 'receipt' con la foto `img` que la disparó).
+async function _knownFire(m, d, how, save, base, cfg, img) {
+  const amt = `$${Number(m.amount).toLocaleString('es-AR')}`;
+  const back = async () => { if (img) await Comprobante.updateOne({ id: img.id, knownUsedFor: m.movementId }, { $set: { knownUsedFor: null } }).catch(() => {}); };
   // La llave se relee sin memoria: apagarla frena en el momento.
-  if (!(await featureFlags.isOnFresh('knownSender'))) return save({ ok: false, why: 'función apagada' });
-  await save(Object.assign(base, { mode: 'auto' }));
-  const r = await hgcashAutoCarga({ movement: m, comprobante: null, mode: 'auto', known: { user: d.user, how } });
+  if (!(await featureFlags.isOnFresh('knownSender'))) { await back(); return save({ ok: false, why: 'función apagada' }); }
+  await save(Object.assign({}, base, { mode: 'auto' }, img ? { via: 'comprobante', trigger: img.id } : {}));
+  const r = await hgcashAutoCarga({ movement: m, comprobante: null, mode: 'auto', known: { user: d.user, how, receipt: !!img } });
   if (r && r.ok) { // el comprobante pudo llegar mientras se acreditaba: se ata acá
     const late = await Comprobante.find({ isComprobante: true, autoCharged: { $ne: true }, createdAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) }, bankMatchStatus: { $in: ['none', 'pending'] } }).sort({ createdAt: -1 }).limit(100).lean();
     for (const c of late) if (_comprobanteMatchesMovement(c, m, cfg)) { await _knownLateReceipt(c, cfg); break; }
@@ -30745,8 +30771,62 @@ async function _knownOne(m0, kc) {
   if (r && !r.ok) {
     logger.warn(`[known] ${m.movementId} ${amt} a ${d.user.username}: ${r.reason}`);
     // No se movió nada y volvió a 'pending': que el próximo ciclo la mire de nuevo (hasta KNOWN_MAX_AGE_MS).
-    if (['migrating', 'deposit_failed'].includes(r.reason)) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $unset: { noReceipt: 1 } });
+    if (['migrating', 'deposit_failed'].includes(r.reason)) {
+      if (img) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera', retry: img.id }) } }); // se reintenta sola con la misma foto
+      else await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $unset: { noReceipt: 1 } });
+    }
   }
+}
+// ── #252b: fotos que sirven de "sí, transferí" ──
+// Una foto de ESE cliente, sin usar para otra transferencia: un comprobante que no encontró la suya, uno propio repetido (viejo),
+// o una imagen que parece un comprobante pero no se pudo leer. Nunca una foto cualquiera, ni el comprobante de otro cliente.
+function _knownImageQuery(userId, since) {
+  return { userId, createdAt: { $gte: since }, knownUsedFor: null, $or: [
+    { isComprobante: true, status: { $in: ['unique', 'no_key'] }, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['none', 'pending', null] } },
+    { status: 'duplicate', duplicateOfUserId: userId },
+    { status: 'not_comprobante', looksReceipt: true }] };
+}
+async function _knownFindImage(userId, m) {
+  const since = new Date(new Date(m.createdAt || Date.now()).getTime() - KNOWN_RECEIPT_BEFORE_MS);
+  return Comprobante.findOne(_knownImageQuery(userId, since)).sort({ createdAt: -1 }).lean();
+}
+// Una foto dispara UNA sola transferencia (reserva atómica).
+async function _knownTakeImage(img, m) {
+  const u = await Comprobante.updateOne({ id: img.id, knownUsedFor: null }, { $set: { knownUsedFor: m.movementId } });
+  return !!(u && u.modifiedCount);
+}
+// Llegó una foto del cliente y no sirvió para cargar por el camino de siempre: ¿tiene una transferencia reconocida esperándola?
+async function _knownOnReceipt(userId, username, messageId) {
+  if (!(await featureFlags.isOn('knownSender'))) return;
+  const kc = await _knownCfg(); if (kc.mode !== 'receipt') return;
+  const img = await Comprobante.findOne(Object.assign(_knownImageQuery(userId, new Date(Date.now() - 10 * 60 * 1000)), { messageId })).lean();
+  if (!img) return; // ya cargó por el camino normal, es de otro cliente, o no parece un comprobante
+  const wait = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', 'noReceipt.ok': true, 'noReceipt.mode': 'espera', 'noReceipt.userId': userId, createdAt: { $gte: new Date(Date.now() - KNOWN_RECEIPT_WAIT_MS) } }).sort({ createdAt: 1 }).limit(20).lean();
+  if (!wait.length) return;
+  // si la foto se leyó y trae un monto que coincide con una de las que esperan, esa; si no, la más vieja
+  const m0 = wait.find((x) => img.amount && _amountsEqual(x.amount, img.amount)) || wait[0];
+  await _knownFromWait(m0, kc, img);
+}
+// Carga una transferencia que estaba esperando la foto. Todo se vuelve a revisar: pudo cambiar algo mientras esperaba.
+async function _knownFromWait(m0, kc, img) {
+  const got = await BankMovement.updateOne({ movementId: m0.movementId, matchStatus: 'pending', 'noReceipt.mode': 'espera' }, { $set: { 'noReceipt.mode': 'evaluando', 'noReceipt.at': new Date() } });
+  if (!got || !got.modifiedCount) return;
+  const save = (x) => BankMovement.updateOne({ movementId: m0.movementId }, { $set: { noReceipt: Object.assign({ at: new Date() }, x) } });
+  const m = await BankMovement.findOne({ movementId: m0.movementId }).lean(); if (!m) return;
+  const cfg = await _bankCfgForMovement(m);
+  const keep = { ok: true, userId: m0.noReceipt.userId, username: m0.noReceipt.username, basis: m0.noReceipt.basis };
+  if (!cfg.enabled || !_statusAccredited(m.status, cfg) || _hgMovementAutoOff(m) || m.sharedTakenBy) return save({ ok: false, why: 'cambió el estado de la transferencia mientras esperaba el comprobante' });
+  const d = await _knownDecide(m);
+  if (!d.ok || String(d.user.id) !== String(keep.userId)) return save({ ok: false, why: d.ok ? 'ya no es de ese cliente' : d.why });
+  const how = { cuit: 'mismo CUIT/CUIL', cbu: 'misma cuenta bancaria', nombre: 'solo por el nombre' }[d.basis];
+  const stop = await _knownStop(m, d, kc, cfg);
+  if (stop) {
+    await save(Object.assign(keep, { mode: 'aviso', stop }));
+    await _emitAdminOnlyChatNote(d.user.id, d.user.username, `⚡ El cliente mandó el comprobante, pero la transferencia de $${Number(m.amount).toLocaleString('es-AR')} NO se cargó sola: ${stop}. Asignala desde la bandeja.`);
+    return;
+  }
+  if (!(await _knownTakeImage(img, m))) return save(Object.assign(keep, { mode: 'espera' })); // esa foto ya disparó otra
+  return _knownFire(m, d, how, save, Object.assign(keep, { basis: d.basis }), cfg, img);
 }
 let _knownBusy = false;
 async function _knownTick() {
@@ -30756,6 +30836,20 @@ async function _knownTick() {
     const kc = await _knownCfg(), now = Date.now();
     const rows = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', noReceipt: null, createdAt: { $gte: new Date(now - KNOWN_MAX_AGE_MS), $lte: new Date(now - KNOWN_WAIT_MS) } }).sort({ createdAt: 1 }).limit(300).select('movementId').lean();
     for (const m of rows) { try { await _knownOne(m, kc); } catch (e) { logger.warn(`[known] ${m.movementId}: ${e.message}`); } }
+    // #252b: las que esperan la foto — un reintento pendiente (la plataforma falló) o una foto que llegó justo antes de quedar en espera
+    if (kc.mode === 'receipt') {
+      const wait = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', 'noReceipt.ok': true, 'noReceipt.mode': 'espera', createdAt: { $gte: new Date(now - KNOWN_RECEIPT_WAIT_MS) } }).sort({ createdAt: 1 }).limit(200).lean();
+      for (const m of wait) {
+        try {
+          const nr = m.noReceipt || {};
+          const img = nr.retry ? await Comprobante.findOne({ id: nr.retry }).lean() : await _knownFindImage(nr.userId, m);
+          if (!img) continue;
+          if (nr.retry && img.knownUsedFor === m.movementId) await Comprobante.updateOne({ id: img.id, knownUsedFor: m.movementId }, { $set: { knownUsedFor: null } });
+          else if (img.knownUsedFor) continue;
+          await _knownFromWait(m, kc, Object.assign({}, img, { knownUsedFor: null }));
+        } catch (e) { logger.warn(`[known] espera ${m.movementId}: ${e.message}`); }
+      }
+    }
   } catch (e) { logger.warn(`[known] ciclo: ${e.message}`); }
   finally { _knownBusy = false; }
 }
@@ -30810,10 +30904,10 @@ app.post('/api/admin/known-sender', authMiddleware, adminMiddleware, async (req,
   try {
     if (!_isGeneralAdminReq(req)) return res.status(403).json({ error: 'Solo el administrador general.' });
     const b = req.body || {}, max = Number(b.maxAmount);
-    if (b.mode !== 'shadow' && b.mode !== 'auto') return res.status(400).json({ error: 'Modo inválido.' });
+    if (!['shadow', 'receipt', 'auto'].includes(b.mode)) return res.status(400).json({ error: 'Modo inválido.' });
     if (!(max >= 1000 && max <= 10000000)) return res.status(400).json({ error: 'El tope tiene que ser de $1.000 a $10.000.000.' });
     const bf = (await getConfig(SHARED_BACKFILL_KEY, null)) || {};
-    if (b.mode === 'auto' && b.soleApp !== true && ((await _sharedMode()) !== 'block' || !bf.done)) return res.status(400).json({ error: 'Para cargar de verdad, primero el 🔗 Registro compartido tiene que estar en modo FRENAR y terminar de leer el historial (o marcá que ninguna otra app usa estas cuentas).' });
+    if (b.mode !== 'shadow' && b.soleApp !== true && ((await _sharedMode()) !== 'block' || !bf.done)) return res.status(400).json({ error: 'Para cargar de verdad, primero el 🔗 Registro compartido tiene que estar en modo FRENAR y terminar de leer el historial (o marcá que ninguna otra app usa estas cuentas).' });
     const cfg = { mode: b.mode, maxAmount: Math.round(max), allowName: b.allowName === true, soleApp: b.soleApp === true, by: req.user.username, at: new Date() };
     if (!(await setConfig(KNOWN_KEY, cfg))) return res.status(500).json({ error: 'No se pudo guardar. Probá de nuevo.' });
     logger.info(`[known] ${req.user.username}: ${JSON.stringify(cfg)}`);

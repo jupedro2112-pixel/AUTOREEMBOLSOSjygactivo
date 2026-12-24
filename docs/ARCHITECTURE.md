@@ -1993,3 +1993,8 @@ que afirman). `mastered` usa `_answerRel` (`same` / `conflict` / `other`) y, par
 verbal, por cláusula) y `ASSERT_BARE_RE` con `_ctxState(clientText)`. `stateBacked(reply, user, clientText, claim)` usa cargas de
 ≤ 6 h y retiros pagados de ≤ 48 h. `mastered` → `_sameAsk` (palabras de contenido) + `_answerRel` (`same` / `conflict` / `other`).
 
+**#252b (§21) — modo `receipt` de la carga a clientes conocidos.** `knownSender.mode`: `shadow` | `receipt` | `auto`. En `receipt` la
+transferencia reconocida queda `noReceipt.mode:'espera'` hasta que ese cliente manda una foto válida (`_knownImageQuery`); entonces
+`_knownFromWait` revisa todo de nuevo y carga por `_knownFire` → `hgcashAutoCarga({ known: { receipt:true } })`. Campos nuevos:
+`Comprobante.looksReceipt`, `Comprobante.knownUsedFor`; `BankMovement.noReceipt.{mode:'espera'|'evaluando', via, trigger, retry}`.
+

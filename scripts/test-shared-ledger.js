@@ -78,7 +78,7 @@ function mkApp(name, over) {
     _dniCbuLearnFromMovement: async () => { W.learned = true; }, _alertMoneyAmbiguous: async () => { W.amb = (W.amb || 0) + 1; },
     app: { get: (p, ...h) => { W.routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { W.routes['POST ' + p] = h[h.length - 1]; } } };
   const scope = new Proxy(env, { has: (o, k) => k !== 'arguments' && typeof k === 'string', get: (o, k) => (k === Symbol.unscopables ? undefined : (k in o ? o[k] : (o[k] = stub()))) });
-  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + DEP + '\nreturn { _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _knownTick, _knownDecide, _knownLateReceipt, _knownStats, hgcashAutoCarga }; }')(scope); W.env = env;
+  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + DEP + '\nreturn { _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _knownTick, _knownDecide, _knownLateReceipt, _knownStats, _knownOnReceipt, hgcashAutoCarga }; }')(scope); W.env = env;
   W.call = async (route, body, role) => { const out = { code: 200 }; const res = { headersSent: false, status(c) { out.code = c; return res; }, json(j) { out.j = j; res.headersSent = true; return res; } }; await W.routes[route]({ body: body || {}, query: {}, params: {}, user: { role: role || 'admin', username: 'cajero', userId: 'a' } }, res); return out; };
   W.load = (m, comp) => { if (!W.mov.rows.some((x) => x.movementId === m.movementId)) W.mov.rows.push({ ...m }); return W.F.hgcashAutoCarga({ movement: m, comprobante: comp || null, mode: 'auto', assign: comp ? null : { user: W.user.rows[0], agent: 'cajero' } }); };
   W.m = (id) => W.mov.rows.find((x) => x.movementId === id);
@@ -238,6 +238,46 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   await no('M8: un cajero la está cargando a mano', [old('o1')], null, null, (x) => { Object.assign(x.user.rows[0], { manualChargeAt: new Date(), manualChargeAmount: 5000 }); });
   await no('M9: el comprobante lo mandaron en otra app', [old('o1')], null, null, async (x, y) => { await y.F._sharedReceiptCheck({ coelsaCode: N.coelsaCode, userId: 'u2', username: 'otro2' }); });
   w = await K([old('o1')]); r = await w.F._knownLateReceipt({ ...comp, id: 'c9', coelsaCode: 'ZZZZZZZZZZZZZZZZZZZZZ1' }, w.hg); t('B4: comprobante con otro COELSA ⇒ no se ata, se avisa', r === false && !w.n.matchedComprobanteId && /otro código/.test(w.notes.join()));
+  // ── #252b modo "esperar el comprobante" ──
+  const RC = { mode: 'receipt', maxAmount: 50000 };
+  const foto = (o) => Object.assign({ id: 'f' + Math.random(), userId: 'u1', username: 'juan1', messageId: 'msg1', createdAt: new Date(), knownUsedFor: null }, o);
+  const ilegible = (o) => foto(Object.assign({ isComprobante: false, status: 'not_comprobante', looksReceipt: true }, o));
+  w = await K([old('o1')], null, RC);
+  t('#252b esperar comprobante: la transferencia reconocida NO se carga sola; queda esperando con una nota', w.paid.length === 0 && w.n.matchStatus === 'pending' && w.n.noReceipt.mode === 'espera' && /apenas mande el comprobante/.test(w.notes.join()), [w.n, w.notes]);
+  await w.F._knownTick(); t('#252b …y sigue esperando en los ciclos siguientes', w.paid.length === 0 && w.n.noReceipt.mode === 'espera');
+  w.comp.rows.push(foto({ isComprobante: false, status: 'not_comprobante', looksReceipt: false, messageId: 'selfie' })); await w.F._knownOnReceipt('u1', 'juan1', 'selfie');
+  t('#252b una foto cualquiera (no parece un comprobante) NO la carga', w.paid.length === 0);
+  w.comp.rows.push(ilegible({ userId: 'u2', username: 'otro2', messageId: 'ajena' })); await w.F._knownOnReceipt('u2', 'otro2', 'ajena');
+  t('#252b la foto de OTRO cliente no la carga', w.paid.length === 0);
+  w.comp.rows.push(ilegible({ messageId: 'mal' })); await w.F._knownOnReceipt('u1', 'juan1', 'mal');
+  t('#252b manda un comprobante que no se puede leer ⇒ se le carga (una vez), como cliente conocido', w.paid.length === 1 && w.paid[0][0] === 'juan1' && w.n.matchStatus === 'auto_charged' && w.n.chargeSource === 'auto_known' && w.n.noReceipt.via === 'comprobante' && /mandó un comprobante que no se pudo leer/.test(w.notes.join()), [w.n, w.notes]);
+  await w.F._knownOnReceipt('u1', 'juan1', 'mal'); await w.F._knownTick(); t('#252b …y la misma foto no carga dos veces', w.paid.length === 1);
+  w = await K([old('o1')], null, RC); w.comp.rows.push(foto({ isComprobante: true, status: 'duplicate', duplicateOfUserId: 'u1', amount: 9999, originHolder: 'Juan Perez', messageId: 'viejo' })); await w.F._knownOnReceipt('u1', 'juan1', 'viejo');
+  t('#252b manda un comprobante VIEJO suyo (repetido) ⇒ se le carga la transferencia nueva', w.paid.length === 1 && w.n.matchStatus === 'auto_charged');
+  w = await K([old('o1')], null, RC); w.comp.rows.push(foto({ isComprobante: true, status: 'duplicate', duplicateOfUserId: 'u2', messageId: 'deotro' })); await w.F._knownOnReceipt('u1', 'juan1', 'deotro');
+  t('#252b un comprobante repetido que era de OTRO cliente no dispara nada', w.paid.length === 0);
+  w = await K([old('o1')], null, RC); w.comp.rows.push(foto({ isComprobante: true, status: 'unique', bankMatchStatus: 'none', amount: 123, originHolder: 'Otro Nombre', messageId: 'malleido' })); await w.F._knownOnReceipt('u1', 'juan1', 'malleido');
+  t('#252b un comprobante mal leído (monto / nombre que no coinciden) ⇒ se le carga igual', w.paid.length === 1);
+  w = await K([old('o1')], null, RC, (x) => { x.comp.rows.push(ilegible({ messageId: 'antes', createdAt: new Date(Date.now() - 3 * 60000) })); });
+  t('#252b mandó la foto ANTES de que entrara la transferencia ⇒ se carga en el primer ciclo', w.paid.length === 1 && w.n.matchStatus === 'auto_charged', [w.n]);
+  w = await K([old('o1')], null, RC, (x) => { x.comp.rows.push(ilegible({ messageId: 'ayer', createdAt: new Date(Date.now() - 5 * 3600000) })); });
+  t('#252b una foto de hace horas no sirve', w.paid.length === 0 && w.n.noReceipt.mode === 'espera');
+  w = await K([old('o1')], null, RC); w.mov.rows.push(mk('n2', { fromCUIT: A, amount: 7000, coelsaCode: null })); await w.F._knownTick();
+  w.comp.rows.push(ilegible({ messageId: 'una' })); await w.F._knownOnReceipt('u1', 'juan1', 'una');
+  t('#252b dos transferencias esperando y UNA foto ⇒ carga una sola (la más vieja)', w.paid.length === 1 && w.m('n1').matchStatus === 'auto_charged' && w.m('n2').matchStatus === 'pending', [w.m('n1'), w.m('n2')]);
+  w = await K([old('o1')], null, RC); w.flags.knownSender = false; w.comp.rows.push(ilegible({ messageId: 'off' })); await w.F._knownOnReceipt('u1', 'juan1', 'off');
+  t('#252b con la función apagada la foto no carga nada', w.paid.length === 0);
+  w = await K([old('o1')], null, RC); w.cfg.knownSender = { mode: 'shadow', maxAmount: 50000 }; w.comp.rows.push(ilegible({ messageId: 'sh' })); await w.F._knownOnReceipt('u1', 'juan1', 'sh');
+  t('#252b si se volvió a modo aviso, la foto no carga nada', w.paid.length === 0);
+  w = await K([old('o1')], null, RC); Object.assign(w.user.rows[0], { manualChargeAt: new Date(), manualChargeAmount: 5000 }); w.comp.rows.push(ilegible({ messageId: 'caj' })); await w.F._knownOnReceipt('u1', 'juan1', 'caj');
+  t('#252b al llegar la foto se revisa todo de nuevo: si un cajero la está cargando a mano, no carga', w.paid.length === 0 && w.n.matchStatus === 'pending', [w.n]);
+  w = await K([old('o1')], null, RC); w.plat = async () => ({ success: false, error: 'no' }); w.comp.rows.push(ilegible({ messageId: 'falla' })); await w.F._knownOnReceipt('u1', 'juan1', 'falla');
+  const f1 = w.paid.length === 0 && w.n.matchStatus === 'pending';
+  w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick();
+  t('#252b si la plataforma falla al cargar, se reintenta sola con la misma foto', f1 && w.paid.length === 1 && w.n.matchStatus === 'auto_charged', [f1, w.n]);
+  w = await K([old('o1')], mk('n1', { fromCUIT: A, amount: 90000 }), RC); t('#252b supera el tope ⇒ ni espera ni carga: aviso', w.paid.length === 0 && w.n.noReceipt.mode === 'aviso');
+  r = await w.call('POST /api/admin/known-sender', { mode: 'receipt', maxAmount: 50000 }); t('#252b el modo nuevo se puede guardar', r.code === 200 && r.j.config.mode === 'receipt', r);
+
   // M3: la base contesta después de agotada la espera
   [a, b] = pair('block'); shared.collection('transfers'); const col = shared.cs.transfers, ins = col.insertOne; col.insertOne = async (d) => { await new Promise((z) => setTimeout(z, 3300)); return ins(d); };
   r = await a.ledger.claim('a.com', ['c:L1', 'm:L1'], {}); col.insertOne = ins; await new Promise((z) => setTimeout(z, 600)); t('M3: un reclamo que se inserta tarde no queda colgado', r.unavailable && col.rows.length === 0, col.rows);

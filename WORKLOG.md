@@ -8160,3 +8160,22 @@ frases no generaliza. Se cambió el enfoque a TRES capas:
   ("me olvidé la clave" / "cómo recupero la clave") todavía no. Próximo paso: que la IA devuelva un TEMA canónico por pregunta.
 - Tests 332 OK.
 
+## #252b — Carga a clientes conocidos: modo nuevo "ESPERAR EL COMPROBANTE" (2026-12-24)
+
+Pedido del owner: con "cargar de verdad" la carga llega antes de que el cliente mande el comprobante; lo manda igual, la foto tapa
+el aviso y se queda esperando. Quiere usar el reconocimiento de otra forma: esperar el comprobante y, si lo manda mal (no se lee) o
+manda uno viejo, cargarle igual la transferencia que ya está reconocida como suya.
+- `Config['knownSender'].mode` suma `'receipt'` (⚡ Carga sin comprobante → "🧾 Esperar el comprobante"). Mismas reglas y frenos que
+  `auto` (`_knownDecide`, `_knownStop`: tope, registro compartido, etc.); la llave `knownSender` sigue APAGADA de fábrica.
+- En ese modo `_knownOne` NO carga: deja la transferencia `noReceipt.mode:'espera'` + nota interna. Se carga cuando ESE cliente
+  manda una foto que sirva (`_knownImageQuery`): un comprobante que no encontró su transferencia, uno propio repetido (viejo), o
+  una imagen que PARECE comprobante pero no se lee (`Comprobante.looksReceipt`). Nunca una foto cualquiera ni el comprobante de
+  otro cliente. Ventana: foto desde 15 min antes de la transferencia hasta 2 h después.
+- Disparadores: `_knownOnReceipt` (lo llama `analyzeComprobanteFromMessage` en los tres casos, y después de que el matcheo normal
+  no cargó) y el ciclo `_knownTick` (foto mandada antes; reintento si la plataforma falló). Al disparar se revisa TODO de nuevo
+  (`_knownFromWait`: `_knownDecide` + `_knownStop` + llave releída). Una foto dispara UNA transferencia (`Comprobante.knownUsedFor`,
+  reserva atómica); con dos esperando, la del monto leído o la más vieja.
+- La carga sigue siendo `chargeSource:'auto_known'` (no sirve de antecedente ni enseña DNI). Nota: "cliente conocido (…): mandó un
+  comprobante que no se pudo leer o no era el de esta transferencia".
+- Tests: `node scripts/test-shared-ledger.js` 151 OK (18 nuevos). SW v142.
+

@@ -14807,6 +14807,20 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // #252: "carga en curso" — la Transaction recién se crea al final (bonos, saldo, mensajes): la carga sin comprobante mira esta marca.
     if (await featureFlags.isOn('knownSender').catch(() => false)) await User.updateOne({ id: user.id }, { $set: { manualChargeAt: new Date(), manualChargeAmount: parseFloat(amount) } }).catch(() => {});
 
+    // #262 (owner 24/12) AVISO INTERNO al cajero: si el sistema está cargando SOLO, en este mismo momento, una transferencia de este
+    // cliente por el mismo monto (reclamada, todavía sin terminar), una carga a mano ahora serían DOS cargas. Se frena con un aviso
+    // que ve solo el cajero (el cliente no recibe nada) y él puede forzar si es otra plata. Va pegado a la plataforma y DESPUÉS de
+    // la marca `manualChargeAt` (la carga sola a un conocido lee esa marca después de reclamar: cada lado escribe y después lee).
+    if (!_bankMovementId && !_preClaim && !(req.body && req.body.autoForce === true)) {
+      try {
+        const _fl = await BankMovement.find({ direction: 'Inbound', matchStatus: 'claiming', matchedUserId: user.id, claimingAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount').limit(20).lean();
+        if (_fl.some((x) => _amountsEqual(x.amount, parseFloat(amount)))) {
+          await User.updateOne({ id: user.id }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {});
+          return res.status(409).json({ error: `El sistema está cargando SOLO, en este momento, una transferencia de $${Number(amount).toLocaleString('es-AR')} de este cliente. Esperá unos segundos y mirá el chat: si cargás ahora pueden entrar las dos. No se cargó.`, code: 'AUTO_IN_FLIGHT', canForce: true });
+        }
+      } catch (e) { logger.warn(`[deposit] no pudo mirar las cargas automáticas en curso: ${e.message}`); }
+    }
+
     _platSent = true;
     const result = await plat.depositToUser(user.username, parseFloat(amount), description, user.jugayganaUserId || null);
 

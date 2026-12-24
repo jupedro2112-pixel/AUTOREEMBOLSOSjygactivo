@@ -394,5 +394,10 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   for (const [st, re] of [['charged', /YA SE CARGÓ en a\.com \(@ana\)/], ['claimed', /está tomada \(sin terminar\) en a\.com/]]) { // el comprobante llegó a la otra app ANTES de prender el registro: allá no quedó anotado, la transferencia sí
     const [x, y] = pair('block'), cz9 = 'D4RO172VPXOW8MKD2KJ3QE'; if (st === 'charged') await x.ledger.markCharged('a.com', ['c:' + cz9], { username: 'ana' }); else await x.ledger.claim('a.com', ['c:' + cz9], { username: 'ana' });
     await y.F._sharedReceiptCheck({ imageHash: 'zz', coelsaCode: cz9, userId: 'u2', username: 'otro2', amount: 7700 }); t(`comprobante de una transferencia que otra app tiene (${st}) ⇒ avisa al llegar`, y.notes.filter((n) => re.test(n)).length === 1 && y.notes.length === 1, y.notes); }
+  { // #262 aviso interno al cajero: carga automática EN CURSO del mismo cliente y monto
+    const dep = srv.slice(srv.indexOf("app.post('/api/admin/deposit'")), iMark = dep.indexOf("$set: { manualChargeAt: new Date()"), iChk = dep.indexOf("code: 'AUTO_IN_FLIGHT'"), iPlat = dep.indexOf('const result = await plat.depositToUser(');
+    const blk = dep.slice(iMark, iPlat);
+    t('#262 la carga manual mira si hay una carga automática EN CURSO (claiming) de ese cliente y monto: después de la marca y ANTES de la plataforma; 409 con forzar; solo responde al panel (no le escribe al cliente)', iMark > 0 && iChk > iMark && iPlat > iChk && /matchStatus: 'claiming', matchedUserId: user\.id/.test(blk) && /_amountsEqual\(x\.amount, parseFloat\(amount\)\)/.test(blk) && /req\.body\.autoForce === true/.test(blk) && /!_bankMovementId && !_preClaim/.test(blk) && /res\.status\(409\)/.test(blk) && !/_sbSend|sendSystemMessage|io\.to\(`user_/.test(blk) && dep.indexOf('_platSent = true;') > iChk);
+  }
   console.log(`\n${ok} OK, ${fail} fallas`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

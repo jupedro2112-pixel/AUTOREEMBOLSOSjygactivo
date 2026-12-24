@@ -8308,3 +8308,17 @@ las dos. Arreglo propuesto por la auditoría: en `POST /api/admin/deposit`, escr
 y, si existe un `BankMovement` `claiming` de ese cliente y monto ⇒ 409 "se está cargando sola, esperá" (con forzar). Cambia lo
 que ve el cajero: no se hizo sin su OK.
 
+## #262 — aviso interno al cajero: "el sistema la está cargando sola" (2026-12-24)
+
+Owner: "sí, agregá ese aviso en la carga manual, pero que sea interno, que no se vea". Cierra el hueco que marcó la auditoría
+(carga manual mientras la automática de esa misma transferencia está en vuelo ⇒ dos cargas).
+- `POST /api/admin/deposit`: sin transferencia elegida ni reservada, justo antes de `plat.depositToUser` (y después de la marca
+  `manualChargeAt`), busca un `BankMovement` entrante `claiming` de ese cliente (`matchedUserId`), mismo monto, reclamado en los
+  últimos 10 min ⇒ **409 `AUTO_IN_FLIGHT`** con `canForce`. No carga nada; limpia la marca `manualChargeAt`.
+- Panel: `handleDeposit` muestra el aviso en un `confirm` (Aceptar = cargar igual con `autoForce:true`; Cancelar = esperar). Lo ve
+  SOLO el cajero: no hay mensaje al cliente ni nota en el chat. SW del panel v146.
+- Límite conocido: si la automática reclama la transferencia DESPUÉS de este chequeo (mientras la manual ya está en la plataforma)
+  y no es una carga a "conocido" (esas leen `manualChargeAt`), siguen pudiendo entrar las dos; para eso está la reserva previa
+  `_hgManualPreClaim` cuando la transferencia ya es visible.
+- Test en `test-shared-ledger.js` (164 OK; es una comprobación sobre el código, no corre la ruta).
+

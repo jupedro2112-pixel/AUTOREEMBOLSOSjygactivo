@@ -3384,7 +3384,7 @@ async function loadDepositAppBonusHint() {
     }
 }
 
-async function handleDeposit(sharedForce) {
+async function handleDeposit(sharedForce, autoForce) {
     const amount = parseFloat(document.getElementById('depositAmount').value);
     const bonus = parseFloat(document.getElementById('depositBonus').value) || 0;
     const description = document.getElementById('depositDesc').value;
@@ -3415,13 +3415,15 @@ async function handleDeposit(sharedForce) {
                 amount,
                 bonus,
                 description,
-                sharedForce: sharedForce === true // #251: el cajero ya vio el aviso "ya cargada en otra app" y confirmó
+                sharedForce: sharedForce === true, // #251: el cajero ya vio el aviso "ya cargada en otra app" y confirmó
+                autoForce: autoForce === true // #262: ya vio el aviso "el sistema la está cargando sola" y confirmó que es otra plata
             }, (typeof getDepositOrigin === 'function') ? getDepositOrigin() : {}))
         });
         
         const data = await response.json();
         
-        if (data.code === 'SHARED_TAKEN' && data.canForce && sharedForce !== true && confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true);
+        if (data.code === 'SHARED_TAKEN' && data.canForce && sharedForce !== true && confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true, autoForce === true);
+        if (data.code === 'AUTO_IN_FLIGHT' && data.canForce && autoForce !== true) { if (confirm('⏳ ' + data.error + '\n\nAceptar = cargar IGUAL (solo si estás seguro de que es OTRA plata).\nCancelar = esperar (recomendado).')) return await handleDeposit(sharedForce === true, true); showToast('No se cargó: esperá unos segundos y fijate si entró sola.', 'info'); return; }
         if (!response.ok) {
             throw new Error(data.error || 'Error al realizar depósito');
         }

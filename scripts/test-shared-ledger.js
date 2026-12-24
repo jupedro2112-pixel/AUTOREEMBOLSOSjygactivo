@@ -38,7 +38,7 @@ function coll(uniq, rows) {
     if (o && o.upsert) { if (q[uniq] != null && rows.some((r) => r[uniq] === q[uniq])) throw dupErr(); const n = {}; for (const k in q) if (typeof q[k] !== 'object') n[k] = q[k]; apply(n, u, true); rows.push(n); return { d: n, modifiedCount: 0, matchedCount: 0 }; } return { d: null, modifiedCount: 0, matchedCount: 0 }; };
   const c = { rows, find: (q) => cursor(() => rows.filter((r) => hit(r, q))), findOne: (q) => cursor(() => rows.find((r) => hit(r, q)) || null),
     insertOne: async (d) => { if (uniq && d[uniq] != null && rows.some((r) => r[uniq] === d[uniq])) throw dupErr(); rows.push({ ...d }); return {}; }, create: async (d) => { await c.insertOne(d); return d; },
-    updateOne: async (q, u, o) => upd(q, u, o), findOneAndUpdate: (q, u, o) => { const b = rows.find((r) => hit(r, q)), prev = b && { ...b }; const r = upd(q, u, o); const out = o && o.new === false ? prev : (r.d && { ...r.d }); const p = Promise.resolve(out || null); p.lean = () => p; return p; },
+    updateOne: async (q, u, o) => upd(q, u, o), updateMany: async (q, u) => { let n = 0; for (const r of rows) if (hit(r, q)) { apply(r, u); n++; } return { modifiedCount: n, matchedCount: n }; }, findOneAndUpdate: (q, u, o) => { const b = rows.find((r) => hit(r, q)), prev = b && { ...b }; const r = upd(q, u, o); const out = o && o.new === false ? prev : (r.d && { ...r.d }); const p = Promise.resolve(out || null); p.lean = () => p; return p; },
     deleteOne: async (q) => { const i = rows.findIndex((r) => hit(r, q)); if (i >= 0) rows.splice(i, 1); return { deletedCount: i >= 0 ? 1 : 0 }; },
     deleteMany: async (q) => { let n = 0; for (let i = rows.length - 1; i >= 0; i--) if (hit(rows[i], q)) { rows.splice(i, 1); n++; } return { deletedCount: n }; },
     countDocuments: async (q) => rows.filter((r) => hit(r, q)).length, bulkWrite: async (ops) => { for (const o of ops) upd(o.updateOne.filter, o.updateOne.update, { upsert: o.updateOne.upsert }); }, createIndex: async () => {} };
@@ -78,7 +78,7 @@ function mkApp(name, over) {
     _dniCbuLearnFromMovement: async () => { W.learned = true; }, _alertMoneyAmbiguous: async () => { W.amb = (W.amb || 0) + 1; },
     app: { get: (p, ...h) => { W.routes['GET ' + p] = h[h.length - 1]; }, post: (p, ...h) => { W.routes['POST ' + p] = h[h.length - 1]; } } };
   const scope = new Proxy(env, { has: (o, k) => k !== 'arguments' && typeof k === 'string', get: (o, k) => (k === Symbol.unscopables ? undefined : (k in o ? o[k] : (o[k] = stub()))) });
-  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + DEP + '\nreturn { _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _knownTick, _knownDecide, _knownLateReceipt, _knownStats, _knownOnReceipt, hgcashAutoCarga }; }')(scope); W.env = env;
+  W.F = new Function('S', 'with (S) { ' + CODE + '\n' + DEP + '\nreturn { _sharedClaim, _sharedSyncTick, _sharedReceiptCheck, _knownTick, _knownDecide, _knownLateReceipt, _knownStats, _knownOnReceipt, _hgManualCandidate, hgcashAutoCarga }; }')(scope); W.env = env;
   W.call = async (route, body, role) => { const out = { code: 200 }; const res = { headersSent: false, status(c) { out.code = c; return res; }, json(j) { out.j = j; res.headersSent = true; return res; } }; await W.routes[route]({ body: body || {}, query: {}, params: {}, user: { role: role || 'admin', username: 'cajero', userId: 'a' } }, res); return out; };
   W.load = (m, comp) => { if (!W.mov.rows.some((x) => x.movementId === m.movementId)) W.mov.rows.push({ ...m }); return W.F.hgcashAutoCarga({ movement: m, comprobante: comp || null, mode: 'auto', assign: comp ? null : { user: W.user.rows[0], agent: 'cajero' } }); };
   W.m = (id) => W.mov.rows.find((x) => x.movementId === id);
@@ -275,6 +275,28 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   const f1 = w.paid.length === 0 && w.n.matchStatus === 'pending';
   w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick();
   t('#252b si la plataforma falla al cargar, se reintenta sola con la misma foto', f1 && w.paid.length === 1 && w.n.matchStatus === 'auto_charged', [f1, w.n]);
+  // auditoría del #252b
+  w = await K([old('o1')], null, RC); w.comp.rows.push(ilegible({ messageId: 'a1' })); const dec = w.env._bankCfgForMovement; let boom = true; w.env._bankCfgForMovement = async (...x) => { if (boom) { boom = false; throw new Error('base caída'); } return dec(...x); };
+  await w.F._knownOnReceipt('u1', 'juan1', 'a1').catch(() => {});
+  const colg = w.n.noReceipt.mode;
+  await w.F._knownTick();
+  t('auditoría: si algo falla al evaluar la foto, la transferencia NO queda colgada: vuelve a esperar y el ciclo siguiente la carga', colg === 'espera' && w.paid.length === 1 && w.n.matchStatus === 'auto_charged', [colg, w.n]);
+  w = await K([old('o1')], null, RC); Object.assign(w.n.noReceipt, { mode: 'evaluando', at: new Date(Date.now() - 10 * 60000) }); w.comp.rows.push(ilegible({ messageId: 'a2' })); await w.F._knownTick();
+  t('auditoría: una "evaluando" colgada hace más de 5 min (cayó la instancia) se retoma sola', w.paid.length === 1, [w.n]);
+  w = await K([old('o1')], null, RC); w.comp.rows.push(foto({ isComprobante: true, status: 'unique', bankMatchStatus: 'pending', amount: 5000, originHolder: 'Juan Perez', messageId: 'a3' })); await w.F._knownOnReceipt('u1', 'juan1', 'a3'); await w.F._knownTick();
+  t('auditoría: un comprobante que el camino normal ya está reintentando (pending) NO lo dispara de nuevo como "conocido"', w.paid.length === 0 && w.n.noReceipt.mode === 'espera');
+  w = await K([old('o1')], null, RC, (x) => { x.comp.rows.push(ilegible({ messageId: 'a4', createdAt: new Date(Date.now() - 8 * 60000) })); x.tx.rows.push({ id: 't9', userId: 'u1', type: 'deposit', amount: 3000, timestamp: new Date(Date.now() - 5 * 60000) }); });
+  t('auditoría: una foto ANTERIOR a su última carga acreditada no dispara sola la transferencia nueva', w.paid.length === 0 && w.n.noReceipt.mode === 'espera', [w.n]);
+  w = await K([old('o1')], null, RC); w.comp.rows.push({ id: 'orig', userId: 'u1', isComprobante: true, status: 'unique', bankMatchStatus: 'other_cbu', createdAt: new Date(Date.now() - 3600000) }, foto({ isComprobante: true, status: 'duplicate', duplicateOfUserId: 'u1', duplicateOfComprobanteId: 'orig', messageId: 'a5' })); await w.F._knownOnReceipt('u1', 'juan1', 'a5');
+  t('auditoría: reenviar un comprobante que iba a OTRA cuenta no dispara nada', w.paid.length === 0);
+  w = await K([old('o1')], null, RC); w.mov.rows.push(mk('n2', { fromCUIT: A, amount: 7000, coelsaCode: null })); await w.F._knownTick();
+  w.comp.rows.push(ilegible({ messageId: 'a6' })); await w.F._knownOnReceipt('u1', 'juan1', 'a6'); await w.F._knownTick(); await w.F._knownTick();
+  t('auditoría: una foto = UNA transferencia, también después de varios ciclos', w.paid.length === 1 && w.m('n2').matchStatus === 'pending', [w.m('n2')]);
+  w = await K([old('o1')], null, RC); w.plat = async () => ({ success: true, ambiguous: true }); w.comp.rows.push(ilegible({ messageId: 'a7' }));
+  w.plat = async () => { const e = new Error('timeout'); throw e; }; await w.F._knownOnReceipt('u1', 'juan1', 'a7').catch(() => {}); const st7 = w.n.matchStatus; w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick(); await w.F._knownTick();
+  t('auditoría: un resultado DUDOSO de la plataforma no se reintenta solo (queda para revisión)', st7 !== 'pending' && w.paid.length === 0, [st7, w.n]);
+  w = await K([old('o1')], null, RC); r = await w.F._hgManualCandidate('u1', 5000);
+  t('auditoría: la carga MANUAL del mismo monto encuentra (y reserva) la transferencia que estaba esperando el comprobante', !!(r && (r.target || r.movementId || r.movement)), r);
   w = await K([old('o1')], mk('n1', { fromCUIT: A, amount: 90000 }), RC); t('#252b supera el tope ⇒ ni espera ni carga: aviso', w.paid.length === 0 && w.n.noReceipt.mode === 'aviso');
   r = await w.call('POST /api/admin/known-sender', { mode: 'receipt', maxAmount: 50000 }); t('#252b el modo nuevo se puede guardar', r.code === 200 && r.j.config.mode === 'receipt', r);
 

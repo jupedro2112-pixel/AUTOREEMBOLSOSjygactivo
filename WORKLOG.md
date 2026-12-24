@@ -8199,3 +8199,23 @@ transferencia NUEVA, y con `money_claim:'deposit'` salía cualquier texto. Cambi
   cargaron").
 - Tests 343 OK. **Nada de esto se probó contra la IA real.**
 
+## #252c — correcciones de la auditoría del #252b (2026-12-24)
+
+La auditoría no encontró camino de pago doble ni de carga al cliente equivocado (todo pasa por el reclamo atómico de
+`hgcashAutoCarga`). Corregido:
+- `noReceipt.mode:'evaluando'` ya no queda colgada: `_knownFromWait` vuelve a 'espera' ante cualquier falla previa a la plataforma,
+  y el ciclo retoma las de más de 5 min (seguro: antes de llamar a la plataforma pasa a 'auto').
+- Un comprobante con `bankMatchStatus:'pending'` (el camino normal ya lo intentó y reintenta solo) no dispara el modo conocido
+  (antes quemaba los 3 intentos en un minuto).
+- Tras un resultado que no se reintenta, la foto se suelta; `manual_in_progress` / `shared_unavailable` vuelven a 'espera'. Un freno
+  pasajero del registro compartido (`KNOWN_STOP_RETRY_RE`) deja 'espera' en vez de 'aviso' definitivo.
+- Una foto = una transferencia también en el reintento (`_knownTakeImage` acepta `knownUsedFor` ∈ {null, esa transferencia}; el
+  ciclo ya no la suelta). Una foto ANTERIOR a la última carga acreditada del cliente no dispara. Un repetido propio cuyo original
+  iba a otra cuenta (`other_cbu` / `special_cbu`) tampoco (`_knownImageOk`).
+- `_hgManualCandidate` ve la transferencia que espera el comprobante (`noReceipt.userId`): una carga MANUAL del mismo monto la
+  reserva y consume, en vez de que después se cargue también sola.
+- Queda (preexistente, no del #252b): la carrera de pocos segundos entre una carga manual y una automática ya en curso
+  (`claiming`). Dicho al owner.
+- Al cambiar de "esperar el comprobante" a otro modo, las que estaban esperando quedan en la bandeja (no se cargan solas).
+- Tests `test-shared-ledger.js` 159 OK.
+

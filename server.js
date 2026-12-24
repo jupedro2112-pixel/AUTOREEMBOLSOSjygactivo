@@ -2317,7 +2317,8 @@ async function _hgManualCandidate(userId, amount, excludeIds = []) { // excludeI
     // agente confirma y carga a mano, ese movimiento quede consumido y no quede
     // colgado como pendiente en el panel.
     const cands = await BankMovement.find({
-      matchedUserId: userId, movementId: { $nin: excludeIds },
+      // #252b: también la transferencia reconocida como suya que está ESPERANDO el comprobante (todavía sin `matchedUserId`)
+      $or: [{ matchedUserId: userId }, { 'noReceipt.ok': true, 'noReceipt.userId': userId, 'noReceipt.mode': { $in: ['espera', 'evaluando'] } }], movementId: { $nin: excludeIds },
       matchStatus: { $in: ['pending', 'error', 'needs_review'] }
     }).sort({ createdAt: -1 }).limit(10).lean();
     let target = cands.find(m => _amountsEqual(m.amount, amount));
@@ -30775,6 +30776,10 @@ async function _knownFire(m, d, how, save, base, cfg, img) {
     if (['migrating', 'deposit_failed'].includes(r.reason)) {
       if (img) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera', retry: img.id }) } }); // se reintenta sola con la misma foto
       else await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $unset: { noReceipt: 1 } });
+    } else if (img) {
+      // (auditoría) no cargó y no se reintenta con esta foto: se suelta. Si fue algo pasajero y sigue en la bandeja, vuelve a esperar.
+      await back();
+      if (['manual_in_progress', 'shared_unavailable'].includes(r.reason)) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera' }) } });
     }
   }
 }
@@ -30783,25 +30788,36 @@ async function _knownFire(m, d, how, save, base, cfg, img) {
 // o una imagen que parece un comprobante pero no se pudo leer. Nunca una foto cualquiera, ni el comprobante de otro cliente.
 function _knownImageQuery(userId, since) {
   return { userId, createdAt: { $gte: since }, knownUsedFor: null, $or: [
-    { isComprobante: true, status: { $in: ['unique', 'no_key'] }, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['none', 'pending', null] } },
+    { isComprobante: true, status: { $in: ['unique', 'no_key'] }, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['none', null] } }, // 'pending' = el camino normal ya lo intentó y reintenta solo
     { status: 'duplicate', duplicateOfUserId: userId },
     { status: 'not_comprobante', looksReceipt: true }] };
 }
+// (auditoría) Un repetido propio cuyo ORIGINAL iba a otra cuenta (CBU ajeno o el especial) no sirve.
+async function _knownImageOk(img) {
+  if (!img) return false;
+  if (img.status !== 'duplicate' || !img.duplicateOfComprobanteId) return true;
+  const o = await Comprobante.findOne({ id: img.duplicateOfComprobanteId }).select('bankMatchStatus').lean();
+  return !(o && ['other_cbu', 'special_cbu'].includes(o.bankMatchStatus));
+}
 async function _knownFindImage(userId, m) {
   const since = new Date(new Date(m.createdAt || Date.now()).getTime() - KNOWN_RECEIPT_BEFORE_MS);
-  return Comprobante.findOne(_knownImageQuery(userId, since)).sort({ createdAt: -1 }).lean();
+  const img = await Comprobante.findOne(_knownImageQuery(userId, since)).sort({ createdAt: -1 }).lean();
+  if (!(await _knownImageOk(img))) return null;
+  // (auditoría) una foto ANTERIOR a su última carga acreditada es de esa carga, no de esta transferencia
+  if (await Transaction.findOne({ userId, type: 'deposit', timestamp: { $gt: img.createdAt } }).select('id').lean()) return null;
+  return img;
 }
 // Una foto dispara UNA sola transferencia (reserva atómica).
 async function _knownTakeImage(img, m) {
-  const u = await Comprobante.updateOne({ id: img.id, knownUsedFor: null }, { $set: { knownUsedFor: m.movementId } });
-  return !!(u && u.modifiedCount);
+  const u = await Comprobante.updateOne({ id: img.id, knownUsedFor: { $in: [null, m.movementId] } }, { $set: { knownUsedFor: m.movementId } }); // la misma transferencia puede retomarla (reintento)
+  return !!(u && (u.modifiedCount || u.matchedCount));
 }
 // Llegó una foto del cliente y no sirvió para cargar por el camino de siempre: ¿tiene una transferencia reconocida esperándola?
 async function _knownOnReceipt(userId, username, messageId) {
   if (!(await featureFlags.isOn('knownSender'))) return;
   const kc = await _knownCfg(); if (kc.mode !== 'receipt') return;
   const img = await Comprobante.findOne(Object.assign(_knownImageQuery(userId, new Date(Date.now() - 10 * 60 * 1000)), { messageId })).lean();
-  if (!img) return; // ya cargó por el camino normal, es de otro cliente, o no parece un comprobante
+  if (!(await _knownImageOk(img))) return; // ya cargó por el camino normal, es de otro cliente, o no parece un comprobante
   const wait = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', 'noReceipt.ok': true, 'noReceipt.mode': 'espera', 'noReceipt.userId': userId, createdAt: { $gte: new Date(Date.now() - KNOWN_RECEIPT_WAIT_MS) } }).sort({ createdAt: 1 }).limit(20).lean();
   if (!wait.length) return;
   // si la foto se leyó y trae un monto que coincide con una de las que esperan, esa; si no, la más vieja
@@ -30809,24 +30825,31 @@ async function _knownOnReceipt(userId, username, messageId) {
   await _knownFromWait(m0, kc, img);
 }
 // Carga una transferencia que estaba esperando la foto. Todo se vuelve a revisar: pudo cambiar algo mientras esperaba.
+const KNOWN_STOP_RETRY_RE = /no contesta|desconectada|cargando su historial/; // frenos que se pasan solos: se vuelve a intentar
 async function _knownFromWait(m0, kc, img) {
   const got = await BankMovement.updateOne({ movementId: m0.movementId, matchStatus: 'pending', 'noReceipt.mode': 'espera' }, { $set: { 'noReceipt.mode': 'evaluando', 'noReceipt.at': new Date() } });
   if (!got || !got.modifiedCount) return;
   const save = (x) => BankMovement.updateOne({ movementId: m0.movementId }, { $set: { noReceipt: Object.assign({ at: new Date() }, x) } });
-  const m = await BankMovement.findOne({ movementId: m0.movementId }).lean(); if (!m) return;
-  const cfg = await _bankCfgForMovement(m);
   const keep = { ok: true, userId: m0.noReceipt.userId, username: m0.noReceipt.username, basis: m0.noReceipt.basis };
-  if (!cfg.enabled || !_statusAccredited(m.status, cfg) || _hgMovementAutoOff(m) || m.sharedTakenBy) return save({ ok: false, why: 'cambió el estado de la transferencia mientras esperaba el comprobante' });
-  const d = await _knownDecide(m);
-  if (!d.ok || String(d.user.id) !== String(keep.userId)) return save({ ok: false, why: d.ok ? 'ya no es de ese cliente' : d.why });
-  const how = { cuit: 'mismo CUIT/CUIL', cbu: 'misma cuenta bancaria', nombre: 'solo por el nombre' }[d.basis];
-  const stop = await _knownStop(m, d, kc, cfg);
-  if (stop) {
-    await save(Object.assign(keep, { mode: 'aviso', stop }));
-    await _emitAdminOnlyChatNote(d.user.id, d.user.username, `⚡ El cliente mandó el comprobante, pero la transferencia de $${Number(m.amount).toLocaleString('es-AR')} NO se cargó sola: ${stop}. Asignala desde la bandeja.`);
-    return;
-  }
-  if (!(await _knownTakeImage(img, m))) return save(Object.assign(keep, { mode: 'espera' })); // esa foto ya disparó otra
+  // 'evaluando' = todavía NO se llamó a la plataforma: ante cualquier falla acá vuelve a 'espera' (no queda colgada)
+  const again = () => BankMovement.updateOne({ movementId: m0.movementId, matchStatus: 'pending', 'noReceipt.mode': 'evaluando' }, { $set: { 'noReceipt.mode': 'espera', 'noReceipt.at': new Date() } }).catch(() => {});
+  let m, d, cfg, how;
+  try {
+    m = await BankMovement.findOne({ movementId: m0.movementId }).lean(); if (!m) return;
+    cfg = await _bankCfgForMovement(m);
+    if (!cfg.enabled || !_statusAccredited(m.status, cfg) || _hgMovementAutoOff(m) || m.sharedTakenBy) return save({ ok: false, why: 'cambió el estado de la transferencia mientras esperaba el comprobante' });
+    d = await _knownDecide(m);
+    if (!d.ok || String(d.user.id) !== String(keep.userId)) return save({ ok: false, why: d.ok ? 'ya no es de ese cliente' : d.why });
+    how = { cuit: 'mismo CUIT/CUIL', cbu: 'misma cuenta bancaria', nombre: 'solo por el nombre' }[d.basis];
+    const stop = await _knownStop(m, d, kc, cfg);
+    if (stop && KNOWN_STOP_RETRY_RE.test(stop)) return again();
+    if (stop) {
+      await save(Object.assign(keep, { mode: 'aviso', stop }));
+      await _emitAdminOnlyChatNote(d.user.id, d.user.username, `⚡ El cliente mandó el comprobante, pero la transferencia de $${Number(m.amount).toLocaleString('es-AR')} NO se cargó sola: ${stop}. Asignala desde la bandeja.`);
+      return;
+    }
+    if (!(await _knownTakeImage(img, m))) return again(); // esa foto ya disparó otra
+  } catch (e) { await again(); throw e; }
   return _knownFire(m, d, how, save, Object.assign(keep, { basis: d.basis }), cfg, img);
 }
 let _knownBusy = false;
@@ -30839,15 +30862,15 @@ async function _knownTick() {
     for (const m of rows) { try { await _knownOne(m, kc); } catch (e) { logger.warn(`[known] ${m.movementId}: ${e.message}`); } }
     // #252b: las que esperan la foto — un reintento pendiente (la plataforma falló) o una foto que llegó justo antes de quedar en espera
     if (kc.mode === 'receipt') {
+      // una 'evaluando' de más de 5 min quedó colgada (cayó la instancia): vuelve a esperar. Es seguro: antes de llamar a la plataforma pasa a 'auto'.
+      await BankMovement.updateMany({ direction: 'Inbound', matchStatus: 'pending', 'noReceipt.ok': true, 'noReceipt.mode': 'evaluando', 'noReceipt.at': { $lt: new Date(now - 5 * 60 * 1000) } }, { $set: { 'noReceipt.mode': 'espera' } }).catch(() => {});
       const wait = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', 'noReceipt.ok': true, 'noReceipt.mode': 'espera', createdAt: { $gte: new Date(now - KNOWN_RECEIPT_WAIT_MS) } }).sort({ createdAt: 1 }).limit(200).lean();
       for (const m of wait) {
         try {
           const nr = m.noReceipt || {};
           const img = nr.retry ? await Comprobante.findOne({ id: nr.retry }).lean() : await _knownFindImage(nr.userId, m);
-          if (!img) continue;
-          if (nr.retry && img.knownUsedFor === m.movementId) await Comprobante.updateOne({ id: img.id, knownUsedFor: m.movementId }, { $set: { knownUsedFor: null } });
-          else if (img.knownUsedFor) continue;
-          await _knownFromWait(m, kc, Object.assign({}, img, { knownUsedFor: null }));
+          if (!img || (img.knownUsedFor && img.knownUsedFor !== m.movementId)) continue;
+          await _knownFromWait(m, kc, img);
         } catch (e) { logger.warn(`[known] espera ${m.movementId}: ${e.message}`); }
       }
     }

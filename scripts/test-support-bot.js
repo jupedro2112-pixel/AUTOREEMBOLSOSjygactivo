@@ -136,7 +136,12 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('la llave nace APAGADA', /supportBot: false/.test(fs.readFileSync(path.join(root, 'src/services/featureFlags.js'), 'utf8')));
   t('los dos caminos del mensaje del cliente y los dos del agente llaman al bot', (src.match(/_sbOnUserMessage\(/g) || []).length === 3 && (src.match(/_sbOnAgentMessage\(/g) || []).length === 3);
   const fnSrc = src.slice(a, g);
-  t('el bloque no toca plata ni comprobantes', !/plat\.|depositToUser|creditUserBalance|withdrawFromUser|Comprobante\.(update|create)|PendingPayout\.(update|create)|Transaction\.(update|create)/.test(fnSrc));
+  // #260p: la ÚNICA escritura sobre retiros es la limpieza de pedidos viejos sin plata en juego (`_sbCleanOldPayouts`).
+  const _cleanSrc = (fnSrc.match(/async function _sbCleanOldPayouts[\s\S]*?\n}\n/) || [''])[0];
+  t('el bloque no toca plata ni comprobantes', !/plat\.|depositToUser|creditUserBalance|withdrawFromUser|Comprobante\.(update|create)|PendingPayout\.(update|create)|Transaction\.(update|create)/.test(fnSrc.replace(_cleanSrc, '')));
+  t('#260p la limpieza de retiros viejos solo toca pedidos sin plata en juego', !!_cleanSrc && !/plat\.|depositToUser|creditUserBalance/.test(_cleanSrc)
+    && /status: 'pending_review', deductAtPay: true, debitConfirmed: \{ \$ne: true \}/.test(_cleanSrc) && /lastSendAt: null, hgTransactionId: null, fpProcessId: null/.test(_cleanSrc)
+    && /updateOne\(\{ \.\.\.q, id: p\.id \}/.test(_cleanSrc) && /SB_OLD_PAYOUT_MS = 3 \* 24 \* 3600 \* 1000/.test(fnSrc) && !/'paying'|'failed'/.test(_cleanSrc));
 
   // ── mundo falso ──
   let S;
@@ -175,7 +180,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     User: { findOne: () => chain(() => S.user) },
     Transaction: { countDocuments: async () => 0, findOne: () => chain(() => null), exists: async () => !!S.depAfter },
     Comprobante: { countDocuments: async () => S.pendingReceipts || 0 },
-    PendingPayout: { findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout || !!(S.payout && ['pending_review', 'paying', 'failed'].includes(S.payout.status)) },
+    PendingPayout: { find: (q) => { S.cleanQ = q; return chain(() => S.oldPayouts || []); }, updateOne: async (q, u) => { (S.cleaned = S.cleaned || []).push({ q, u }); return { modifiedCount: 1 }; }, findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout || !!(S.payout && ['pending_review', 'paying', 'failed'].includes(S.payout.status)) },
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
@@ -246,6 +251,12 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260o "Cargame" sin nada pendiente ⇒ manda el CBU', res === 'cbu' && S.cbuFor === 'u1', { res });
   res = await run({ pendingReceipts: 1, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'Cargame', timestamp: new Date(Date.now() - 1000) } });
   t('#260o "Cargame" con un comprobante esperando ⇒ persona (quiere que se lo acrediten)', res === 'skipped' && S.cbuFor === undefined && S.aiCalls === 0 && !toClient().length, { res });
+  res = await run({ oldPayouts: [{ id: 'p1', amount: 5000 }] });
+  await new Promise((r) => setTimeout(r, 20));
+  t('#260p un pedido de retiro de más de 3 días sin atender se saca de la cola (con nota interna)', (S.cleaned || []).length === 1 && S.cleaned[0].u.$set.status === 'cancelled' && S.cleaned[0].u.$set.paidVia === 'dismissed' && S.cleaned[0].u.$set.chipsReturned === false && S.cleaned[0].q.status === 'pending_review' && S.notes.some((n) => /pedido de retiro/.test(n)), { c: S.cleaned, n: S.notes });
+  res = await run({});
+  await new Promise((r) => setTimeout(r, 20));
+  t('#260p sin pedidos viejos no escribe nada', !(S.cleaned || []).length && !S.notes.some((n) => /pedido de retiro/.test(n)));
   res = await run({ anyOpenPayout: true });
   t('#260f con cualquier retiro sin terminar (no solo el último) no contesta', res === 'skipped' && !toClient().length, { res });
   res = await run({ ai: { ok: true, reply: '', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } });

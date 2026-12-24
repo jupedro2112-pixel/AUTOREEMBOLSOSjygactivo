@@ -1921,3 +1921,11 @@ no cuenta como respuesta. Al cliente el mensaje le viaja por `_sbPublicMsg` (sin
 evento NUEVO que le entregue mensajes al cliente tiene que pasar por ahí. Lo aprendido solo se usa `approved`; `_sbLearnSave` nunca pisa
 una respuesta ni cambia su estado, y no le agrega variantes a una aprobada. Prender la llave fuerza `mode:'learn'` (`onFeaturesChanged`).
 `bestLearned` exige 2 palabras con sentido en común: no volver a vaciar `STOP` con "como / ya / me / cuando".
+
+**#260o / #260p — qué es "tiene algo pendiente" y la limpieza de retiros viejos.** `_sbUserFacts` cuenta un comprobante o una imagen
+solo si son POSTERIORES a la última carga acreditada, y un retiro sin terminar solo si es de los últimos 3 días. El pedido de CBU va
+ANTES de esos frenos (se manda siempre). Cuando el cliente escribe, `_sbCleanOldPayouts` (sin `await`) descarta sus pedidos de retiro
+de más de 3 días que cumplan TODO: `pending_review`, `deductAtPay:true`, `debitConfirmed` ≠ true, sin `lastSendAt` /
+`hgTransactionId` / `fpProcessId`, sin `hgSendUnknown` ni `verifyUntil` vigente. Quedan `cancelled` + `paidVia:'dismissed'` +
+`paidBy:'support-bot'` (igual que el botón Descartar: sin devolución ni aviso al cliente) y deja una nota interna en el chat. Es la
+única escritura del bot fuera del chat; los demás retiros viejos los resuelve una persona.

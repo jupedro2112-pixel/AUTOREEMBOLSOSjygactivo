@@ -7912,3 +7912,12 @@ comprobante o un retiro pendiente". Estaba mal: contaba la imagen de los último
   de plata pendiente: se manda siempre (no si reclama, habla de un retiro o de su cuenta). Cambia la regla anterior del gotcha.
 - "Cargame" a secas (`isLoadAsk`): sin nada pendiente = pide el CBU; con un comprobante esperando = quiere que se lo acrediten ⇒ persona.
 Tests 184 OK. Sin auditoría independiente.
+
+## #260p — el bot limpia los pedidos de retiro de más de 3 días cuando el cliente escribe (2026-12-24)
+
+Pedido del owner: "que limpie si aparece y ve que hay un retiro de hace 3 días; los demás que queden, a la larga se limpian todos".
+`_sbCleanOldPayouts` (bloque #260, sin await, corre en cualquier modo con la llave `supportBot` prendida): descarta SOLO pedidos
+sin plata en juego (en revisión, flujo que descuenta al confirmar y sin descuento hecho, nunca enviados a un banco). Mismo
+resultado que el botón "Descartar" (`cancelled` / `dismissed`, sin devolución ni aviso al cliente) + nota interna en el chat.
+NO toca: retiros pagándose, fallados, en VERIFICANDO, con fichas ya descontadas o con un envío anotado (ahí puede haber plata:
+los resuelve una persona; el bot igual los ignora pasados los 3 días). Tests 187 OK. Sin auditoría independiente.

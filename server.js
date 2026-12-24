@@ -9165,6 +9165,31 @@ async function _sbFacts(cfg) {
   _sbFactsCache = { at: Date.now(), v: f };
   return Object.assign({}, f, { extraInfo: cfg.extraInfo });
 }
+// #260p (owner, 24/12: "que limpie si aparece y ve que hay un retiro de hace 3 días") Cuando el cliente escribe, sus PEDIDOS de
+// retiro de más de 3 días que nadie tocó se sacan de la cola, igual que el botón "Descartar" del panel (sin aviso al cliente).
+// SOLO los que no tienen plata en juego: en revisión, del flujo que descuenta al confirmar y SIN descuento hecho (las fichas
+// siguen en la cuenta del cliente), y que NUNCA se enviaron a un banco. Un retiro pagándose, fallado, con fichas ya descontadas
+// o con un envío anotado NO se toca acá: lo resuelve una persona. No mueve plata ni devuelve fichas. Se llama SIN await.
+const SB_OLD_PAYOUT_MS = 3 * 24 * 3600 * 1000;
+async function _sbCleanOldPayouts(userId, username, now) {
+  try {
+    if (!userId) return 0;
+    const q = { userId, status: 'pending_review', deductAtPay: true, debitConfirmed: { $ne: true }, createdAt: { $lt: new Date(now - SB_OLD_PAYOUT_MS) },
+      lastSendAt: null, hgTransactionId: null, fpProcessId: null, hgSendUnknown: { $ne: true }, $or: [{ verifyUntil: null }, { verifyUntil: { $lt: new Date(now) } }] };
+    const olds = await PendingPayout.find(q).select('id amount createdAt').limit(20).lean();
+    let n = 0, total = 0;
+    for (const p of olds) {
+      const r = await PendingPayout.updateOne({ ...q, id: p.id },
+        { $set: { status: 'cancelled', paidVia: 'dismissed', paidBy: 'support-bot', chipsReturned: false, error: 'Limpieza automática: pedido de retiro de más de 3 días sin atender (no se descontó ni se envió nada)' } });
+      if (r && (r.modifiedCount || r.nModified)) { n++; total += Number(p.amount) || 0; }
+    }
+    if (n) {
+      logger.info(`[support-bot] limpieza de retiros viejos: ${n} de ${username || userId}`);
+      try { await _emitAdminOnlyChatNote(userId, username, `🧹 Se ${n === 1 ? 'sacó de la cola 1 pedido de retiro' : 'sacaron de la cola ' + n + ' pedidos de retiro'} de más de 3 días que nadie atendió ($${total.toLocaleString('es-AR')}). No se le descontó nada: las fichas siguen en su cuenta. Si quiere retirar, que lo pida de nuevo.`); } catch (_) {}
+    }
+    return n;
+  } catch (e) { try { logger.warn('[support-bot] limpieza de retiros viejos falló: ' + e.message); } catch (_) {} return 0; }
+}
 async function _sbUserFacts(userId, now) {
   const u = await User.findOne({ id: userId }).select('id username createdAt isBlocked phoneVerified platform platformMigrating platformMigratedAt').lean();
   if (!u) return null;
@@ -9432,6 +9457,7 @@ async function _sbRun(userId, username, messageId) {
     if (await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000)))) return end('skipped', { reason: 'lo atiende una persona' }, { skipped: 1 });
   }
   const uf = await _sbUserFacts(userId, now);
+  _sbCleanOldPayouts(userId, username, now).catch(() => {}); // #260p sin await
   if (!uf) return end('skipped', { reason: 'sin usuario' }, { skipped: 1 });
   // #260o (owner, 24/12): si pide los datos para cargar se le mandan SIEMPRE, tenga o no algo pendiente ("todo lo que el cliente
   // pida se envía"). `wantsCbu` ya descarta el que habla de un retiro, de su propia cuenta o reclama. El chat queda abierto.

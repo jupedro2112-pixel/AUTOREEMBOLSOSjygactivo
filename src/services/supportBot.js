@@ -336,16 +336,18 @@ function statesMoney(reply, clientText) { return _assertClauses(reply, clientTex
 const AMOUNT_WORD_RE = /\b\d+ ?k\b|\blucas?\b|\bmillon(es)?\b|\bpalos?\b|\b(un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|cuarenta|cincuenta|cien|doscient\w+|trescient\w+|quinient\w+) mil\b|\bmil pesos\b/;
 const CLAIMS = ['deposit', 'payout', 'both', 'future'];
 // (auditoría #260z5) ¿El cliente habla de OTRA transferencia / de más de una? Los MONTOS se sacan antes ("5.000" no es "cinco").
-const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|transfir|mand|carg|envi|deposit|pas)\w* (\w+ )?de nuevo|de nuevo (te )?(transfer|transfir|mand|carg|envi|deposit|pas)|otra vez|nuevamente|segund|\b(dos|2|tres|cuatro|[3-9])\b(?! ?(mil|k|lucas|horas?|hs|min\w*|dias?|de (la|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|pesos|hijos|anos))(?<!(hace|a las|de las|son las|eran las|tipo las|desde las|el) \w+)|volvi a|\b(mand|transfer|transfir|carg|envi|deposit|pas|sum)\w* mas\b(?! (de|o menos|temprano|tarde|rapido|info))|\b(carga|transferencia|una|otra) de mas\b|(?<!hace )\bfaltan? (plata|fichas|saldo)|\b(cargaron|acreditaron|entro|llego) la primera\b|\b(una|otra|carga|plata|fichas|transferencia) mas\b|\bmas (plata|fichas|cargas|transferencias)\b|\bdoble\b|\b(la|el|las|los|mi|mis) ultim[oa]s?\b|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|la primera (entro|si|ya)|la de (recien|ahora|hoy)|la que (hice|mande) ahora|x ?2\b|\b(me|te|les?) falta (la|el|una|otra)\b|\bfalta (una|otra)\b|\b(una|la|otra|transferencia|carga) nuev[oa]\b|\bnuev[oa] (transferencia|carga)\b|siguiente|\baparte\b|tambien (transfer|transfir|mand|carg)|la anterior|\by esta( otra| no| tampoco)\b|\by esta\s*\?*$/;
+const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|transfir|mand|carg|envi|deposit|pas)\w* (\w+ )?de nuevo|de nuevo (te )?(transfer|transfir|mand|carg|envi|deposit|pas)|otra vez|nuevamente|segund|\b(dos|2|tres|cuatro|[3-9])\b(?! ?(mil|k|lucas|horas?|hs|min\w*|dias?|de (la|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|pesos|hijos|anos))(?<!(hace|a las|de las|son las|eran las|tipo las|desde las|el) \w+)|volvi a|\b(mand|transfer|transfir|carg|envi|deposit|pas|sum)\w* mas\b(?! (de (lo|\d+ ?(hs|horas?|min\w*|dias?)|una hora|un rato|media hora)|o menos|temprano|tarde|rapido|info))|\b(las|los) (dos|2|tres|cuatro|[3-9]) (que (mande|hice|transferi|pase)|transferencias|cargas|comprobantes)\b|\b(carga|transferencia|una|otra) de mas\b|(?<!hace )\bfaltan? (plata|fichas|saldo)|\b(cargaron|acreditaron|entro|llego) la primera\b|\b(una|otra|carga|plata|fichas|transferencia) mas\b|\bmas (plata|fichas|cargas|transferencias)\b|\bdoble\b|\b(la|el|las|los|mi|mis) ultim[oa]s?\b|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|la primera (entro|si|ya)|la de (recien|ahora|hoy)|la que (hice|mande) ahora|x ?2\b|\b(me|te|les?) falta (la|el|una|otra)\b|\bfalta (una|otra)\b|\b(una|la|otra|transferencia|carga) nuev[oa]\b|\bnuev[oa] (transferencia|carga)\b|siguiente|\baparte\b|tambien (transfer|transfir|mand|carg)|la anterior|\by esta( otra| no| tampoco)\b|\by esta\s*\?*$/;
 function talksOther(clientText) {
   const h = _norm(clientText || '').replace(/\b\d{1,2}:\d{2}\b/g, ' ').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b/g, ' # ').replace(/\s+/g, ' ');
   // dos montos, o un monto "más / de nuevo": "mandé 5000 y después 5000", "mandé 5 mil más"
-  if (/# (mas(?! (o menos|temprano|tarde|iva|de))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
+  if (/#[^#]*\bmas\b[^#]*#|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda|las|\d|#)|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
   return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }
 const GIFT_TALK_RE = /\bbonos?\b|bonus|premio|regal|ruleta|reembols|fueguito|sorte|referid|comision|cashback|\bpromo|reintegr|devoluc|\bgiros?\b|bonific|cupon|torneo|gratis/;
 const DEP_TALK_RE = /\bcarg|acredit|deposit|fichas?|comprobante|transfer|transfir/;
 const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|\bmi pago\b|\bme hicieron (el|un) pago\b|\bpagad[oa]s?\b|\b(a|en) mi (cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
+const PAY_WIDE_RE = /\b(el|un) pago\b|\bya pago\b|\b(a|en|al) (el )?(cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b/;
+const PAY_MINE_RE = /\b(mande|transferi|envie|pase|deposite|pague|hice|realice|cargue|gire)\b|\bacabo de\b/;
 // montos que nombra el CLIENTE ("10 mil", "10 lucas", "10k", "10.000", "10000")
 function _clientAmounts(ct) {
   const out = [];
@@ -379,7 +381,8 @@ function backedInfo(reply, user, clientText, claim) {
   const t = _norm(reply), ct = _norm(clientText || '');
   // (auditoría #260z4) lo que PREGUNTÓ el cliente manda: otro tema (bono, premio), otro monto, o carga / retiro
   if (GIFT_TALK_RE.test(ct)) return null;
-  const ctPay = PAY_TALK_RE.test(ct), ctDep = DEP_TALK_RE.test(ct.replace(/\bme (transfirieron|mandaron|giraron|depositaron)\b/g, ' ')); // "ya me transfirieron?" = pregunta por un retiro
+  // "ya enviaron al cbu?", "ya salió el pago?" = pregunta por un pago, SALVO que el cliente describa un envío suyo ("mandé al cbu…", "hice el pago")
+  const ctPay = PAY_TALK_RE.test(ct) || (PAY_WIDE_RE.test(ct) && !PAY_MINE_RE.test(ct)), ctDep = DEP_TALK_RE.test(ct.replace(/\bme (transfirieron|mandaron|giraron|depositaron)\b/g, ' ')); // "ya me transfirieron?" = pregunta por un retiro
   const b = { dep: (ctPay && !ctDep) ? null : b0.dep, pay: (ctDep && !ctPay) ? null : b0.pay };
   if (claim === 'both' && !(ctDep && ctPay)) claim = ctPay ? 'payout' : (ctDep ? 'deposit' : 'both');
   if (!b.dep && !b.pay) return null;
@@ -462,6 +465,42 @@ async function judgeMoney(p) {
     }
   }
   return { ok: false, claim: 'both' };
+}
+
+// #260z11 TERCER control (auditorías #260z8–z10: adivinar por frases si el cliente habla de "otra transferencia" no converge).
+// Antes de que la frase del código salga SIN que la mire una persona, se le pregunta aparte a la IA si el cliente pregunta
+// EXACTAMENTE por el dato real que tenemos. Solo 'yes' deja salir; cualquier duda o falla ⇒ no sale sola.
+const TOPIC_JUDGE_SCHEMA = { type: 'object', properties: { same: { type: 'string', enum: ['yes', 'no', 'unsure'] } }, required: ['same'], additionalProperties: false };
+const TOPIC_JUDGE_PROMPT = [
+  'Sos un control de calidad del chat de soporte de una sala de juegos online. Te paso lo que escribió el CLIENTE y el DATO real que figura en el sistema (una carga acreditada o un retiro pagado, con monto y hace cuánto).',
+  '¿El cliente está preguntando EXACTAMENTE por eso?',
+  '- "yes": pregunta o reclama por UNA sola carga (o un solo retiro) y nada indica que sea otra distinta a la del dato.',
+  '- "no": habla de otra cosa: otro monto, más de una transferencia, "otra", "la segunda", "de nuevo", "una más", una posterior a la del dato, un bono, un premio, una promo, o pregunta por un retiro y el dato es una carga (o al revés).',
+  '- "unsure": no se puede saber.',
+  'Ante la duda, "unsure".'
+].join('\n');
+async function judgeTopic(p) {
+  const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
+  const i = p.info || {}, parts = [];
+  if (i.dep) parts.push(`carga de ${_pesos(i.dep.amount)} acreditada ${agoText(i.dep.min)}`);
+  if (i.pay) parts.push(`retiro de ${_pesos(i.pay.amount)} pagado${i.pay.paidMin != null ? ' ' + agoText(i.pay.paidMin) : ''}`);
+  const body = { model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 1000, system: [{ type: 'text', text: TOPIC_JUDGE_PROMPT }],
+    messages: [{ role: 'user', content: `<cliente>${_tag(p.clientText, 600)}</cliente>\n<dato>${parts.join(' y ')}</dato>` }],
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: TOPIC_JUDGE_SCHEMA } } };
+  for (let n = 0; n < 2; n++) {
+    try {
+      const resp = await axios.post(ANTHROPIC_URL, body, { headers: { 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' }, timeout: 30000 });
+      const d = resp.data || {}, tb = (d.content || []).find((x) => x && x.type === 'text');
+      const out = JSON.parse(tb.text);
+      if (d.stop_reason !== 'refusal' && d.stop_reason !== 'max_tokens' && ['yes', 'no', 'unsure'].includes(out.same)) return { ok: true, same: out.same, usage: d.usage || null };
+      return { ok: false, same: 'unsure', usage: d.usage || null };
+    } catch (e) {
+      const st = e && e.response && e.response.status;
+      if (n === 0 && (!st || st === 429 || st >= 500)) { await new Promise((r) => setTimeout(r, p.retryMs != null ? p.retryMs : 1500)); continue; }
+      return { ok: false, same: 'unsure' };
+    }
+  }
+  return { ok: false, same: 'unsure' };
 }
 
 // Red de seguridad sin IA: saca del mensaje el nombre del bot cuando está usado para LLAMAR al cliente ("¡De nada, Sofi!").
@@ -711,6 +750,7 @@ async function generateReply(p) {
   // #260z3/#260z4 FRENO DE PLATA. Cuenta lo que la IA declaró (`money_claim`), lo que detecta el texto y, cuando la respuesta
   // puede salir sin que la mire una persona (`p.judgeMoney`) y el cliente venía hablando de su plata, un SEGUNDO control aparte.
   // Si afirma algo y el dato real lo respalda, lo que sale es la frase que arma el CÓDIGO (`moneyTemplate`), no el texto de la IA.
+  const _sumUsage0 = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
   let claim = ['deposit', 'payout', 'both'].includes(out.money_claim) ? out.money_claim : 'none', usage2 = null, moneyBy = '';
   let flagged = !!reply && (claim !== 'none' || replyPromises(reply) || statesMoney(reply, ctext));
   if (flagged) moneyBy = claim !== 'none' ? 'ia' : 'texto';
@@ -725,7 +765,14 @@ async function generateReply(p) {
   if (judgeDown) { reply = ''; handoff = true; moneyBy = 'control-caido'; handoffReason = handoffReason || 'El control de plata no respondió: la respuesta de la IA no se envió sin revisar.'; }
   else if (flagged) {
     const info = (claim !== 'future' && !FUTURE_PROMISE_RE.test(_norm(reply))) ? backedInfo(reply, p.user, ctext, claim) : null;
-    if (info) reply = moneyTemplate(info);
+    let topicDoubt = false;
+    // #260z11: la frase del código va a salir sin que la mire una persona ⇒ tercer control (¿pregunta por ESTE dato?)
+    if (info && (p.judgeMoney === true || p.judgeTopic === true)) {
+      const jt = await judgeTopic({ clientText: ctext, info, model: p.model, retryMs: p.judgeRetryMs }); usage2 = _sumUsage0(usage2, jt.usage);
+      if (!jt.ok || jt.same !== 'yes') topicDoubt = true;
+    }
+    if (info && topicDoubt && p.judgeMoney === true) { reply = ''; handoff = true; moneyBy = 'tema'; handoffReason = handoffReason || 'Hay una carga / un pago real, pero no está claro que el cliente pregunte por ESE (no se envió sin revisar).'; }
+    else if (info) { reply = moneyTemplate(info); if (topicDoubt) moneyBy = 'tema-duda'; } // en PROPONER el agente igual ve el borrador; `tema-duda` ⇒ no sale sola
     else { reply = ''; handoff = true; handoffReason = handoffReason || `La respuesta de la IA afirmaba o prometía algo sobre la plata del cliente sin un dato que lo respalde (no se envió; lo vio: ${moneyBy}).`; }
   }
   const _sumUsage = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
@@ -1129,8 +1176,12 @@ function _containsAnswer(draft, marked) {
   const W = _ansWords(draft), M = [..._ansWords(marked)].filter((w) => w.length > 2);
   if (M.length < 4 || _hasNo(W) !== _hasNo(new Set(M))) return false;
   // la respuesta CORREGIDA (otro número, o una palabra que invierte el sentido) no es "la misma": no se bloquea
+  const _n2d = { uno: '1', una: '1', un: '1', dos: '2', tres: '3', cuatro: '4', cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9', diez: '10' };
+  const _dig = (set) => new Set([...set].map((w) => _n2d[w] || w));
+  // (los números se comparan en cifras: "2 retiros" = "dos retiros")
+  if ([..._dig(_ansWords(marked))].some((w) => /\d/.test(w) && !_dig(W).has(w)) || [..._dig(W)].some((w) => /\d/.test(w) && !_dig(_ansWords(marked)).has(w))) return false;
   const MW = _ansWords(marked); // el conjunto COMPLETO (los números de 1–2 cifras no pasan el filtro de largo de `M`)
-  if (_polarDiff(W, MW) || [...MW].some((w) => /\d/.test(w) && !W.has(w)) || [...W].some((w) => /\d/.test(w) && !MW.has(w))) return false;
+  if (_polarDiff(W, MW)) return false;
   return M.filter((w) => W.has(w)).length / M.length >= 0.85;
 }
 const _isMark = (c) => !!c && c.sugStatus === 'corrected' && c.sugText === MARK_BAD && c.kind !== 'cbu';
@@ -1225,7 +1276,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  MARK_BAD, markedBad, talksOther,
+  MARK_BAD, markedBad, talksOther, judgeTopic,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

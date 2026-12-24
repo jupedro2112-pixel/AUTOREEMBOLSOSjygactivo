@@ -9777,7 +9777,7 @@ async function _sbRun(userId, username, messageId) {
   if (cfg.mode === 'suggest') { try { const seenQ = new Set(examples.map((e) => String(e.question))); for (const c of supportBot.caseExamples(text, await _sbCases(), 6)) if (!seenQ.has(c.question) && examples.length < 14) examples.push(c); } catch (_) {} } // #260y memoria de casos
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
   const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null,
-    judgeMoney: cfg.mode === 'reply' }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
+    judgeMoney: cfg.mode === 'reply', judgeTopic: cfg.mode === 'suggest' && cfg.autoSolo === true && !assist }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
@@ -9827,6 +9827,7 @@ async function _sbRun(userId, username, messageId) {
   else {
     let m = await soloCheck('ai', r.reply);
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
+    if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
     if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); }
   }

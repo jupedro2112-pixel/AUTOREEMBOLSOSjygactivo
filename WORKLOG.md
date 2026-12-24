@@ -8396,3 +8396,21 @@ El auditor ejecutó la ruta y `hgcashAutoCarga` con el arnés: no hay intercalad
   distintos a la vez); si el cajero FUERZA con una automática en vuelo, entra solo la manual y la otra queda para revisión.
 - Tests `test-shared-ledger.js` 168 OK (los del #262 son sobre el código; el auditor ejecutó los casos reales).
 
+## #260z11 — tercer control "¿pregunta por ESTE dato?" + correcciones de la auditoría del #260z10 (2026-12-24)
+
+La auditoría del #260z10 mostró que el detector por frases de "otra transferencia" OSCILA: cada ajuste arregla un lado y rompe el
+otro (z8 frenaba de más, z9 lo corrigió, z10 volvió a dejar pasar "transferí más de una vez"). Decisión: las frases quedan como
+primer filtro y se agrega un control que no depende de ellas.
+- **`judgeTopic`** (tercera consulta corta a la IA: mensaje del cliente + el dato real — "carga de $X acreditada hace N min"):
+  ¿el cliente pregunta EXACTAMENTE por ese dato? Corre solo cuando la frase del código (`moneyTemplate`) va a salir sin que la
+  mire una persona. Solo "yes" la deja salir. En RESPONDER, "no / unsure / sin respuesta" ⇒ persona (`moneyBy:'tema'`). En
+  PROPONER con la tilde (`judgeTopic:true` desde `_sbRun`) el agente conserva el borrador pero no sale sola (`moneyBy:'tema-duda'`).
+  En PROPONER sin tilde no se consulta (la ve el agente).
+- `talksOther`: vuelven a frenar "más de una vez / más de una transferencia", "5000 más temprano y 5000 ahora", "faltan acreditar
+  5000", "de las 3 que mandé"; siguen sin frenar "más de 2 horas", "falta acreditar mi carga", "son las 3".
+- Pregunta por un pago: "ya enviaron al cbu?", "ya salió el pago?" cuentan como pago SALVO que el cliente describa un envío
+  propio ("mandé al cbu", "hice el pago") — `PAY_WIDE_RE` + `PAY_MINE_RE`.
+- `_containsAnswer`: los números se comparan en cifras ("2 retiros" = "dos retiros").
+- Tests 379 OK. **Ningún control con IA está medido contra la IA real**: antes de prender la tilde o pasar a RESPONDER conviene
+  mirar unos días el registro (`moneyBy`) en PROPONER.
+

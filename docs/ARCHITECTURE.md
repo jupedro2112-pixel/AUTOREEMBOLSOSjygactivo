@@ -1959,3 +1959,6 @@ recibe `clientText` (lo que escribió el cliente, junto) para `ignoreNotAllowed`
 (`sbMuteUntil`) exige un `ignore` previo en 24 h. Manual tras la auditoría: cada dato guarda además `recent[[cliente, ts]]` y
 `against[[cliente, ts]]`; `manualApply` exige que la charla citada respalde el texto (`qCommon` ≥ 2 con la respuesta del agente).
 
+**#260u.** No existe más el silencio del bot (`ChatStatus.sbMuteUntil` y `cfg.muteHours` quedan sin uso). `moneyFresh` = carga
+acreditada en los últimos 30 min o retiro pagado en el último día.
+

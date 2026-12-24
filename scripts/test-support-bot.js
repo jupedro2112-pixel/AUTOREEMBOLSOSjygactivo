@@ -300,7 +300,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   res = await run({ cs: { userId: 'u1', status: 'payments' } });
   t('chat en Pagos ⇒ no se mete', res === 'skipped' && !S.sent.length);
   res = await run({ cs: { userId: 'u1', status: 'open', sbMuteUntil: new Date(Date.now() + 3600e3) } });
-  t('silenciado ⇒ no contesta', res === 'skipped' && S.aiCalls === 0);
+  t('NUNCA se silencia a nadie: un silencio viejo guardado ya no frena al bot', res === 'ai' && S.aiCalls === 1 && toClient().length === 1, { res });
   res = await run({ cs: { userId: 'u1', status: 'open', sbHandoffAt: new Date(Date.now() - 60e3) } });
   t('ya pasó a una persona hace un minuto ⇒ no contesta', res === 'skipped' && S.aiCalls === 0 && !S.sent.length);
   res = await run({ recentImage: true });
@@ -321,9 +321,9 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   res = await run({ aiKey: false });
   t('IA sin clave ⇒ no interviene', res === 'skipped' && S.aiCalls === 0 && !S.sent.length);
   res = await run({ ai: { ok: true, reply: 'Por acá te ayudo con tu cuenta 🙌', ignore: true, handoff: false } });
-  t('#260t fuera de tema, 1ª vez ⇒ frase de cierre, SIN silenciarlo, chat abierto', res === 'ignore' && toClient().length === 1 && !S.cs.sbMuteUntil && S.notes.length === 0 && S.cs.status === 'open', { res, cs: S.cs });
-  res = await run({ prevIgnore: true, ai: { ok: true, reply: 'Por acá te ayudo con tu cuenta 🙌', ignore: true, handoff: false } });
-  t('fuera de tema por 2ª vez en el día ⇒ silencio por unas horas, nota al equipo, chat abierto', res === 'ignore' && toClient().length === 1 && S.cs.sbMuteUntil > new Date() && S.notes.length === 1 && S.cs.status === 'open');
+  t('fuera de tema ⇒ como mucho una frase de cierre; NO silencia, sin nota, chat abierto', res === 'ignore' && toClient().length === 1 && !S.cs.sbMuteUntil && S.notes.length === 0 && S.cs.status === 'open', { res, cs: S.cs });
+  res = await run({ prevIgnore: true, ai: { ok: true, reply: '', ignore: true, handoff: false } });
+  t('aunque escriba fuera de tema muchas veces (spam), tampoco se lo silencia', res === 'ignore' && !S.cs.sbMuteUntil && S.notes.length === 0 && S.cs.status === 'open' && !/sbMuteUntil: new Date/.test(fnSrc));
 
   res = await run({ learned: [{ id: 'L1', question: 'como hago para cargar', variants: [], answer: 'Tocá CBU, transferí y mandá el comprobante.' }] });
   t('respuesta aprendida y aprobada ⇒ contesta SIN IA y cuenta el uso', res === 'learned' && S.aiCalls === 0 && toClient()[0].content.startsWith('Tocá CBU') && S.learnUpd.u.$inc.uses === 1 && S.stats.learned === 1);
@@ -612,6 +612,9 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260t el servidor lee cargas y retiros reales y se los pasa a la IA; un envío sin respuesta del banco nunca va como fallado', S.aiArgs.user.money.deposits[0].amount === 5000 && S.aiArgs.user.money.deposits[0].min === 10 && S.aiArgs.user.money.payouts[0].status === 'paid' && S.aiArgs.user.money.payouts[0].paidMin === 60 && S.aiArgs.user.money.payouts[1].status === 'paying' && S.aiArgs.user.moneyFresh === true, S.aiArgs.user.money);
   res = await run({ msg: mkMsg('hola como va'), moneyDown: true });
   t('#260t si no se puede leer el estado, la IA no recibe nada para afirmar', S.aiArgs.user.money === null && S.aiArgs.user.moneyFresh === false);
+  res = await run({ msg: mkMsg('no me llego la carga'), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 10 * 60000) }], ai: { ok: true, reply: 'Tu carga de $5.000 ya figura acreditada, entró hace 10 minutos' } });
+  const resOld = await run({ msg: mkMsg('no me llego la carga'), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 120 * 60000) }] });
+  t('#260t RESPONDER: si la carga acreditada es de hace 2 horas puede ser OTRA (transfirió de nuevo) ⇒ persona, sin IA', resOld === 'complaint' && S.aiCalls === 0, { resOld });
   res = await run({ msg: mkMsg('no me llego la carga'), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 10 * 60000) }], ai: { ok: true, reply: 'Tu carga de $5.000 ya figura acreditada, entró hace 10 minutos' } });
   t('#260t RESPONDER: "no me llegó la carga" con una carga recién acreditada ⇒ contesta con el dato y NO cierra el chat', res === 'ai' && toClient().length === 1 && S.cs.status === 'open', { res, st: S.cs.status });
   res = await run({ msg: mkMsg('no me llego la carga') });

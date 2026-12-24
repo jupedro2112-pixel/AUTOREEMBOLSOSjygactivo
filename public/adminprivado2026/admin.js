@@ -18665,7 +18665,7 @@ async function loadSupportBot() {
         _sbManualRender(j.manual, c);
         const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         set('sbMode', c.mode); set('sbName', c.agentName); set('sbWaitMin', c.waitMin); set('sbWaitMax', c.waitMax); set('sbPause', c.pauseHours);
-        set('sbHandoffPause', c.handoffPauseMin); set('sbMax', c.aiMaxReplies); set('sbMute', c.muteHours); set('sbExtra', c.extraInfo || '');
+        set('sbHandoffPause', c.handoffPauseMin); set('sbMax', c.aiMaxReplies); set('sbExtra', c.extraInfo || '');
         const ck = document.getElementById('sbClose'); if (ck) ck.checked = c.closeOnReply !== false;
         const ca = document.getElementById('sbAuto'); if (ca) ca.checked = c.autoApprove === true;
         const names = { 'claude-haiku-5-5': 'Haiku 5.5 (la más barata) — recomendada', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-opus-5-5': 'Opus 5.5 (la más cara)' };
@@ -18681,7 +18681,7 @@ async function loadSupportBot() {
 }
 async function saveSupportBot() {
     const v = (id) => (document.getElementById(id) || {}).value;
-    const body = { mode: v('sbMode'), agentName: v('sbName'), model: v('sbModel'), waitMin: v('sbWaitMin'), waitMax: v('sbWaitMax'), pauseHours: v('sbPause'), handoffPauseMin: v('sbHandoffPause'), aiMaxReplies: v('sbMax'), muteHours: v('sbMute'), extraInfo: v('sbExtra'), closeOnReply: !!(document.getElementById('sbClose') || {}).checked, autoApprove: !!(document.getElementById('sbAuto') || {}).checked };
+    const body = { mode: v('sbMode'), agentName: v('sbName'), model: v('sbModel'), waitMin: v('sbWaitMin'), waitMax: v('sbWaitMax'), pauseHours: v('sbPause'), handoffPauseMin: v('sbHandoffPause'), aiMaxReplies: v('sbMax'), extraInfo: v('sbExtra'), closeOnReply: !!(document.getElementById('sbClose') || {}).checked, autoApprove: !!(document.getElementById('sbAuto') || {}).checked };
     if (body.autoApprove && (!_sbData || !(_sbData.config || {}).autoApprove) && !confirm('Vas a dejar que lo aprendido de los agentes se apruebe SOLO (lo revisa la IA). Nadie más lo va a controlar antes de que el bot lo use. ¿Seguro?')) return;
     if (body.mode === 'reply' && (!_sbData || (_sbData.config || {}).mode !== 'reply') && !confirm('Vas a pasar a modo RESPONDER: desde ahora el bot le va a escribir a los clientes. ¿Seguro?')) return;
     try {

@@ -7997,3 +7997,14 @@ Owner: "sí, hacé lo pendiente: que el bot pueda ver si una carga entró o un r
   "leer ahora" corre de fondo; (10) una sugerencia enviada (con o sin agregado) no es prueba.
 - Tests 246 OK. SW v137. **#260t todavía sin auditoría independiente** y nada de esto probado contra la IA real: seguir en PROPONER.
 
+## #260u — el bot no silencia a NADIE; la excepción de "carga acreditada" se achica a 30 minutos (2026-12-24)
+
+- Owner: "que no silencie a nadie aunque spamee; hay que entender el enojo de la gente si pierde". Se quitó el silencio entero:
+  `sbMuteUntil` ya no se escribe ni se mira (los silenciados de antes vuelven a ser atendidos), se sacó la nota "dejó de
+  contestarle" y la opción "Deja de contestar a quien molesta (horas)" del panel (`muteHours` queda en la config, sin uso). Un
+  mensaje fuera de tema recibe, como mucho, una frase de cierre; el chat sigue abierto. SW v138.
+- El owner no entendía la excepción del #260t y marcó un caso real: carga acreditada hace 2 h, transfiere de nuevo y reclama ⇒ el
+  bot le habría nombrado la carga VIEJA. Ahora la excepción vale solo con una carga acreditada en los últimos **30 minutos** (retiro
+  pagado: último día) y el pedido aclara que no confunda cargas y que no nombre cargas anteriores si el cliente no reclama por plata.
+- Tests 247 OK. Sin auditoría independiente del #260t / #260u.
+

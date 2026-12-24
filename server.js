@@ -9234,8 +9234,9 @@ async function _sbUserFacts(userId, now) {
       imageWaiting: !!recentImage
     };
   } catch (e) { money = null; logger.warn(`[support-bot] no pudo leer el estado de la plata: ${e.message}`); }
-  // ¿Hay algo que YA terminó y es reciente? (una carga acreditada en las últimas 3 h o un retiro pagado en el último día)
-  const moneyFresh = !!money && (money.deposits.some((d) => d.min <= 180) || money.payouts.some((p) => p.status === 'paid' && p.paidMin != null && p.paidMin <= 1440));
+  // ¿Hay algo que YA terminó y es reciente? (una carga acreditada en los últimos 30 MINUTOS o un retiro pagado en el último día).
+  // 30 min y no más: una carga de hace horas puede ser una ANTERIOR a la que reclama (transfirió de nuevo) — eso lo mira una persona.
+  const moneyFresh = !!money && (money.deposits.some((d) => d.min <= 30) || money.payouts.some((p) => p.status === 'paid' && p.paidMin != null && p.paidMin <= 1440));
   const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
   let platformNote = '';
   if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
@@ -9573,7 +9574,8 @@ async function _sbRun(userId, username, messageId) {
   if (reply) {
     const cs = cs0 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt sbMuteUntil').lean();
     if (!cs || cs.status !== 'open') return end('skipped', { reason: 'el chat no está en Abiertos' }, { skipped: 1 });
-    if (cs.sbMuteUntil && new Date(cs.sbMuteUntil).getTime() > now) return end('skipped', { reason: 'silenciado (molestaba)' }, { skipped: 1 });
+    // (owner 24/12: "que no silencie a nadie aunque spamee; hay que entender el enojo de la gente si pierde") — ya no existe el silencio:
+    // `sbMuteUntil` no se escribe ni se mira (los que estaban silenciados vuelven a ser atendidos).
     if (cs.sbHandoffAt && now - new Date(cs.sbHandoffAt).getTime() < cfg.handoffPauseMin * 60000) return end('skipped', { reason: 'ya pasó a una persona' }, { skipped: 1 });
     if (await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000)))) return end('skipped', { reason: 'lo atiende una persona' }, { skipped: 1 });
   }
@@ -9602,7 +9604,7 @@ async function _sbRun(userId, username, messageId) {
     // mismas condiciones que cuando cierra el bot: chat en Abiertos y nada esperando a una persona
     try { const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean(); sugCloseOk = !!(cs1 && cs1.status === 'open') && !(await _sbPendingForHuman(userId, now, cs1)); } catch (_) { sugCloseOk = false; }
   }
-  // #260t En RESPONDER, un "¿y mi carga?" / "¿me pagaron?" con una carga recién ACREDITADA o un retiro recién PAGADO (y nada
+  // #260t En RESPONDER, SOLO cuando reclama por plata ("no me llegó la carga", "¿me pagaron?") y hay una carga recién ACREDITADA o un retiro recién PAGADO (y nada
   // pendiente: lo pendiente ya salió más arriba) lo contesta la IA con ese dato. Cualquier otro reclamo sigue yendo a una persona.
   // El chat NO se cierra solo (`soft`), así un agente lo ve igual.
   if (reply && complaint && !uf.blocked && uf.moneyFresh && !_all.some((c) => /estaf|robar|robo|chorr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgane\b|premio|bono|regal/i.test(String(c)))) { complaint = false; soft = true; }
@@ -9671,12 +9673,8 @@ async function _sbRun(userId, username, messageId) {
   if (r.ignore) {
     let sent = false;
     if (reply) {
-      // #260t Se lo silencia recién a la SEGUNDA vez en el día que escribe algo fuera de tema (una sola lectura mala no lo deja 12 h sin respuesta).
-      let again = false; try { again = !!(await SupportBotLog.exists({ userId, kind: 'ignore', messageId: { $ne: messageId }, createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } })); } catch (_) {}
-      if (!again) { if (r.reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ignore', close: false }); return end('ignore', { draft: r.reply, sent, reason: 'fuera de tema (1ª vez: no se lo silencia)' }, Object.assign({ ignored: 1 }, sent ? { sent: 1 } : {})); }
-      await ChatStatus.updateOne({ userId }, { $set: { sbMuteUntil: new Date(Date.now() + cfg.muteHours * 3600 * 1000) } }).catch(() => {});
+      // Fuera de tema: como mucho una frase de cierre. NUNCA se silencia a nadie (owner 24/12) y el chat queda abierto.
       if (r.reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ignore', close: false });
-      _emitAdminOnlyChatNote(userId, username, `🤖 Soporte con IA dejó de contestarle por ${cfg.muteHours} h (mensajes fuera de tema o molestos). Si necesita algo, atendelo vos.`).catch(() => {});
     }
     return end('ignore', { draft: r.reply, sent }, Object.assign({ ignored: 1 }, sent ? { sent: 1 } : {}));
   }

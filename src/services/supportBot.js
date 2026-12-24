@@ -336,14 +336,16 @@ function statesMoney(reply, clientText) { return _assertClauses(reply, clientTex
 const AMOUNT_WORD_RE = /\b\d+ ?k\b|\blucas?\b|\bmillon(es)?\b|\bpalos?\b|\b(un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|cuarenta|cincuenta|cien|doscient\w+|trescient\w+|quinient\w+) mil\b|\bmil pesos\b/;
 const CLAIMS = ['deposit', 'payout', 'both', 'future'];
 // (auditoría #260z5) ¿El cliente habla de OTRA transferencia / de más de una? Los MONTOS se sacan antes ("5.000" no es "cinco").
-const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|transfir|mand|carg|envi|deposit|pas)\w* (\w+ )?de nuevo|de nuevo (te )?(transfer|transfir|mand|carg|envi|deposit|pas)|otra vez|nuevamente|segund|\b(dos|2|tres|cuatro|[3-9])\b(?! ?(mil|k|lucas|horas?|hs|min\w*|dias?|de (la|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|pesos|hijos|anos))(?<!(hace|las|los|el) \w+)|volvi a|\b(una|otra|carga|plata|fichas|transferencia) mas\b|\bmas (plata|fichas|cargas|transferencias)\b|\bdoble\b|\b(la|el|las|los) ultim[oa]s?\b|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|la primera (entro|si|ya)|la de (recien|ahora|hoy)|la que (hice|mande) ahora|x ?2\b|\b(me|te|les?) falta (la|el|una|otra)\b|\bfalta (una|otra)\b|\b(una|la|otra|transferencia|carga) nuev[oa]\b|\bnuev[oa] (transferencia|carga)\b|siguiente|\baparte\b|tambien (transfer|transfir|mand|carg)|la anterior|y esta\b|despues \d/;
+const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|transfir|mand|carg|envi|deposit|pas)\w* (\w+ )?de nuevo|de nuevo (te )?(transfer|transfir|mand|carg|envi|deposit|pas)|otra vez|nuevamente|segund|\b(dos|2|tres|cuatro|[3-9])\b(?! ?(mil|k|lucas|horas?|hs|min\w*|dias?|de (la|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|pesos|hijos|anos))(?<!(hace|a las|el) \w+)|volvi a|\b(mand|transfer|transfir|carg|envi|deposit|pas|sum)\w* mas\b|\b(carga|transferencia|una|otra) de mas\b|(?<!hace )\bfaltan? (plata|fichas|saldo|acreditar|cargar)|\b(cargaron|acreditaron|entro|llego) la primera\b|\b(una|otra|carga|plata|fichas|transferencia) mas\b|\bmas (plata|fichas|cargas|transferencias)\b|\bdoble\b|\b(la|el|las|los|mi|mis) ultim[oa]s?\b|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|la primera (entro|si|ya)|la de (recien|ahora|hoy)|la que (hice|mande) ahora|x ?2\b|\b(me|te|les?) falta (la|el|una|otra)\b|\bfalta (una|otra)\b|\b(una|la|otra|transferencia|carga) nuev[oa]\b|\bnuev[oa] (transferencia|carga)\b|siguiente|\baparte\b|tambien (transfer|transfir|mand|carg)|la anterior|\by esta( otra| no| tampoco)\b|\by esta\s*\?*$/;
 function talksOther(clientText) {
-  const t = _norm(clientText || '').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b|\b\d{1,2}:\d{2}\b/g, ' ');
-  return OTHER_ONE_RE.test(t);
+  const h = _norm(clientText || '').replace(/\b\d{1,2}:\d{2}\b/g, ' ').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b/g, ' # ').replace(/\s+/g, ' ');
+  // dos montos, o un monto "más / de nuevo": "mandé 5000 y después 5000", "mandé 5 mil más"
+  if (/# (mas|de nuevo|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
+  return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }
 const GIFT_TALK_RE = /\bbonos?\b|bonus|premio|regal|ruleta|reembols|fueguito|sorte|referid|comision|cashback|\bpromo|reintegr|devoluc|\bgiros?\b|bonific|cupon|torneo|gratis/;
 const DEP_TALK_RE = /\bcarg|acredit|deposit|fichas?|comprobante|transfer|transfir/;
-const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
+const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|(?<!hice |realice |hice el |realice el )\b(el|mi|un) pago\b|\bpagad[oa]s?\b|\bya pago\b|\b(a|en|al) (mi |el )?(cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
 // montos que nombra el CLIENTE ("10 mil", "10 lucas", "10k", "10.000", "10000")
 function _clientAmounts(ct) {
   const out = [];
@@ -397,7 +399,7 @@ function backedInfo(reply, user, clientText, claim) {
   // un "sí, ya está" a secas: el tema lo pone lo que preguntó el cliente
   if (!saysPaid && !saysDep && cl.length && ctDep !== ctPay) { saysDep = ctDep; saysPaid = ctPay; }
   // …y si pregunta "entró?" / "llegó?" sin nombrar nada y hay UN solo dato real, es ese
-  else if (!saysPaid && !saysDep && cl.length && !ctDep && !ctPay && _ctxState(clientText) && !!b.dep !== !!b.pay) { saysDep = !!b.dep; saysPaid = !!b.pay; }
+  else if (!saysPaid && !saysDep && cl.length && !ctDep && !ctPay && _ctxState(clientText) && b.dep && !b.pay) { saysDep = true; } // solo hacia la carga: "¿entró?" habla de plata que mandó
   if ((saysPaid && !b.pay) || (saysDep && !b.dep) || (!saysPaid && !saysDep)) return null;
   if (saysPaid && saysDep && !(ctDep && ctPay)) return null;               // las dos cosas solo si el cliente preguntó por las dos
   // lo que PREGUNTÓ el cliente manda: si habla de un retiro / pago y no hay ninguno pagado (o de una carga y no hay carga), no sale
@@ -1126,6 +1128,8 @@ const MARK_BAD = 'marcada como incorrecta';
 function _containsAnswer(draft, marked) {
   const W = _ansWords(draft), M = [..._ansWords(marked)].filter((w) => w.length > 2);
   if (M.length < 4 || _hasNo(W) !== _hasNo(new Set(M))) return false;
+  // la respuesta CORREGIDA (otro número, o una palabra que invierte el sentido) no es "la misma": no se bloquea
+  if (_polarDiff(W, _ansWords(marked)) || M.some((w) => /\d/.test(w) && !W.has(w)) || [...W].some((w) => /\d/.test(w) && !new Set(M).has(w))) return false;
   return M.filter((w) => W.has(w)).length / M.length >= 0.85;
 }
 const _isMark = (c) => !!c && c.sugStatus === 'corrected' && c.sugText === MARK_BAD && c.kind !== 'cbu';
@@ -1186,7 +1190,7 @@ function qCommon(a, b) { const B = new Set(b); let n = 0; for (const x of new Se
 // ("no puedo entrar", "cuánto tarda", "cómo reclamo el reembolso", "??") ⇒ lo decide la IA, que entiende errores de tipeo y
 // contexto; con un dudoso el bot no cierra el chat ni aprende solo. `isComplaint` = cualquiera de los dos (para los cinturones).
 const HARD_COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact)|no (lleg|acredit|aparec|impact)|todavia no|sigo esperando|estaf|\brob(o|a|ar|an|as|aron|ando\w*|aban|e|en|aste|arme|arte|ad[oa]s?|os|ador\w*)\b|\bme rob\w+|\bno (me )?(entro|entraron) (la|el|las|los|mi|mis|nada|todavia|aun)\b|\b(carga|plata|transferencia|fichas|pago|retiro|deposito)\b.{0,20}\bno (entro|entraron)\b|\bno (me )?(cargaron|pagaron|se acredito)\b|chorr|\bladr|\bafan(a|o|e)\w*|\bchore\w*|\bcurr(a|o)\w*|\brater|hace (una|dos|tres|\d+) (hora|min)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|me deben|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|cargan|acreditan)\s*\?*$|cuando (sale|llega|entra) (mi|el) (retiro|pago|premio)|cuando (sale|llega|entra) (mi|la) (plata|carga)|(no|todavia|cuando|ya) me pagan|^me pagan\s*\?*$|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron (la |el |mi )?(plata|saldo|\d)|^(y |hola |buenas )*(mi (carga|retiro|premio|bono|plata|pago)|(el|la) (carga|retiro|plata|pago))\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b/i;
-const SOFT_COMPLAINT_RE = /cargame|carguenme|cargenme|no me (dej|permit|sal)|no (puedo|pude|funciona|anda|carga|entra)|reclam|bloque|demor|tarda|cuanto falta|me falta|error|problema|(sos|es) un bot|perdi (la|mi|plata|todo)|devolv|devuelv|^(hola|buenas|buen dia|y|che|ey|alguien|estan|hay alguien|responden|contestan)?\s*\?{2,}\s*$/i;
+const SOFT_COMPLAINT_RE = /cargame|carguenme|cargenme|no me (dej|permit|sal)|no (puedo|pude|funciona|anda|carga|entra)|\bno (me )?(entro|entraron)\b|reclam|bloque|demor|tarda|cuanto falta|me falta|error|problema|(sos|es) un bot|perdi (la|mi|plata|todo)|devolv|devuelv|^(hola|buenas|buen dia|y|che|ey|alguien|estan|hay alguien|responden|contestan)?\s*\?{2,}\s*$/i;
 const _cNorm = (text) => String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function isHardComplaint(text) { return HARD_COMPLAINT_RE.test(_cNorm(text)); }
 function isComplaint(text) { const t = _cNorm(text); return HARD_COMPLAINT_RE.test(t) || SOFT_COMPLAINT_RE.test(t); }

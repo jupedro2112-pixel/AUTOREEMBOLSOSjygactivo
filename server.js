@@ -9477,6 +9477,7 @@ async function _sbManualRun(force) {
 let _sbCasesCache = { at: 0, v: [] }, _sbCasesBusy = null, _sbCasesLoaded = false;
 const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind';
 async function _sbCasesLoad() {
+  const startAt = _sbCasesCache.at;
   try {
     const v = await SupportBotLog.find({ createdAt: { $gte: new Date(Date.now() - 14 * 24 * 3600 * 1000) }, $or: [{ agentAnswer: { $ne: '' } }, { sugStatus: { $in: ['sent', 'edited', 'discarded', 'ignored', 'solo', 'corrected'] } }] })
       .sort({ createdAt: -1 }).limit(1500).select(_SB_CASE_FIELDS).maxTimeMS(8000).lean();
@@ -9487,7 +9488,8 @@ async function _sbCasesLoad() {
     try { mk = await SupportBotLog.find({ sugText: supportBot.MARK_BAD, sugStatus: 'corrected' }).sort({ createdAt: -1 }).limit(500).select(_SB_CASE_FIELDS).maxTimeMS(8000).lean(); }
     catch (e) { logger.warn(`[support-bot] no pudo leer las respuestas marcadas: ${e.message}`); mk = (_sbCasesCache.v || []).filter((x) => x.sugText === supportBot.MARK_BAD && x.sugStatus === 'corrected'); }
     for (const x of (mk || [])) if (!seen.has(x.messageId)) v.push(x);
-    _sbCasesCache = { at: Date.now(), v: v || [] }; _sbCasesLoaded = true;
+    // si la invalidaron MIENTRAS se leía (una marca recién hecha), lo leído puede ser viejo: queda para releer en la próxima
+    _sbCasesCache = { at: (startAt !== 0 && _sbCasesCache.at === 0) ? 0 : Date.now(), v: v || [] }; _sbCasesLoaded = true;
   } catch (e) { _sbCasesCache = { at: Date.now() - 2 * 60000, v: _sbCasesCache.v }; }
   return _sbCasesCache.v;
 }
@@ -9495,7 +9497,7 @@ async function _sbCasesLoad() {
 async function _sbCases() {
   if (Date.now() - _sbCasesCache.at < 3 * 60000) return _sbCasesCache.v;
   if (!_sbCasesBusy) _sbCasesBusy = _sbCasesLoad().finally(() => { _sbCasesBusy = null; });
-  return (_sbCasesLoaded && _sbCasesCache.at > 0) ? _sbCasesCache.v : _sbCasesBusy; // `at: 0` = invalidada a propósito (una marca, una decisión): se espera la fresca
+  return (_sbCasesLoaded && _sbCasesCache.at > 0 && Date.now() - _sbCasesCache.at < 10 * 60000) ? _sbCasesCache.v : _sbCasesBusy; // muy vieja (más de 10 min): se espera la fresca // `at: 0` = invalidada a propósito (una marca, una decisión): se espera la fresca
 }
 // Punto de enganche: mensaje de TEXTO de un cliente (REST y socket). SIN await. No hace nada con la llave apagada.
 // #260x Qué contestó el cliente DESPUÉS de una respuesta (aceptada, editada o del agente; hasta 30 min): se anota en esa fila, una
@@ -9547,7 +9549,7 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
     // Tampoco es corrección un "¿pudiste cargar?" o un "dale, suerte" del agente (una pregunta de seguimiento o un saludo corto).
     if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
-      && !/\?\s*$/.test(a.trim()) && (/^\s*no\s*[.!]*$|^\s*no\b[ ,.]+(?!hay problema|te preocup|pasa nada)|\$ ?\d|\d{3,}|\b\d+ ?(hs|horas?|%|min\w*|d[ií]as?)\b|perd[oó]n.*(error|equivoc)|equivoc|\bmal\b|\berror\b/i.test(a) || (supportBot.ignoreNotAllowed(a) !== 'ack' && !/^\s*(no hay problema|no te preocup|de nada|dale|listo|perfecto|genial)\b/i.test(a) && a.trim().split(/\s+/).length > 3))
+      && !/\?\s*$/.test(a.trim()) && (/^\s*no\s*[.!]*$|^\s*no\b[ ,.]+(?!hay problema|te preocup|pasa nada)|\$ ?\d|\d{3,}|\d ?%|\b\d+ ?(hs|horas?|min\w*|d[ií]as?)\b|perd[oó]n.*(error|equivoc)|equivoc|\bmal\b|\berror\b/i.test(a) || (supportBot.ignoreNotAllowed(a) !== 'ack' && !(/^\s*(no hay problema|no te preocup|de nada|dale|listo|perfecto|genial)\b/i.test(a) && !/\bpero\b|no es\b|en realidad|\bsino\b/i.test(a)) && a.trim().split(/\s+/).length > 3))
       && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
       _sbCasesCache = { at: 0, v: _sbCasesCache.v };

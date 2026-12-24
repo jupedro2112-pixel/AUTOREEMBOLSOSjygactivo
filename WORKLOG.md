@@ -8322,3 +8322,20 @@ Owner: "sí, agregá ese aviso en la carga manual, pero que sea interno, que no 
   `_hgManualPreClaim` cuando la transferencia ya es visible.
 - Test en `test-shared-ledger.js` (164 OK; es una comprobación sobre el código, no corre la ruta).
 
+## #260z9 — correcciones de la auditoría del #260z8 (2026-12-24)
+
+Sin hallazgos de plata mal dicha ni de carga doble; 4 retrocesos del #260z8 corregidos:
+- `talksOther`: los montos se reemplazan por una marca (no por un hueco): vuelven a frenar "transferí 5000 de nuevo", "mandé 5 mil
+  más", "5000 y después 5000", "las dos / las 2", "falta plata", "mi última transferencia", "no me cargaron la primera". "y está…"
+  ya no frena ("transferí y está acreditado?").
+- "no entró" a secas vuelve a ser reclamo DUDOSO (`SOFT_COMPLAINT_RE`): lo contesta la IA pero el chat no se cierra ni sale sola.
+- `PAY_TALK_RE`: "ya está mi pago?", "ya está pagado?", "ya me llegó a mi alias / CBU / Mercado Pago?" = pregunta por un pago (no
+  recibe la frase de la carga). "transferí DESDE Mercado Pago" y "ya hice el pago" siguen siendo carga.
+- `_containsAnswer`: la respuesta corregida (otro número, con / sin, día / semana) ya no queda bloqueada por la marca.
+- "¿entró?" + un solo dato real: solo hacia la carga (no contesta con un retiro viejo).
+- `corrected`: "Es el 10%" cuenta; "Dale, pero el horario es…" cuenta.
+- `_sbCases`: una invalidación hecha durante una lectura no se pierde; con la memoria de más de 10 min se espera la fresca.
+- Tests 371 OK.
+- Observación de la auditoría para decidir con el owner (preexistente): en modo "Cargar de verdad" (sin foto), tras un rechazo de
+  la plataforma se reintenta sola a los ~30 s mientras al cajero le llega "cargá MANUAL". El aviso #262 cubre el caso en vuelo.
+

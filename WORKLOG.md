@@ -8382,3 +8382,17 @@ Sin errores de plata, crash ni estados colgados. Corregido:
   invalidada (hasta 3 min); un número ajeno en el cierre ("estamos 24/7") desbloquea una marcada.
 - Tests 374 OK. El auditor: PROPONER se puede desplegar; la carga manual (#262b) también.
 
+## #262d — ajustes de la auditoría del #262c (2026-12-24)
+
+El auditor ejecutó la ruta y `hgcashAutoCarga` con el arnés: no hay intercalado nuevo donde entren dos cargas. Ajustes:
+- La marca `manualChargeAt` se borra cuando la carga manual quedó VINCULADA a su transferencia (elegida en el modal, o
+  encontrada / reservada): una segunda transferencia real del mismo monto dentro de los 3 min vuelve a cargarse sola. Si la manual
+  no quedó vinculada a nada, la marca sigue (es la que evita la doble carga).
+- El movimiento que la automática deja en revisión lleva `chargeError` "AMBIGUO: un cajero estaba cargando a mano…": asignarlo
+  desde la bandeja pide confirmar SIEMPRE (antes, pasados 8 min, cargaba sin preguntar). Nota interna reescrita (ya no dice "no
+  hacer nada").
+- El aviso "YA le cargó SOLO" no salta si esta carga manual reservó OTRA transferencia del cliente.
+- Límites conocidos (anotados por el auditor, sin cambio): la marca es un solo casillero por cliente (dos cajeros con montos
+  distintos a la vez); si el cajero FUERZA con una automática en vuelo, entra solo la manual y la otra queda para revisión.
+- Tests `test-shared-ledger.js` 168 OK (los del #262 son sobre el código; el auditor ejecutó los casos reales).
+

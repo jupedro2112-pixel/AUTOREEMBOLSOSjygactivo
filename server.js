@@ -3560,9 +3560,9 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
         if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
         if (known) { await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending', claimingAt: null } }); return { ok: false, reason: 'manual_in_progress' }; }
         await BankMovement.updateOne({ movementId: movement.movementId },
-          { $set: { matchStatus: 'needs_review', claimingAt: null, matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargeError: `un cajero está cargando a mano $${Number(amount)} a este cliente en este momento` } });
+          { $set: { matchStatus: 'needs_review', claimingAt: null, matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargeError: `AMBIGUO: un cajero estaba cargando a mano $${Number(amount)} a este cliente; verificar si ESA carga era por esta transferencia antes de asignarla` } }); // "AMBIGUO" ⇒ asignarla desde la bandeja pide confirmar (#253b)
         if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'needs_review', matchedMovementId: movement.movementId } });
-        await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⏳ Llegó la transferencia de $${Number(amount).toLocaleString('es-AR')} mientras un cajero la estaba cargando A MANO: NO se cargó sola (serían dos cargas). Si la carga manual entró, queda vinculada sola; si no entró, asignala desde la bandeja.`).catch(() => {});
+        await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⏳ Llegó la transferencia de $${Number(amount).toLocaleString('es-AR')} mientras un cajero cargaba A MANO ese mismo monto: NO se cargó sola (podían ser dos cargas). Verificá: si la carga manual era por ESTA transferencia, no hay que hacer nada más; si eran DOS transferencias distintas (o la manual no entró), asignala desde la bandeja (te va a pedir confirmar).`).catch(() => {});
         _emitHgcashUpdate('manual en curso', movement.movementId);
         return { ok: false, reason: 'manual_in_progress' };
       }
@@ -14838,7 +14838,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         }
         // #262c la automática YA TERMINÓ hace instantes (el cajero no llegó a ver la nota): mismo aviso interno, con forzar.
         const _dn = await BankMovement.find({ direction: 'Inbound', matchStatus: 'auto_charged', matchedUserId: user.id, chargedAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount chargedAt').limit(20).lean();
-        const _dn1 = _dn.find((x) => _amountsEqual(x.amount, parseFloat(amount)));
+        const _dn1 = _preClaim ? null : _dn.find((x) => _amountsEqual(x.amount, parseFloat(amount))); // si esta carga reservó OTRA transferencia del cliente, es otra plata: no avisa
         if (_dn1) {
           await _mkClear();
           if (_preClaim) { await _sharedRelease(_shDep).catch(() => {}); await _preRelease(); _preClaim = null; }
@@ -14862,6 +14862,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
 
     if (result.success) {
       _credited = true; // #246b
+      if (_bankClaimed) await _mkClear(); // #262d: transferencia ELEGIDA por el cajero = vinculada seguro (ver arriba)
       // SLA: atender al cliente con una carga cuenta como respuesta (resuelve el reloj).
       await delayClockResolve(user.id, { responded: true, agentId: req.user.userId, agentUsername: req.user.username, via: 'operation', queueHint: 'cargas' });
       // Si hay bonus, acreditarlo en JUGAYGANA como individual_bonus en operación separada.
@@ -15424,6 +15425,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
           }
           const _cm = await BankMovement.findOne({ transactionId: _depositTxId }).select('movementId').lean();
           if (_cm && _cm.movementId) {
+            await _mkClear(); // #262d: esta carga manual YA quedó vinculada a SU transferencia: otra transferencia real del mismo monto puede cargarse sola
             await Transaction.updateOne({ id: _depositTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
             if (_dcDepAcct) _dniCbuUsageTouch(); // #244: vinculada a un banco con API ⇒ deja de contar para el tope del especial
           }

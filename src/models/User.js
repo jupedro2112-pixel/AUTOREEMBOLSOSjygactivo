@@ -344,7 +344,7 @@ const userSchema = new mongoose.Schema({
   // =============================================
   // Bloqueo de cuenta (solo admin general puede bloquear/desbloquear)
   // =============================================
-  // #252: carga manual en curso (la carga sin comprobante la respeta; solo se escribe con esa función prendida)
+  // #252: carga manual en curso (#262c: se escribe en TODA carga manual y toda carga automática la relee antes de enviar)
   manualChargeAt: { type: Date },
   manualChargeAmount: { type: Number },
   isBlocked: {

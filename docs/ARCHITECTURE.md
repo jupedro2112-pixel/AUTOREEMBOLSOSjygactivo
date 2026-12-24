@@ -1998,6 +1998,12 @@ transferencia reconocida queda `noReceipt.mode:'espera'` hasta que ese cliente m
 `_knownFromWait` revisa todo de nuevo y carga por `_knownFire` → `hgcashAutoCarga({ known: { receipt:true } })`. Campos nuevos:
 `Comprobante.looksReceipt`, `Comprobante.knownUsedFor`; `BankMovement.noReceipt.{mode:'espera'|'evaluando', via, trigger, retry}`.
 
+**#260z11 — tercer control `judgeTopic`.** Cuando hay respaldo (`info`) y la frase del código puede salir sin que la mire una
+persona (`p.judgeMoney` = modo RESPONDER, o `p.judgeTopic` = PROPONER con la tilde `autoSolo`), se le pregunta aparte a la IA si
+el cliente pregunta EXACTAMENTE por ese dato (viajan solo el final del mensaje del cliente, monto y tiempo). Solo `yes` deja salir:
+en RESPONDER lo demás ⇒ persona (`moneyBy:'tema'`); en PROPONER el agente conserva el borrador y no sale sola (`'tema-duda'`).
+Las listas de frases (`talksOther`, `PAY_TALK_RE` / `PAY_WIDE_RE` / `PAY_MINE_RE`) son solo el primer filtro.
+
 **#260z4.** Freno de plata de `generateReply`: `flagged` = `money_claim` (deposit / payout / both) ∨ `replyPromises` ∨ `statesMoney`
 ∨ `judgeMoney` (solo con `p.judgeMoney` y contexto de plata). Con `flagged`: `backedInfo` (usa `moneyBacking`) ⇒ `reply =
 moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.

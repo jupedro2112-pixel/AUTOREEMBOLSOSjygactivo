@@ -8429,3 +8429,19 @@ borraba la marca por "vinculada", y la transferencia nueva se cargaba sola (2 ca
   cargarse (la manual no deja `HgcashCharge`).
 - Tests `test-shared-ledger.js` 168 OK (de texto; los casos los ejecutó el auditor).
 
+## #260z12 — correcciones de la auditoría del #260z11 (2026-12-24)
+
+El auditor ejecutó la matriz completa de `judgeTopic` (3 formas de marcar × 11 resultados × 3 modos): la frase de plata sale sola
+SOLO con "yes"; ningún camino la saltea. Lo que empeoró eran tres ajustes de frases del mismo commit, corregidos:
+- `_containsAnswer`: "un / una / uno" ya no cuentan como el número 1 (una marcada "Estuvo mal" volvía a salir si el envoltorio
+  traía un artículo); "dos" = "2" ahora en los dos sentidos.
+- `PAY_MINE_RE`: describir la carga en plural / participio / por un tercero ("ya les llegó el pago?", "le mandamos al alias",
+  "mi señora hizo el pago", "transferencia enviada al cbu") no es preguntar por un retiro (y ya no puede recibir la frase del retiro).
+- `talksOther`: dos montos con un "más" cualquiera en el medio ya no frenan (solo "# más temprano / tarde … #"); "falta acreditar
+  5000" en singular tampoco ("faltan acreditar 5000" sí).
+- `judgeTopic` / `judgeMoney` leen el FINAL del mensaje del cliente (antes los primeros 600 caracteres: lo más nuevo quedaba afuera).
+- Prompt de `judgeTopic`: un mensaje corto de espera ("y?", "sigo esperando") es "yes"; con carga Y retiro, "yes" solo si pregunta por las dos.
+- `docs/ARCHITECTURE.md`: párrafo #260z11.
+- Pendiente menor: en PROPONER el agente no ve el motivo `tema-duda` en la barra (ve la frase como una sugerencia cualquiera).
+- Tests 383 OK. Sigue sin medirse contra la IA real.
+

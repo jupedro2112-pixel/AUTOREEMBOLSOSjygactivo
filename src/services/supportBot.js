@@ -340,14 +340,15 @@ const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|
 function talksOther(clientText) {
   const h = _norm(clientText || '').replace(/\b\d{1,2}:\d{2}\b/g, ' ').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b/g, ' # ').replace(/\s+/g, ' ');
   // dos montos, o un monto "más / de nuevo": "mandé 5000 y después 5000", "mandé 5 mil más"
-  if (/#[^#]*\bmas\b[^#]*#|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda|las|\d|#)|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
+  if (/# mas (temprano|tarde)\b[^#]*#|\bfaltan (acreditar|cargar) (las|\d|#)|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda)\b|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
   return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }
 const GIFT_TALK_RE = /\bbonos?\b|bonus|premio|regal|ruleta|reembols|fueguito|sorte|referid|comision|cashback|\bpromo|reintegr|devoluc|\bgiros?\b|bonific|cupon|torneo|gratis/;
 const DEP_TALK_RE = /\bcarg|acredit|deposit|fichas?|comprobante|transfer|transfir/;
 const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|\bmi pago\b|\bme hicieron (el|un) pago\b|\bpagad[oa]s?\b|\b(a|en) mi (cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
 const PAY_WIDE_RE = /\b(el|un) pago\b|\bya pago\b|\b(a|en|al) (el )?(cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b/;
-const PAY_MINE_RE = /\b(mande|transferi|envie|pase|deposite|pague|hice|realice|cargue|gire)\b|\bacabo de\b/;
+// el cliente describe un envío SUYO (o de alguien por él): "mandamos al alias", "mi señora hizo el pago", "¿les llegó el pago?", "hecho el pago"
+const PAY_MINE_RE = /\b(mande|transferi|envie|pase|deposite|pague|hice|realice|cargue|gire|mandamos|transferimos|enviamos|pagamos|hicimos|depositamos|giramos|hizo|hecho|enviad[oa]|realizad[oa]|recibieron|vieron)\b|\bacabo de\b|\b(les|le) (llego|entro|figura)\b|\bse envio\b|\bde mi (cuenta|banco|billetera)\b|\bpor mi\b/;
 // montos que nombra el CLIENTE ("10 mil", "10 lucas", "10k", "10.000", "10000")
 function _clientAmounts(ct) {
   const out = [];
@@ -448,7 +449,7 @@ const MONEY_JUDGE_PROMPT = [
 async function judgeMoney(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, claim: 'both' };
   const body = { model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 1000, system: [{ type: 'text', text: MONEY_JUDGE_PROMPT }],
-    messages: [{ role: 'user', content: `<cliente>${_tag(p.clientText, 600)}</cliente>\n<respuesta>${_tag(p.reply, 1200)}</respuesta>` }],
+    messages: [{ role: 'user', content: `<cliente>${_tag(String(p.clientText || '').slice(-600), 600)}</cliente>\n<respuesta>${_tag(p.reply, 1200)}</respuesta>` }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema: MONEY_JUDGE_SCHEMA } } };
   // `ok:false` = el control NO contestó algo usable ⇒ quien llama no manda la respuesta (ni la reemplaza por una frase de plata)
   for (let n = 0; n < 2; n++) {
@@ -476,6 +477,8 @@ const TOPIC_JUDGE_PROMPT = [
   '¿El cliente está preguntando EXACTAMENTE por eso?',
   '- "yes": pregunta o reclama por UNA sola carga (o un solo retiro) y nada indica que sea otra distinta a la del dato.',
   '- "no": habla de otra cosa: otro monto, más de una transferencia, "otra", "la segunda", "de nuevo", "una más", una posterior a la del dato, un bono, un premio, una promo, o pregunta por un retiro y el dato es una carga (o al revés).',
+  '- Un mensaje corto de espera o insistencia ("y?", "sigo esperando", "??", "hola?", "me cargaron?") sin nada que indique otra cosa es "yes".',
+  '- Si el dato trae una carga Y un retiro: "yes" solo si el cliente pregunta por las DOS cosas.',
   '- "unsure": no se puede saber.',
   'Ante la duda, "unsure".'
 ].join('\n');
@@ -485,7 +488,7 @@ async function judgeTopic(p) {
   if (i.dep) parts.push(`carga de ${_pesos(i.dep.amount)} acreditada ${agoText(i.dep.min)}`);
   if (i.pay) parts.push(`retiro de ${_pesos(i.pay.amount)} pagado${i.pay.paidMin != null ? ' ' + agoText(i.pay.paidMin) : ''}`);
   const body = { model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 1000, system: [{ type: 'text', text: TOPIC_JUDGE_PROMPT }],
-    messages: [{ role: 'user', content: `<cliente>${_tag(p.clientText, 600)}</cliente>\n<dato>${parts.join(' y ')}</dato>` }],
+    messages: [{ role: 'user', content: `<cliente>${_tag(String(p.clientText || '').slice(-600), 600)}</cliente>\n<dato>${parts.join(' y ')}</dato>` }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema: TOPIC_JUDGE_SCHEMA } } };
   for (let n = 0; n < 2; n++) {
     try {
@@ -1173,15 +1176,15 @@ const MARK_BAD = 'marcada como incorrecta';
 /** ¿Un agente marcó como incorrecta ESTA respuesta para ESTE tipo de pregunta? (sirve en modo responder y para las aprendidas) */
 // La respuesta marcada está (casi) entera dentro de la nueva ("Claro, <la misma frase>. Cualquier cosa avisame.") y no la niega.
 function _containsAnswer(draft, marked) {
-  const W = _ansWords(draft), M = [..._ansWords(marked)].filter((w) => w.length > 2);
-  if (M.length < 4 || _hasNo(W) !== _hasNo(new Set(M))) return false;
-  // la respuesta CORREGIDA (otro número, o una palabra que invierte el sentido) no es "la misma": no se bloquea
-  const _n2d = { uno: '1', una: '1', un: '1', dos: '2', tres: '3', cuatro: '4', cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9', diez: '10' };
+  // los números se comparan en cifras ("2 retiros" = "dos retiros"); "un / una / uno" NO: son artículos de relleno
+  const _n2d = { dos: '2', tres: '3', cuatro: '4', cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9', diez: '10' };
   const _dig = (set) => new Set([...set].map((w) => _n2d[w] || w));
-  // (los números se comparan en cifras: "2 retiros" = "dos retiros")
-  if ([..._dig(_ansWords(marked))].some((w) => /\d/.test(w) && !_dig(W).has(w)) || [..._dig(W)].some((w) => /\d/.test(w) && !_dig(_ansWords(marked)).has(w))) return false;
-  const MW = _ansWords(marked); // el conjunto COMPLETO (los números de 1–2 cifras no pasan el filtro de largo de `M`)
-  if (_polarDiff(W, MW)) return false;
+  const W0 = _ansWords(draft), MW = _ansWords(marked); // conjuntos COMPLETOS (los números de 1–2 cifras no pasan el filtro de largo de `M`)
+  const W = _dig(W0), MD = _dig(MW), M = [...MD].filter((w) => w.length > 2);
+  if (M.length < 4 || _hasNo(W0) !== _hasNo(MW)) return false;
+  // la respuesta CORREGIDA (otro número, o una palabra que invierte el sentido) no es "la misma": no se bloquea
+  if ([...MD].some((w) => /\d/.test(w) && !W.has(w)) || [...W].some((w) => /\d/.test(w) && !MD.has(w))) return false;
+  if (_polarDiff(W0, MW)) return false;
   return M.filter((w) => W.has(w)).length / M.length >= 0.85;
 }
 const _isMark = (c) => !!c && c.sugStatus === 'corrected' && c.sugText === MARK_BAD && c.kind !== 'cbu';

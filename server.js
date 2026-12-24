@@ -9390,14 +9390,16 @@ async function _sbRun(userId, username, messageId) {
     // se lo deja a él. Con plata pendiente (comprobante esperando, imagen reciente, retiro sin terminar) no sugiere texto.
     const sg = {};
     if (cfg.mode === 'suggest' && (SB_SUG_KINDS.includes(kind) || Object.prototype.hasOwnProperty.call(SB_SUG_NOTES, kind))) {
-      // Con plata pendiente no se sugiere TEXTO (sí el CBU, si lo pide): una respuesta general ahí confunde.
-      const money = kind !== 'cbu' && !!(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
-      const text = money || kind === 'cbu' ? '' : String((set && (set.sugText != null ? set.sugText : (SB_SUG_KINDS.includes(kind) ? set.draft : ''))) || '').trim();
-      const open = !money && (kind === 'cbu' || !!text);
+      // #260n Con plata pendiente (comprobante esperando, imagen reciente, retiro sin terminar) IGUAL se sugiere: el que decide es
+      // el agente. Solo se le avisa en la barra y ese chat no se cierra solo. (Antes no sugería nada y, como casi todos los
+      // clientes activos tienen algo pendiente, la barra salía vacía en 8 de cada 10 chats.)
+      const money = !!(uf && (uf.payoutOpen || uf.pendingReceipts > 0 || uf.recentImage));
+      const text = kind === 'cbu' ? '' : String((set && (set.sugText != null ? set.sugText : (SB_SUG_KINDS.includes(kind) ? set.draft : ''))) || '').trim();
+      const open = kind === 'cbu' || !!text;
       const why = set && set.reason && kind !== 'unknown' && !/^reclamo \/ plata$/.test(String(set.reason)) ? String(set.reason).replace(/^reclamo \/ plata: /, '').slice(0, 160) : '';
       sg.sugStatus = open ? 'open' : 'note';
       sg.sugDraft = text;
-      sg.sugNote = (money ? 'Tiene un comprobante o un retiro pendiente: te lo dejo a vos.' : (SB_SUG_NOTES[kind] ? SB_SUG_NOTES[kind] + (why ? ' — ' + why : '') : '')).trim();
+      sg.sugNote = [SB_SUG_NOTES[kind] ? SB_SUG_NOTES[kind] + (why ? ' — ' + why : '') : '', money ? 'Ojo: tiene un comprobante o un retiro pendiente.' : ''].filter(Boolean).join(' · ');
       sg.sugClose = open && sugCloseOk === true && (kind === 'ai' || kind === 'learned') && !soft;
     }
     const upd = Object.assign({ kind }, set || {}, sg); delete upd.sugText;
@@ -9461,7 +9463,6 @@ async function _sbRun(userId, username, messageId) {
     return end('learned', { draft: hit.entry.answer, sent }, Object.assign({ learned: 1 }, sent ? { sent: 1 } : {}));
   }
   // 2) La IA
-  if (sugMoney) return assist ? endAssist('', '') : end('handoff', { reason: 'tiene un comprobante o un retiro pendiente', draft: '(pasa a una persona)' }, { handoffs: 1 }); // sin IA
   if (assist && (!supportBot.isAvailable() || now < _sbAiDownUntil)) return endAssist('', '');
   if (!supportBot.isAvailable() || now < _sbAiDownUntil) return end('skipped', { reason: 'IA no disponible (sin clave o sin saldo)' }, { skipped: 1 });
   const noBudget = await _sbAiBudget(userId, cfg);

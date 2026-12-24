@@ -234,8 +234,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260l en APRENDIZAJE el reclamo sigue sin IA', res === 'complaint' && S.aiCalls === 0);
   res = await run({ cfg: { mode: 'suggest' }, humanAfter: true });
   t('#260k PROPONER: si el agente ya contestó, la sugerencia no se muestra (queda vencida)', res === 'ai' && !sugEv().length && S.logs.m1.sugStatus === 'stale' && !S.stats.sugShown, { res, log: S.logs.m1 });
-  res = await run({ cfg: { mode: 'suggest' }, anyOpenPayout: true });
-  t('#260l PROPONER: con un retiro sin terminar no sugiere texto, solo avisa', sugEv().length === 1 && sugEv()[0][2].open === false && sugEv()[0][2].text === '' && /pendiente/.test(sugEv()[0][2].note) && S.logs.m1.sugStatus === 'note', { res, ev: sugEv() });
+  res = await run({ cfg: { mode: 'suggest', closeOnReply: true }, anyOpenPayout: true });
+  t('#260n PROPONER: con un retiro sin terminar IGUAL sugiere, con el aviso y sin cerrar el chat', res === 'ai' && sugEv().length === 1 && sugEv()[0][2].open === true && !!sugEv()[0][2].text && /pendiente/.test(sugEv()[0][2].note) && sugEv()[0][2].close === false, { res, ev: sugEv() });
   res = await run({ cfg: { mode: 'learn' } });
   t('#260k APRENDIZAJE no sugiere nada', res === 'ai' && !sugEv().length && !S.logs.m1.sugStatus);
   t('#260k rutas de sugerencia: roles permitidos por lista y solo anotan', (src.slice(g, z).match(/if \(!SB_SUG_ROLES\.includes\(req\.user\.role\)\) return res\.status\(403\)/g) || []).length === 2 && /sugStatus: 'open' \},\s*\{ \$set: \{ sugStatus: action/.test(src.slice(g, z)) && api._sbNormCfg({ mode: 'suggest' }).mode === 'suggest' && api._sbNormCfg({ mode: 'x' }).mode === 'learn');

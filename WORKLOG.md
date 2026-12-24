@@ -7892,3 +7892,12 @@ doble clic— lo mandó hace menos de `CBU_AGENT_GAP_MS` (20 s), contesta `skipp
 lo mandó X hace unos segundos". Sin fila de ChatStatus o si la reserva falla, se manda como siempre. No cambia QUÉ CBU se manda
 (`_cbuForUser`). El botón CBU del CLIENTE y el bot no se tocan. SW v133. Sin auditoría independiente (cambio chico; tests
 `test-dni-cbu.js` 418 OK, `test-support-bot.js` 180 OK).
+
+## #260n — modo PROPONER: sugiere también con un comprobante / retiro pendiente (2026-12-24)
+
+Video del owner (primeras horas en Proponer): 24/12 → 58 mensajes, 46 "a una persona", 1 IA; casi todo decía "tiene un
+comprobante o un retiro pendiente" (hasta un "Gracias" o un "Ok"). El freno del #260l era demasiado ancho para este modo: casi
+todo cliente activo tiene algo pendiente. Ahora en Proponer se sugiere igual (decide el agente), con el aviso "Ojo: tiene un
+comprobante o un retiro pendiente" y sin cierre automático. En Responder el freno sigue como estaba (el bot no se mete) — OJO:
+con esos números, en Responder el bot se quedaría callado en la mayoría de los chats; hay que afinar ese freno (ventanas de
+`pendingReceipts` 24 h y `anyOpenPayout` sin límite) ANTES de pasar a Responder. Dato del video: enviadas tal cual 55–56%.

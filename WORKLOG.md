@@ -7971,3 +7971,29 @@ regla del CÓDIGO.
 - Panel: la tarjeta muestra "Confirmado" (⏳ = temporal), y "En observación (2 de 3)". SW v136. Un manual con la forma del #260r se
   descarta y se rearma releyendo la semana. Tests 218 OK. Auditoría independiente: ver abajo si quedó anotada.
 
+## #260t — el bot VE si una carga entró / un retiro salió + los 3 errores del video + auditoría del manual (2026-12-24)
+
+Owner: "sí, hacé lo pendiente: que el bot pueda ver si una carga entró o un retiro salió y los 3 errores del video".
+- **Estado real de la plata** (`_sbUserFacts` → `uf.money`, solo LECTURA): cargas acreditadas de 3 días (`Transaction` deposit),
+  comprobantes que siguen esperando y retiros de 7 días (`PendingPayout`, con `paidAt`). Viaja a la IA como "ESTADO DE SU PLATA"
+  (`moneyLines`). El pedido ahora dice: si figura ACREDITADA / PAGADO, decíselo con el dato; si figura esperando / en revisión,
+  decí el estado y pasalo; si no figura o no coincide, persona. Un envío sin respuesta del banco (#221) nunca va como fallado ni pagado.
+- Cinturón: "ya figura acreditada / pagado" solo sale si los datos lo respaldan y todo monto nombrado coincide (`stateBacked`);
+  si no, se frena como antes (`replyPromises`). Si la lectura falla (`money:null`) no afirma nada.
+- **RESPONDER — única excepción a "reclamo ⇒ persona" (pedida por el owner):** un reclamo con una carga acreditada en las últimas
+  3 h o un retiro pagado en el último día, y nada pendiente, lo contesta la IA con ese dato y el chat NO se cierra. Estafa / premio /
+  bono / "quiero una persona" siguen yendo directo a una persona.
+- **Error 1 (fuera de tema):** `ignoreNotAllowed` — un "gracias" / "ok" no se ignora ni se contesta; un "?", un mensaje corto, un
+  cliente enojado o algo de plata ⇒ persona. Y en RESPONDER se silencia recién a la SEGUNDA vez en el día.
+- **Error 2 (CBU cuando no va):** regalo / bono / premio / fueguito / ruleta / reembolso frenan el CBU (`WANTS_CBU_NO_RE`,
+  `CBU_BLOCK_RE`); si la IA pide mandarlo y el cliente no habló de cargar ni de una cuenta (`cbuAskLike`: "Por favor", "Mail mail") no se manda.
+- **Error 3 (PDF):** el pedido dice que por el chat solo van fotos / capturas / videos.
+- **Auditoría independiente del #260r/#260s (hecha; 10 hallazgos, todos corregidos):** (1) líneas que DICEN una cuenta / titular /
+  clave / otro canal sin dos puntos ya no entran, y toda respuesta de agente que nombra una cuenta llega tapada; (2) un cliente ya
+  no puede imitar "AGENTE contestó" (se sacan `|` y las etiquetas) y una charla solo prueba un dato si lo que dijo el agente ahí
+  comparte palabras con el dato; (3) las contradicciones se acumulan 7 días entre pasadas y un dato discutido pasa a temporal;
+  (4) `sensitive` lo decide el código (`manualIsSensitive`); (5) red / 429 / 5xx no cuentan para saltear la tanda (+1 reintento);
+  (6) guardar estricto (`_sbManualSave`); (7) "borrar" toma el candado; (8) índice `agentAt`; (9) respeta el tope diario (80%) y
+  "leer ahora" corre de fondo; (10) una sugerencia enviada (con o sin agregado) no es prueba.
+- Tests 246 OK. SW v137. **#260t todavía sin auditoría independiente** y nada de esto probado contra la IA real: seguir en PROPONER.
+

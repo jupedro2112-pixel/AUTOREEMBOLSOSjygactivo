@@ -18651,7 +18651,7 @@ async function sbManualAct(action) {
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'error');
         showToast('Manual: ' + escapeHtml(String(j.result || 'listo')), 'success');
-        loadSupportBot();
+        loadSupportBot(); if (action === 'run') setTimeout(loadSupportBot, 60000);
     } catch (e) { showToast(escapeHtml(e.message || 'No se pudo'), 'error'); }
 }
 window.sbManualAct = sbManualAct;

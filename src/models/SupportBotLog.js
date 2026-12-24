@@ -26,4 +26,5 @@ const schema = new mongoose.Schema({
 });
 schema.index({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });
 schema.index({ userId: 1, createdAt: -1 });
+schema.index({ agentAt: 1 }); // #260s: el manual y el barrido de pares buscan por la fecha de la respuesta del agente
 module.exports = mongoose.models.SupportBotLog || mongoose.model('SupportBotLog', schema);

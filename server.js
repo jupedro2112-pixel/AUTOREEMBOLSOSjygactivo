@@ -9215,6 +9215,27 @@ async function _sbUserFacts(userId, now) {
       if (img && new Date(img.timestamp).getTime() < lastDepTs) recentImage = false;
     } catch (_) {}
   }
+  // #260t ESTADO REAL DE SU PLATA (owner 24/12: "que el bot pueda ver si una carga entró o un retiro salió"). Solo LECTURA: las
+  // cargas acreditadas de los últimos 3 días, los comprobantes que siguen esperando y los retiros de la última semana. Si alguna
+  // lectura falla va `money:null` y la IA no afirma nada (sigue como antes: lo pasa a una persona).
+  let money = null;
+  try {
+    const mins = (d) => Math.max(0, Math.round((now - (new Date(d).getTime() || now)) / 60000));
+    const [deps, recs, pays] = await Promise.all([
+      Transaction.find({ userId, type: 'deposit', timestamp: { $gte: new Date(now - 3 * day) } }).sort({ timestamp: -1 }).limit(3).select('amount timestamp').lean(),
+      Comprobante.find({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Math.max(now - day, lastDepTs + 1)) } }).sort({ createdAt: -1 }).limit(3).select('amount createdAt').lean(),
+      PendingPayout.find({ userId, createdAt: { $gte: new Date(now - 7 * day) } }).sort({ createdAt: -1 }).limit(3).select('status amount createdAt paidAt hgSendUnknown').lean()
+    ]);
+    money = {
+      deposits: (deps || []).filter((d) => Number(d.amount) > 0).map((d) => ({ amount: Number(d.amount), min: mins(d.timestamp) })),
+      receipts: (recs || []).map((c) => ({ amount: Number(c.amount) || 0, min: mins(c.createdAt) })),
+      // un envío sin respuesta clara del banco (#221) nunca se informa como pagado ni como rechazado
+      payouts: (pays || []).map((p) => ({ amount: Number(p.amount) || 0, min: mins(p.createdAt), status: p.hgSendUnknown === true && p.status !== 'paid' ? 'paying' : p.status, paidMin: p.status === 'paid' && p.paidAt ? mins(p.paidAt) : null })),
+      imageWaiting: !!recentImage
+    };
+  } catch (e) { money = null; logger.warn(`[support-bot] no pudo leer el estado de la plata: ${e.message}`); }
+  // ¿Hay algo que YA terminó y es reciente? (una carga acreditada en las últimas 3 h o un retiro pagado en el último día)
+  const moneyFresh = !!money && (money.deposits.some((d) => d.min <= 180) || money.payouts.some((p) => p.status === 'paid' && p.paidMin != null && p.paidMin <= 1440));
   const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
   let platformNote = '';
   if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
@@ -9225,7 +9246,7 @@ async function _sbUserFacts(userId, now) {
     phoneVerified: u.phoneVerified === true, blocked: u.isBlocked === true, platformNote,
     recentImage: !!recentImage, pendingReceipts, botReplies,
     payout: payout ? `${payoutTxt[payout.status] || payout.status}, de $${Math.round(Number(payout.amount) || 0).toLocaleString('es-AR')}` : '',
-    payoutOpen: !!anyOpenPayout
+    payoutOpen: !!anyOpenPayout, money, moneyFresh
   };
 }
 // La charla de las últimas 24 h como la ve el cliente (sin notas internas). Lo del bot va como "assistant"; el resto, marcado.
@@ -9360,10 +9381,14 @@ async function _sbManualLock() {
   } catch (_) { return null; }
 }
 // Arma / actualiza el manual si hay charlas nuevas suficientes. Devuelve un texto corto con lo que pasó. `force` = ahora (panel).
+// Guardar el manual SIN tragarse el error (`setConfig` devuelve false y sigue): si no se guardó, la pasada falla y no dice "actualizado".
+async function _sbManualSave(value) { if (!(await setConfig(SB_MANUAL_KEY, value))) throw new Error('no se pudo guardar el manual'); }
 async function _sbManualRun(force) {
   const cfg = await _sbCfg();
   if (cfg.autoApprove !== true || !(await featureFlags.isOn('supportBot'))) return 'apagado';
   if (!supportBot.isAvailable() || Date.now() < _sbAiDownUntil) return 'IA no disponible';
+  // el manual no se come el presupuesto de contestar: no corre si ya se usó el 80% del tope de llamadas del día
+  try { const st = await SupportBotStat.findOne({ day: _artDateKey() }).select('aiCalls').lean(); if (((st && st.aiCalls) || 0) >= cfg.dailyAiMax * 0.8) return 'tope de llamadas a la IA del día'; } catch (_) {}
   const read = async () => { const d = await Config.findOne({ key: SB_MANUAL_KEY }).select('value').lean(); return _sbManualNorm(d && d.value); }; // estricto: tira si la base falla
   const m = await read();
   const now = Date.now();
@@ -9378,21 +9403,21 @@ async function _sbManualRun(force) {
   try {
     const m2 = await read();
     if (m2.ranAt !== m.ranAt || m2.cursor !== m.cursor) return 'lo armó otra instancia';
-    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName').lean();
+    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus').lean();
     if (!rows.length) return 'sin charlas nuevas';
     const cursor = new Date(rows[rows.length - 1].agentAt).getTime() || now;
     const base = { items: m.items, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: '', fails: 0 };
     // Lo que el agente mandó TAL CUAL como lo sugirió el bot no es una respuesta de agente (regla del #260k): no prueba nada.
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    const own = rows.filter((x) => !(x.draft && _nt(x.agentAnswer) === _nt(x.draft)));
-    if (!own.length) { await setConfig(SB_MANUAL_KEY, Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
+    const own = rows.filter((x) => x.sugStatus !== 'sent' && !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft))));
+    if (!own.length) { await _sbManualSave( Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
     const r = await supportBot.buildManual({ items: m.items, pairs: own, model: cfg.model });
     if (r.usage) _sbCost(r);
     if (!r.ok) {
       if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
       // No avanza: esas charlas se leen en la próxima pasada. Si la MISMA tanda falla 3 veces (no por falta de saldo / clave), se saltea.
-      const fails = r.unavailable ? m.fails : m.fails + 1, skip = fails >= 3;
-      await setConfig(SB_MANUAL_KEY, Object.assign(base, { fails: skip ? 0 : fails, cursor: skip ? cursor : m.cursor, lastError: String(r.error || 'error').slice(0, 170) + (skip ? ' (tanda salteada)' : '') }));
+      const fails = (r.unavailable || r.transient) ? m.fails : m.fails + 1, skip = fails >= 3; // red / saturación no cuentan: esas charlas se leen después
+      await _sbManualSave( Object.assign(base, { fails: skip ? 0 : fails, cursor: skip ? cursor : m.cursor, lastError: String(r.error || 'error').slice(0, 170) + (skip ? ' (tanda salteada)' : '') }));
       _sbManualCache = { at: 0, v: null };
       logger.warn(`[support-bot] manual: ${r.error}`);
       return 'error: ' + r.error;
@@ -9401,7 +9426,7 @@ async function _sbManualRun(force) {
     // lo contradice más de lo que lo apoya, y lo que dejó de aparecer vence (lo temporal, a los pocos días).
     const ap = supportBot.manualApply(m.items, r.ops, own, now);
     const nOk = ap.items.filter((x) => supportBot.manualConfirmed(x)).length;
-    await setConfig(SB_MANUAL_KEY, { items: ap.items, cursor, ranAt: now, updatedAt: new Date().toISOString(), runs: m.runs + 1, pairs: m.pairs + own.length, lastError: '', fails: 0,
+    await _sbManualSave( { items: ap.items, cursor, ranAt: now, updatedAt: new Date().toISOString(), runs: m.runs + 1, pairs: m.pairs + own.length, lastError: '', fails: 0,
       changes: `última pasada: ${ap.added} nuevo(s) en observación, ${ap.dropped} desmentido(s), ${ap.expired} vencido(s)` });
     _sbManualCache = { at: 0, v: null };
     _sbStat({ manualRuns: 1 });
@@ -9577,6 +9602,10 @@ async function _sbRun(userId, username, messageId) {
     // mismas condiciones que cuando cierra el bot: chat en Abiertos y nada esperando a una persona
     try { const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean(); sugCloseOk = !!(cs1 && cs1.status === 'open') && !(await _sbPendingForHuman(userId, now, cs1)); } catch (_) { sugCloseOk = false; }
   }
+  // #260t En RESPONDER, un "¿y mi carga?" / "¿me pagaron?" con una carga recién ACREDITADA o un retiro recién PAGADO (y nada
+  // pendiente: lo pendiente ya salió más arriba) lo contesta la IA con ese dato. Cualquier otro reclamo sigue yendo a una persona.
+  // El chat NO se cierra solo (`soft`), así un agente lo ve igual.
+  if (reply && complaint && !uf.blocked && uf.moneyFresh && !_all.some((c) => /estaf|robar|robo|chorr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgane\b|premio|bono|regal/i.test(String(c)))) { complaint = false; soft = true; }
   const assist = cfg.mode === 'suggest' && complaint && !uf.blocked;
   const endAssist = (draft, why) => end('complaint', { reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, { complaints: 1, handoffs: 1 });
   if ((uf.blocked || complaint) && !assist) {
@@ -9608,7 +9637,7 @@ async function _sbRun(userId, username, messageId) {
   // los ejemplos de reclamos (`sensitive`) solo se usan cuando el bot le propone a un agente
   const examples = supportBot.pickExamples(text, approved.filter((e) => assist ? true : e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
-  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist }); // #260r + su manual
+  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text }); // #260r + su manual
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
@@ -9620,8 +9649,13 @@ async function _sbRun(userId, username, messageId) {
   if (r.sendCbu) {
     // #260f: aunque lo pida la IA, el CBU de carga no sale si el cliente habla de un retiro / cobro / su propia cuenta.
     if (supportBot.cbuBlocked(text)) {
-      if (reply) await _sbHandoff(userId, username, 'pide una cuenta pero habla de un retiro / de su propia cuenta: no se le mandó el CBU', cfg, msg, '', { silent: true });
-      return end('handoff', { draft: '(pasa a una persona)', reason: 'CBU frenado: habla de un retiro o de su cuenta' }, { handoffs: 1 });
+      if (reply) await _sbHandoff(userId, username, 'pide una cuenta pero habla de un retiro / de su propia cuenta / de un regalo o bono: no se le mandó el CBU', cfg, msg, '', { silent: true });
+      return end('handoff', { draft: '(pasa a una persona)', reason: 'CBU frenado: habla de un retiro, de su cuenta o de un regalo / bono' }, { handoffs: 1 });
+    }
+    // #260t La IA quiso mandar el CBU pero el cliente no habló de cargar ni de una cuenta ("por favor", un nombre): no se manda.
+    if (!supportBot.cbuAskLike(text)) {
+      if (reply) await _sbHandoff(userId, username, 'no quedó claro qué pide (aprende de tu respuesta)', cfg, msg, '', { silent: true });
+      return end('unknown', { draft: '(no sabe: lo deja para una persona)', reason: 'no pidió los datos para cargar' }, { unknown: 1, handoffs: 1 });
     }
     return _sbCbu(userId, username, cfg, msg, reply, end);
   }
@@ -9637,6 +9671,9 @@ async function _sbRun(userId, username, messageId) {
   if (r.ignore) {
     let sent = false;
     if (reply) {
+      // #260t Se lo silencia recién a la SEGUNDA vez en el día que escribe algo fuera de tema (una sola lectura mala no lo deja 12 h sin respuesta).
+      let again = false; try { again = !!(await SupportBotLog.exists({ userId, kind: 'ignore', messageId: { $ne: messageId }, createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } })); } catch (_) {}
+      if (!again) { if (r.reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ignore', close: false }); return end('ignore', { draft: r.reply, sent, reason: 'fuera de tema (1ª vez: no se lo silencia)' }, Object.assign({ ignored: 1 }, sent ? { sent: 1 } : {})); }
       await ChatStatus.updateOne({ userId }, { $set: { sbMuteUntil: new Date(Date.now() + cfg.muteHours * 3600 * 1000) } }).catch(() => {});
       if (r.reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ignore', close: false });
       _emitAdminOnlyChatNote(userId, username, `🤖 Soporte con IA dejó de contestarle por ${cfg.muteHours} h (mensajes fuera de tema o molestos). Si necesita algo, atendelo vos.`).catch(() => {});
@@ -9771,13 +9808,19 @@ app.post('/api/admin/support-bot/manual', authMiddleware, adminMiddleware, _sbGa
   try {
     const action = String((req.body || {}).action || '');
     if (action === 'reset') {
-      await Config.deleteOne({ key: SB_MANUAL_KEY }); _sbManualCache = { at: 0, v: null };
+      // con el candado: si hay una pasada en curso, al terminar volvería a escribir lo que se acaba de borrar
+      const owner = await _sbManualLock();
+      if (!owner) return res.status(409).json({ error: 'Se está leyendo charlas en este momento. Probá de nuevo en un minuto.' });
+      try { await Config.deleteOne({ key: SB_MANUAL_KEY }); _sbManualCache = { at: 0, v: null }; }
+      finally { Config.updateOne({ key: SB_MANUAL_LOCK_KEY, 'value.owner': owner }, { $set: { 'value.until': 0 } }).catch(() => {}); }
       logger.info(`[support-bot] ${req.user.username} borró el manual (se arma de cero)`);
       return res.json({ success: true, result: 'borrado' });
     }
     if (action !== 'run') return res.status(400).json({ error: 'Acción inválida' });
     if ((await _sbCfg(true)).autoApprove !== true) return res.status(400).json({ error: 'Prendé la tilde "Aprobar solo lo aprendido" y guardá: el manual se arma con esa tilde.' });
-    res.json({ success: true, result: await _sbManualRun(true) });
+    // No se espera a la IA (puede tardar más que el corte del balanceador): corre de fondo y el panel recarga la tarjeta.
+    _sbManualRun(true).then((r) => logger.info(`[support-bot] manual a mano (${req.user.username}): ${r}`)).catch((e) => logger.warn(`[support-bot] manual a mano: ${e.message}`));
+    res.json({ success: true, result: 'leyendo las charlas nuevas; actualizá esta sección en un minuto' });
   } catch (e) { logger.warn(`[support-bot] manual a mano: ${e.message}`); res.status(500).json({ error: 'No se pudo armar ahora' }); }
 });
 // Probar sin tocar a ningún cliente: qué contestaría a esta pregunta.
@@ -9797,7 +9840,7 @@ app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate
     const _ex = supportBot.pickExamples(text, _appr.filter((e) => e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
     if (!supportBot.isAvailable()) return res.status(400).json({ error: 'La IA no tiene clave configurada (Config privada → IA de comprobantes).' });
     const cargo = (req.body || {}).stage === 'cargo';
-    const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), examples: _ex, agentName: cfg.agentName, model: cfg.model, history: [{ role: 'user', text: '[cliente] ' + text }],
+    const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), examples: _ex, agentName: cfg.agentName, model: cfg.model, history: [{ role: 'user', text: '[cliente] ' + text }], clientText: text,
       user: { username: 'cliente_prueba', accountDays: cargo ? 40 : 0, deposits: cargo ? 6 : 0, lastDepositDays: cargo ? 2 : null, phoneVerified: true } });
     _sbCost(r);
     if (!r.ok) return res.status(502).json({ error: r.error || 'La IA no respondió' });

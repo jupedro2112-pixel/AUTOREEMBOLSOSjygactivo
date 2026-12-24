@@ -1951,3 +1951,11 @@ agrega candidatos y vence lo viejo. `manualUsable(items, now)` = confirmados (�
 (`MANUAL_TEMP_DAYS` 3 / `MANUAL_STABLE_DAYS` 30; candidatos `MANUAL_CAND_DAYS` 7): es lo ÚNICO que llega a la IA que contesta
 (`_sbManualFacts`). Ya no existe el descarte "menos del 60%": una pasada no puede borrar nada salvo por contradicción o vencimiento.
 
+**#260t ESTADO DE LA PLATA y cinturones.** `_sbUserFacts` agrega `money = { deposits[{amount,min}], receipts[{amount,min}],
+payouts[{amount,min,status,paidMin}], imageWaiting }` (o `null` si falló la lectura) y `moneyFresh`. `supportBot.userFactsText` lo
+escribe con `moneyLines`; `generateReply` deja pasar una frase de "ya está" solo con `stateBacked(reply, user)`. `generateReply`
+recibe `clientText` (lo que escribió el cliente, junto) para `ignoreNotAllowed`. En `_sbRun`: reclamo + `moneyFresh` en modo
+`reply` ⇒ lo decide la IA con `soft` (no cierra); `send_cbu` de la IA pasa por `cbuBlocked` y `cbuAskLike`; el silencio
+(`sbMuteUntil`) exige un `ignore` previo en 24 h. Manual tras la auditoría: cada dato guarda además `recent[[cliente, ts]]` y
+`against[[cliente, ts]]`; `manualApply` exige que la charla citada respalde el texto (`qCommon` ≥ 2 con la respuesta del agente).
+

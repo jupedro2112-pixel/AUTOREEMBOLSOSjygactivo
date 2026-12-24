@@ -1975,3 +1975,8 @@ carga de ≤ 30 min)`. `send_cbu` de la IA pasa si `cbuAskLike(text)` o (`isYes(
 `adminOnly` con la acción, el agente y la propuesta. `_sbManualRun`: una fila `sugStatus:'sent'` entra como prueba solo con
 `afterKind:'ok'`; `buildManual` le pasa a la IA la acción del agente y la reacción del cliente.
 
+**#260y.** `_sbCases()` (14 días, hasta 4000 filas, memoria 3 min) alimenta `supportBot.caseExamples(text, cases, n)` (ejemplos
+extra en modo `suggest`) y `supportBot.mastered(text, cases, kind, draft)`. `cfg.autoSolo` (apagada): en `_sbRun`, `soloCheck` deja
+salir sola una respuesta `ai` o el CBU en modo `suggest`; `_sbSend` acepta `opts.solo` solo si la config releída sigue en `suggest`
+con `autoSolo`. `end()` marca `sugStatus:'solo'` (no emite sugerencia). `_sbNoteClientAfter` también mide las `solo`.
+

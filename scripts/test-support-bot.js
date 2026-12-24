@@ -184,7 +184,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     PendingPayout: { find: (q) => { if (!q.status) return chain(() => S.pays || []); S.cleanQ = q; return chain(() => S.oldPayouts || []); }, updateOne: async (q, u) => { (S.cleaned = S.cleaned || []).push({ q, u }); return { modifiedCount: 1 }; }, findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout || !!(S.payout && ['pending_review', 'paying', 'failed'].includes(S.payout.status)) },
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
-      countDocuments: async (q) => { S.manualQ = q; return (S.pairs || []).length; }, exists: async () => !!S.prevIgnore, find: () => chain(() => (S.pairs || []).slice(0, 300)),
+      countDocuments: async (q) => { S.manualQ = q; return (S.pairs || []).length; }, exists: async () => !!S.prevIgnore, find: (q) => chain(() => ((q && q.$or) ? (S.cases || []) : (S.pairs || []).slice(0, 300))),
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
       updateOne: async (q, u) => { const l = S.logs[q.messageId] || (S.logs[q.messageId] = {}); if ('agentAnswer' in q && (l.agentAnswer || '') !== q.agentAnswer) return { modifiedCount: 0 }; Object.assign(l, u.$set); return { modifiedCount: 1 }; },
       findOne: (q) => chain(() => { const a = Object.values(S.logs).filter((x) => x.userId === q.userId); return a.length ? Object.assign({}, a[a.length - 1]) : null; }),
@@ -200,7 +200,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     setTimeout: (fn) => { const h = setTimeout(fn, 0); return h; }, clearTimeout
   };
   const names = Object.keys(world);
-  const api = new Function(...names, fnSrc + '\nreturn { _sbNoteClientAfter, _sbManualRun, _sbManualFacts, _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbManualCache = { at: 0, v: null }; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
+  const api = new Function(...names, fnSrc + '\nreturn { _sbNoteClientAfter, _sbManualRun, _sbManualFacts, _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbManualCache = { at: 0, v: null }; _sbCasesCache = { at: 0, v: [] }; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
   const run = async (o) => { reset(o); api.reset(); const res = await api._sbRun('u1', 'ana', 'm1'); await new Promise((r) => setTimeout(r, 5)); return res; };
   const toClient = () => S.sent.filter((m) => m.receiverId === 'u1');
 
@@ -708,6 +708,31 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   ax.calls.length = 0; await genR({ reply: 'El mínimo es $4.999' }, {}, 'x'); ax.next = { data: { stop_reason: 'end_turn', usage: {}, content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', handoff: false, handoff_reason: '', ignore: false, send_cbu: false, unknown: false, learn_question: '', learn_answer: '' }) }] } };
   await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] hola' }], joined: ['hola', 'una consulta', 'el minimo?'] });
   t('#260x el aviso de "3 mensajes seguidos" viaja en el pedido', /acaba de mandar 3 mensajes seguidos/.test(JSON.stringify(ax.calls[ax.calls.length - 1].body.system)));
+
+  // #260y
+  console.log('10) #260y memoria de casos y temas dominados (contestar sola)');
+  const cs = (n, o) => Array.from({ length: n }, (_, i) => Object.assign({ userId: 'c' + i, question: 'cual es el minimo para retirar', agentAnswer: 'El retiro mínimo es de $4.999', sugDraft: 'El retiro mínimo es de $4.999', sugStatus: 'sent', afterKind: 'ok', kind: 'ai' }, typeof o === 'function' ? o(i) : o));
+  t('#260y casos parecidos ya resueltos (2+ clientes) van como ejemplos; uno solo, o con una cuenta, no', sb.caseExamples('cual es el minimo de retiro', cs(3), 6).length === 1 && sb.caseExamples('cual es el minimo de retiro', cs(1), 6).length === 0 && sb.caseExamples('cual es el minimo de retiro', cs(3, { agentAnswer: 'transferi al alias salavip' }), 6).length === 0 && sb.caseExamples('cual es el minimo de retiro', cs(3, { afterKind: 'bad' }), 6).length === 0);
+  t('#260y tema DOMINADO: 5 aceptadas tal cual de 3+ clientes, ninguna editada / rechazada', !!sb.mastered('cual es el minimo para retirar', cs(5), 'ai', 'El retiro mínimo es de $4.999') && !sb.mastered('cual es el minimo para retirar', cs(4), 'ai', 'El retiro mínimo es de $4.999') && !sb.mastered('cual es el minimo para retirar', cs(6, { userId: 'c0' }), 'ai', 'El retiro mínimo es de $4.999'));
+  t('#260y UNA sola editada o rechazada (o varios clientes disconformes) le saca el "dominado"', !sb.mastered('cual es el minimo para retirar', cs(8, (i) => (i === 7 ? { sugStatus: 'discarded' } : {})), 'ai', 'El retiro mínimo es de $4.999') && !sb.mastered('cual es el minimo para retirar', cs(8, (i) => (i === 7 ? { sugStatus: 'edited' } : {})), 'ai', 'El retiro mínimo es de $4.999') && !sb.mastered('cual es el minimo para retirar', cs(8, (i) => (i > 4 ? { afterKind: 'bad' } : {})), 'ai', 'El retiro mínimo es de $4.999'));
+  t('#260y no vale para OTRA pregunta ni para una respuesta distinta de las aceptadas', !sb.mastered('como reclamo el reembolso semanal', cs(8), 'ai', 'El retiro mínimo es de $4.999') && !sb.mastered('cual es el minimo para retirar', cs(8), 'ai', 'Podés retirar cuando quieras sin límite alguno') && !sb.mastered('cual es el minimo para retirar', cs(8), 'cbu', ''));
+  const soloRun = (o) => run(Object.assign({ cfg: { mode: 'suggest', autoSolo: true, closeOnReply: true }, msg: mkMsg('cual es el minimo para retirar'), cases: cs(6), ai: { ok: true, reply: 'El retiro mínimo es de $4.999' } }, o));
+  res = await soloRun({});
+  t('#260y PROPONER + tilde + tema dominado ⇒ la IA contesta SOLA, queda la nota interna y no se le propone nada al agente', res === 'ai' && toClient().length === 1 && S.notes.length === 1 && /contestó SOLA/.test(S.notes[0]) && sugEv().length === 0 && S.logs.m1.sugStatus === 'solo' && S.stats.solo === 1, { res, n: S.notes, l: S.logs.m1 });
+  res = await soloRun({ cfg: { mode: 'suggest', closeOnReply: true } });
+  t('#260y sin la tilde (de fábrica) NADA sale solo: se le propone al agente como siempre', res === 'ai' && !toClient().length && sugEv().length === 1 && S.logs.m1.sugStatus === 'open');
+  res = await soloRun({ cases: cs(4) });
+  t('#260y un tema que todavía no domina ⇒ se le propone al agente', !toClient().length && sugEv().length === 1);
+  res = await soloRun({ pendingReceipts: 1 });
+  const sA = toClient().length;
+  res = await soloRun({ human: true });
+  t('#260y con plata pendiente o un agente atendiendo el chat, no contesta sola', sA === 0 && !toClient().length, { sA });
+  res = await soloRun({ msg: mkMsg('no me llego la carga, cual es el minimo para retirar') });
+  t('#260y un reclamo nunca sale solo', !toClient().length);
+  res = await soloRun({ msg: mkMsg('para cargar'), cases: cs(6, { question: 'para cargar', kind: 'cbu', sugDraft: '', agentAnswer: '' }) });
+  t('#260y pedido de CBU dominado ⇒ manda los datos sola', res === 'cbu' && toClient().length >= 1 && S.logs.m1.sugStatus === 'solo', { res });
+  res = await soloRun({ cases: cs(3, { sugStatus: '', sugDraft: '' }), ai: { ok: true, reply: 'Dame un momento' } });
+  t('#260y en PROPONER la IA recibe como ejemplo los casos parecidos que ya resolvieron los agentes', S.aiArgs.examples.some((e) => /4\.999/.test(e.answer)), S.aiArgs && S.aiArgs.examples);
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

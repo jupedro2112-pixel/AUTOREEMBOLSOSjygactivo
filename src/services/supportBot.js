@@ -778,6 +778,48 @@ async function buildManual(p) {
   return Object.assign({ ok: true, ops: { confirm: arr(out.confirm), contradict: arr(out.contradict), add: arr(out.add) } }, meta);
 }
 
+// ── #260y MEMORIA DE CASOS y TEMAS DOMINADOS (owner 24/12: "que aprenda en base a lo que ve, que vaya mejorando solo… que se maneje
+// al 99% la IA; ahora al principio que le pregunte al agente, pero que sirva para aprender al extremo") ──
+// `cases` = filas recientes de SupportBotLog [{userId, question, agentAnswer, sugDraft, sugStatus, afterKind, kind}].
+/** Casos parecidos que YA resolvió un agente (de 2 o más clientes distintos): van a la IA como ejemplos desde el primer día. */
+function caseExamples(text, cases, n) {
+  const q = qTokens(text); if (!q.length) return [];
+  const hits = [];
+  for (const c of (cases || [])) {
+    if (!c || !c.agentAnswer || c.afterKind === 'bad' || c.kind === 'cbu') continue;
+    const ct = qTokens(c.question); if (qCommon(q, ct) < 1) continue;
+    const sc = qSimilarity(q, ct); if (sc < 0.45) continue;
+    if (MANUAL_ACCOUNT_RE.test(c.agentAnswer) || !textIsSafe(c.agentAnswer) || /\d(?:[ .-]?\d){9,}/.test(String(c.question))) continue; // nada con una cuenta
+    hits.push({ sc, c });
+  }
+  if (new Set(hits.map((h) => String(h.c.userId))).size < 2) return [];
+  const seen = new Set(), out = [];
+  for (const h of hits.sort((a, b) => b.sc - a.sc)) { const k = _norm(h.c.agentAnswer).slice(0, 80); if (seen.has(k)) continue; seen.add(k); out.push({ question: String(h.c.question).slice(0, 200), answer: String(h.c.agentAnswer).slice(0, 400) }); if (out.length >= (n || 6)) break; }
+  return out;
+}
+/**
+ * ¿Este tipo de pregunta el bot YA LA DOMINA? Lo dicen los agentes con sus clics, no la IA: preguntas parecidas donde la propuesta
+ * fue ACEPTADA tal cual 5 o más veces (3 o más clientes distintos), NINGUNA editada / rechazada / reemplazada, y casi ningún cliente
+ * disconforme después. Para una respuesta escrita, además tiene que parecerse a las que se aceptaron.
+ * @returns {{accepted:number}|null}
+ */
+const MASTER_MIN_ACCEPTED = 5, MASTER_MIN_CLIENTS = 3;
+function mastered(text, cases, kind, draft) {
+  const q = qTokens(text); if (!q.length) return null;
+  const d = draft ? qTokens(draft) : null;
+  let acc = 0, neg = 0, bad = 0; const users = new Set();
+  for (const c of (cases || [])) {
+    if (!c || !c.sugStatus || (kind === 'cbu') !== (c.kind === 'cbu')) continue;
+    if (qSimilarity(q, qTokens(c.question)) < 0.6) continue;
+    if (c.sugStatus === 'edited' || c.sugStatus === 'discarded' || c.sugStatus === 'ignored') { neg++; continue; }
+    if (c.sugStatus !== 'sent' && c.sugStatus !== 'solo') continue;
+    if (d && qSimilarity(d, qTokens(c.sugDraft)) < 0.5) continue;
+    if (c.afterKind === 'bad') { bad++; continue; }
+    acc++; if (c.sugStatus === 'sent') users.add(String(c.userId)); // "clientes distintos" lo dan solo las que aceptó un agente
+  }
+  return (acc >= MASTER_MIN_ACCEPTED && users.size >= MASTER_MIN_CLIENTS && neg === 0 && bad * 5 <= acc) ? { accepted: acc } : null;
+}
+
 // ── Respuestas aprendidas: comparar preguntas SIN IA (palabras normalizadas, raíz de 4 letras, "no" cuenta) ──
 // #260 (auditoría A1): las palabras que cambian el sentido (como, cuando, donde, ya, me, nada, quiero, puedo…) NO son vacías: con ellas
 // "cómo hago para cargar" y "ya cargué y nada" dejan de parecerse.
@@ -834,6 +876,6 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
+  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

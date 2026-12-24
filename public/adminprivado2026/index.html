@@ -1810,6 +1810,7 @@
                         <label>Respuestas por charla antes de pasar<br><input id="sbMax" type="number" min="1" max="20" class="form-input" style="width:80px"></label>
                         <label style="display:flex;gap:6px;align-items:center"><input id="sbClose" type="checkbox"> Cerrar el chat cuando lo resuelve el bot</label>
                         <label style="display:flex;gap:6px;align-items:center" title="Sin esta tilde, lo aprendido de los agentes queda en Para aprobar hasta que lo apruebes vos"><input id="sbAuto" type="checkbox"> Aprobar solo lo aprendido (lo revisa la IA, sin revisión de una persona)</label>
+                        <label style="display:flex;gap:6px;align-items:center" title="Solo en modo PROPONER. Un tipo de pregunta pasa a contestarse sola cuando los agentes aceptaron la propuesta tal cual 5 veces (3 clientes distintos) y nadie la editó ni la rechazó. Si después alguien la corrige, vuelve a pedir confirmación."><input id="sbSolo" type="checkbox"> Que conteste SOLA lo que ya domina (lo que los agentes ya le aceptaron 5 veces sin cambiarlo)</label>
                     </div>
                     <div style="margin-top:.7rem;font-size:.85rem">Información extra para el bot (promos del momento, horarios, aclaraciones; una por línea). No pongas CBU ni teléfonos.<br>
                         <textarea id="sbExtra" class="form-input" rows="4" maxlength="4000" style="width:100%"></textarea></div>

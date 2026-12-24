@@ -8064,3 +8064,22 @@ que le responde el cliente. Y a veces de 3 cosas que dijo el cliente juntas toma
   avisa cuántos mandó (`joined`).
 - Tests 277 OK. Sin auditoría independiente de #260w / #260x. Seguir en PROPONER.
 
+## #260y — memoria de casos + temas dominados: el camino a que conteste sola (2026-12-24)
+
+Owner: "quiero que funcione como la IA en sí, que aprenda en base a lo que ve y vaya mejorando; que se maneje al 99% la IA y lo
+que no sepa, ahí sí una persona; quiero reducir personal. Ahora al principio que le pregunte al agente, pero que sirva para
+aprender al extremo." Y: "la auditoría se hace siempre, ¿por qué me preguntás?" (regla nueva en CLAUDE.md: auditar siempre, sin preguntar).
+- **Memoria de casos** (`_sbCases`, 14 días de `SupportBotLog`, memoria 3 min → `supportBot.caseExamples`): en PROPONER la IA recibe
+  como ejemplos los casos PARECIDOS que ya contestaron los agentes (de 2 o más clientes, sin cuentas, sin cliente disconforme).
+  Aprende desde el primer día, sin esperar a que el manual confirme un dato con 3 clientes.
+- **Temas dominados** (`supportBot.mastered`): un tipo de pregunta está dominado cuando los agentes ACEPTARON la propuesta tal cual
+  5 o más veces (3 o más clientes distintos), NINGUNA editada / rechazada / reemplazada en 14 días y casi ningún cliente disconforme;
+  para una respuesta escrita, además se parece a las aceptadas. Lo deciden los clics de los agentes, no la IA.
+- **Contestar sola en PROPONER** (tilde nueva `autoSolo`, "Que conteste SOLA lo que ya domina", APAGADA de fábrica): con la tilde,
+  un tema dominado sale sin esperar al agente (respuesta o CBU), con nota interna "🤖 La IA contestó SOLA…", fila `sugStatus:'solo'`
+  y contador `solo` (columna "Contestó sola"). Nunca con reclamo, plata pendiente, chat fuera de Abiertos, algo esperando a una
+  persona o un agente que escribió en los últimos 10 min. Se sigue midiendo: si un cliente queda disconforme o un agente corrige una
+  parecida, deja de estar dominado y vuelve a pedir confirmación. Como las aceptadas por agentes vencen a los 14 días, cada tema se
+  vuelve a confirmar con agentes cada tanto.
+- Tests 288 OK. SW v140. Auditoría independiente: se lanza al terminar la del #260w/#260x.
+

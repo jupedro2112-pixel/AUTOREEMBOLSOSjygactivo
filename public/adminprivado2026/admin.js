@@ -18626,17 +18626,22 @@ function _sbManualRender(m, cfg) {
     body.textContent = '';
     const on = cfg && cfg.autoApprove === true;
     const n = m ? (m.general || []).length + (m.sensitive || []).length : 0;
+    const w = (m && m.watching) || [], need = (m && m.need) || 3, tset = new Set((m && m.temp) || []);
     if (!on) info.textContent = '⚪ Apagado: prendé la tilde "Aprobar solo lo aprendido" y guardá.' + (n ? ' (Hay un manual guardado de ' + n + ' líneas, sin usar.)' : '');
-    else if (!n) info.textContent = '🟡 Todavía vacío. Lo arma solo en unos minutos con las charlas de la última semana.' + (m && m.lastError ? ' Último intento: ' + m.lastError : '');
-    else info.textContent = '🟢 ' + n + ' líneas · leyó ' + (m.pairs || 0) + ' charlas en ' + (m.runs || 0) + ' pasada(s) · última: ' + (m.updatedAt ? new Date(m.updatedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour12: false }) : '-') + (m.changes ? ' · ' + m.changes : '') + (m.lastError ? ' · ⚠️ ' + m.lastError : '');
+    else if (!n) info.textContent = '🟡 Todavía sin datos confirmados' + (w.length ? ' (' + w.length + ' en observación)' : '') + '. Lee solo las charlas de la última semana; un dato se usa cuando lo muestran ' + need + ' clientes distintos.' + (m && m.lastError ? ' Último intento: ' + m.lastError : '');
+    else info.textContent = '🟢 ' + n + ' datos confirmados · ' + w.length + ' en observación · leyó ' + (m.pairs || 0) + ' charlas en ' + (m.runs || 0) + ' pasada(s) · última: ' + (m.updatedAt ? new Date(m.updatedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour12: false }) : '-') + (m.changes ? ' · ' + m.changes : '') + (m.lastError ? ' · ⚠️ ' + m.lastError : '');
     const sec = (title, lines) => {
         if (!lines || !lines.length) return;
         const h = document.createElement('div'); h.style.cssText = 'font-weight:700;margin:.5rem 0 .25rem'; h.textContent = title; body.appendChild(h);
         const ul = document.createElement('ul'); ul.style.cssText = 'margin:0;padding-left:1.1rem';
-        lines.forEach((t) => { const li = document.createElement('li'); li.style.marginBottom = '.2rem'; li.textContent = t; ul.appendChild(li); });
+        lines.forEach((t) => { const li = document.createElement('li'); li.style.marginBottom = '.2rem'; li.textContent = (tset.has(t) ? '⏳ ' : '') + t; ul.appendChild(li); });
         body.appendChild(ul);
     };
-    if (m) { sec('Para cualquier cliente', m.general); sec('Reclamos y plata — primer paso (solo cuando le propone a un agente)', m.sensitive); }
+    if (m) {
+        sec('Confirmado — para cualquier cliente (⏳ = temporal: se cae solo si deja de aparecer ' + ((m.tempDays) || 3) + ' días)', m.general);
+        sec('Confirmado — reclamos y plata, primer paso (solo cuando le propone a un agente)', m.sensitive);
+        sec('En observación — todavía NO lo usa (le faltan clientes distintos que lo muestren)', w.map((x) => '(' + x.n + ' de ' + need + ') ' + x.text));
+    }
 }
 async function sbManualAct(action) {
     if (action === 'reset' && !confirm('¿Borrar todo lo que aprendió y que arranque de cero con las charlas de la última semana?')) return;

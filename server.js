@@ -9323,7 +9323,8 @@ async function _sbAutoReview(id, context) {
 //   · `general` se le pasa a la IA siempre; `sensitive` (primer paso de un reclamo) SOLO en modo PROPONER (regla del #260l).
 //   · Un armado a la vez entre instancias (`supportbotmanuallock`) y el manual se lee ESTRICTO al armar: si la base no contesta no
 //     se arma (un `getConfig` que falla devuelve "vacío" y se reescribiría de cero).
-//   · Si el manual nuevo viene mucho más chico que el anterior, se descarta ese armado (no se pierde lo aprendido por una mala pasada).
+//   · #260s: cada dato lleva sus PRUEBAS (clientes distintos que lo muestran). Se usa con 3 o más, se vuelve a verificar en cada
+//     pasada y vence solo si deja de aparecer (lo temporal a los 3 días). Las cuentas las hace `supportBot.manualApply`, no la IA.
 const SB_MANUAL_KEY = 'supportbotmanual', SB_MANUAL_LOCK_KEY = 'supportbotmanuallock';
 const SB_MANUAL_BATCH = 300;                          // charlas por armado
 const SB_MANUAL_BACK_MS = 7 * 24 * 3600 * 1000;       // la primera vez arranca con la última semana
@@ -9331,9 +9332,9 @@ const SB_MANUAL_LOCK_MS = 10 * 60 * 1000;
 let _sbManualCache = { at: 0, v: null };
 function _sbManualNorm(v) {
   v = (v && typeof v === 'object') ? v : {};
-  return { general: supportBot.manualClean(v.general, supportBot.MANUAL_MAX_GENERAL), sensitive: supportBot.manualClean(v.sensitive, supportBot.MANUAL_MAX_SENS),
-    cursor: Number(v.cursor) || 0, ranAt: Number(v.ranAt) || 0, updatedAt: v.updatedAt || null, runs: Number(v.runs) || 0, pairs: Number(v.pairs) || 0,
-    fails: Number(v.fails) || 0, changes: String(v.changes || '').slice(0, 300), lastError: String(v.lastError || '').slice(0, 200), prev: (v.prev && typeof v.prev === 'object') ? v.prev : null };
+  if (!Array.isArray(v.items)) v = {}; // un manual con la forma del #260r (sin pruebas por dato) se arma de nuevo, releyendo la semana
+  return { items: supportBot.manualItems(v.items), cursor: Number(v.cursor) || 0, ranAt: Number(v.ranAt) || 0, updatedAt: v.updatedAt || null, runs: Number(v.runs) || 0, pairs: Number(v.pairs) || 0,
+    fails: Number(v.fails) || 0, changes: String(v.changes || '').slice(0, 300), lastError: String(v.lastError || '').slice(0, 200) };
 }
 // Para USAR el manual (memoria de 60 s; si la base falla, sin manual: el bot contesta como antes).
 async function _sbManualGet() {
@@ -9345,8 +9346,9 @@ async function _sbManualGet() {
 async function _sbManualFacts(cfg) {
   try {
     if (!cfg || cfg.autoApprove !== true) return {};
-    const m = await _sbManualGet();
-    return { manual: m.general, manualSens: cfg.mode === 'suggest' ? m.sensitive : [] };
+    // #260s solo lo CONFIRMADO por varios clientes y todavía vigente (la vigencia se mira en cada uso: lo temporal se cae solo).
+    const u = supportBot.manualUsable((await _sbManualGet()).items, Date.now());
+    return { manual: u.general, manualSens: cfg.mode === 'suggest' ? u.sensitive : [] };
   } catch (_) { return {}; }
 }
 async function _sbManualLock() {
@@ -9376,38 +9378,34 @@ async function _sbManualRun(force) {
   try {
     const m2 = await read();
     if (m2.ranAt !== m.ranAt || m2.cursor !== m.cursor) return 'lo armó otra instancia';
-    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('question agentAnswer draft kind agentAt').lean();
+    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName').lean();
     if (!rows.length) return 'sin charlas nuevas';
     const cursor = new Date(rows[rows.length - 1].agentAt).getTime() || now;
-    const base = { general: m.general, sensitive: m.sensitive, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, prev: m.prev, lastError: '', fails: 0 };
-    // Lo que el agente mandó TAL CUAL como lo sugirió el bot no es una respuesta de agente (regla del #260k): no enseña nada.
+    const base = { items: m.items, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: '', fails: 0 };
+    // Lo que el agente mandó TAL CUAL como lo sugirió el bot no es una respuesta de agente (regla del #260k): no prueba nada.
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
     const own = rows.filter((x) => !(x.draft && _nt(x.agentAnswer) === _nt(x.draft)));
-    if (!own.length) { await setConfig(SB_MANUAL_KEY, Object.assign(base, { cursor })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
-    const r = await supportBot.buildManual({ prev: m, pairs: own, model: cfg.model });
+    if (!own.length) { await setConfig(SB_MANUAL_KEY, Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
+    const r = await supportBot.buildManual({ items: m.items, pairs: own, model: cfg.model });
     if (r.usage) _sbCost(r);
     if (!r.ok) {
       if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
-      // No avanza: esas charlas se leen en el próximo armado. Si la MISMA tanda falla 3 veces (no por falta de saldo / clave), se saltea.
+      // No avanza: esas charlas se leen en la próxima pasada. Si la MISMA tanda falla 3 veces (no por falta de saldo / clave), se saltea.
       const fails = r.unavailable ? m.fails : m.fails + 1, skip = fails >= 3;
       await setConfig(SB_MANUAL_KEY, Object.assign(base, { fails: skip ? 0 : fails, cursor: skip ? cursor : m.cursor, lastError: String(r.error || 'error').slice(0, 170) + (skip ? ' (tanda salteada)' : '') }));
       _sbManualCache = { at: 0, v: null };
       logger.warn(`[support-bot] manual: ${r.error}`);
       return 'error: ' + r.error;
     }
-    const had = m.general.length + m.sensitive.length, got = r.general.length + r.sensitive.length;
-    if (!got || (had >= 10 && got < had * 0.6)) {
-      // Una mala pasada no borra lo aprendido: se conserva el manual y se sigue con las charlas siguientes.
-      await setConfig(SB_MANUAL_KEY, Object.assign(base, { cursor, lastError: `armado descartado: devolvió ${got} líneas y había ${had}` }));
-      _sbManualCache = { at: 0, v: null };
-      logger.warn(`[support-bot] manual: armado descartado (${got} líneas contra ${had})`);
-      return 'descartado';
-    }
-    await setConfig(SB_MANUAL_KEY, { general: r.general, sensitive: r.sensitive, cursor, ranAt: now, updatedAt: new Date().toISOString(), runs: m.runs + 1, pairs: m.pairs + own.length,
-      changes: r.changes, lastError: '', fails: 0, prev: { general: m.general, sensitive: m.sensitive, updatedAt: m.updatedAt } });
+    // #260s Las cuentas las hace el código: cada dato suma los clientes DISTINTOS de las charlas que lo apoyan, se cae si lo nuevo
+    // lo contradice más de lo que lo apoya, y lo que dejó de aparecer vence (lo temporal, a los pocos días).
+    const ap = supportBot.manualApply(m.items, r.ops, own, now);
+    const nOk = ap.items.filter((x) => supportBot.manualConfirmed(x)).length;
+    await setConfig(SB_MANUAL_KEY, { items: ap.items, cursor, ranAt: now, updatedAt: new Date().toISOString(), runs: m.runs + 1, pairs: m.pairs + own.length, lastError: '', fails: 0,
+      changes: `última pasada: ${ap.added} nuevo(s) en observación, ${ap.dropped} desmentido(s), ${ap.expired} vencido(s)` });
     _sbManualCache = { at: 0, v: null };
     _sbStat({ manualRuns: 1 });
-    logger.info(`[support-bot] manual actualizado: ${r.general.length} + ${r.sensitive.length} líneas, ${own.length} charlas leídas`);
+    logger.info(`[support-bot] manual: ${nOk} confirmados de ${ap.items.length} (${own.length} charlas; +${ap.added} −${ap.dropped} vencidos ${ap.expired})`);
     return 'actualizado';
   } finally {
     Config.updateOne({ key: SB_MANUAL_LOCK_KEY, 'value.owner': owner }, { $set: { 'value.until': 0 } }).catch(() => {});
@@ -9751,7 +9749,11 @@ app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asyn
       SupportBotStat.find({ day: { $in: days } }).sort({ day: -1 }).lean(),
       SupportBotLearned.countDocuments({ status: 'pending' }), SupportBotLearned.countDocuments({ status: 'approved' })
     ]);
-    let manual = null; try { _sbManualCache = { at: 0, v: null }; const m = await _sbManualGet(); manual = { general: m.general, sensitive: m.sensitive, updatedAt: m.updatedAt, ranAt: m.ranAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: m.lastError }; } catch (_) {}
+    let manual = null; try { _sbManualCache = { at: 0, v: null }; const m = await _sbManualGet(); const _n = Date.now(), u = supportBot.manualUsable(m.items, _n);
+      manual = { general: u.general, sensitive: u.sensitive, need: supportBot.MANUAL_MIN_CLIENTS, tempDays: supportBot.MANUAL_TEMP_DAYS,
+        watching: m.items.filter((x) => !supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).sort((a, b) => b.clients.length - a.clients.length || b.last - a.last).slice(0, 60).map((x) => ({ text: x.text, n: x.clients.length, temp: x.temp })),
+        temp: m.items.filter((x) => x.temp && supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).map((x) => x.text),
+        updatedAt: m.updatedAt, ranAt: m.ranAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: m.lastError }; } catch (_) {}
     res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });

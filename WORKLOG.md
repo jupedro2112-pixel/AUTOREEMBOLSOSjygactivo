@@ -7953,3 +7953,21 @@ descarta casi todo lo que dice un agente (4 aprobadas solas en 5 días). No sab�
   "Gracias" / "?" / un cliente enojado como "Fuera de tema" (en RESPONDER lo dejaría 12 h sin respuesta) y manda el CBU ante
   "tengo un regalo de 10.000, ¿me lo cargás?". NO pasar a RESPONDER sin corregir eso.
 
+## #260s — el manual del bot verifica cada dato entre VARIOS chats y lo temporal vence solo (2026-12-24)
+
+Owner, apenas vio el #260r: "que analice varios chats; si varios clientes reclaman algo de 5000 de fueguito, que lo compare con
+varios chats, que no tome el primer chat como real, que vaya recolectando y verificando constantemente la fuente; hay cosas
+temporales que duran unos días". En el #260r eso era solo una indicación a la IA (ella reescribía el manual entero). Ahora es una
+regla del CÓDIGO.
+- El manual pasa a ser una lista de DATOS con sus pruebas: `Config['supportbotmanual'].items = [{ id, text, kind, temp, clients[],
+  agents[], first, last }]`. La IA (`buildManual`) ya no escribe el manual: solo devuelve `confirm` / `contradict` / `add` citando
+  los NÚMEROS de las charlas. Las cuentas las hace `supportBot.manualApply`.
+- **Se usa recién con 3 clientes distintos** (`MANUAL_MIN_CLIENTS`; el mismo cliente en varios chats cuenta una vez). Antes queda
+  "en observación" y sigue juntando pruebas entre pasadas. Un dato sin una charla real que lo respalde no entra.
+- **Se vuelve a verificar en cada pasada:** si en lo nuevo lo contradicen 2 o más clientes y son más que los que lo apoyan, se cae.
+- **Lo temporal vence solo:** un dato `temp` (promo, bono, regalo, falla) sin aparecer 3 días deja de usarse; lo estable, a los 30;
+  lo que nunca juntó pruebas, a los 7. La vigencia se mira en cada uso (`manualUsable`), no solo al armar.
+- Lo que dice un CLIENTE no es fuente ("me dijeron que hay un bono de 5000"): solo lo que contesta el agente.
+- Panel: la tarjeta muestra "Confirmado" (⏳ = temporal), y "En observación (2 de 3)". SW v136. Un manual con la forma del #260r se
+  descarta y se rearma releyendo la semana. Tests 218 OK. Auditoría independiente: ver abajo si quedó anotada.
+

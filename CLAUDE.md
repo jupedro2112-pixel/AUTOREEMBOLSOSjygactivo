@@ -322,7 +322,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   solo respuestas de AGENTES, nunca lo que propone la IA, y siempre pasando `judgeLearned` + `learnIsSafe`); si le preguntan en serio si es un bot, no lo niega; con un comprobante esperando, un retiro sin terminar o un pase sin
   atender no contesta ni cierra el chat (`_sbPendingForHuman`) — salvo el pedido de CBU, que se manda siempre (owner 24/12, #260o); "pendiente" = posterior a la última carga acreditada. Toda ruta / evento nuevo que le entregue mensajes al CLIENTE pasa por
   `_sbPublicMsg` (no le viaja la marca del bot). Un mensaje nuevo de "persona del equipo" que no sea de un rol del
-  panel tiene que entrar en `_sbHumanQuery`, o el bot contesta encima. **#260r:** el bot arma SOLO su manual leyendo las respuestas de los agentes (`_sbManualRun` → `Config['supportbotmanual']`, con la tilde `autoApprove`): no pedirle al owner que cargue datos a mano ni que apruebe nada; la parte `sensitive` del manual solo va en modo PROPONER; no aflojar `manualClean` / `manualAgentText` (ninguna cuenta entra al manual) ni leerlo con `getConfig` al armarlo. No renombrar `// ===== #260 SOPORTE CON IA` / su `fin`. Es un PILOTO
+  panel tiene que entrar en `_sbHumanQuery`, o el bot contesta encima. **#260r:** el bot arma SOLO su manual leyendo las respuestas de los agentes (`_sbManualRun` → `Config['supportbotmanual']`, con la tilde `autoApprove`): no pedirle al owner que cargue datos a mano ni que apruebe nada; la parte `sensitive` del manual solo va en modo PROPONER; no aflojar `manualClean` / `manualAgentText` (ninguna cuenta entra al manual) ni leerlo con `getConfig` al armarlo. **#260s:** cada dato del manual lleva sus pruebas y las cuentas las hace el CÓDIGO (`supportBot.manualApply` / `manualUsable`), no la IA: se usa con 3 clientes distintos, se cae si lo nuevo lo contradice, lo temporal vence a los 3 días sin aparecer — no volver a dejar que la IA reescriba el manual ni bajar `MANUAL_MIN_CLIENTS` sin el owner. No renombrar `// ===== #260 SOPORTE CON IA` / su `fin`. Es un PILOTO
   en esta app: no replicar sin que el owner lo pida. Test: `node scripts/test-support-bot.js`.
 - **Excepción en `hgcashAutoCarga` (#253):** solo se suelta el candado y se reintenta si la carga SEGURO no salió (`!_sent` o `platformNotSent`);
   después de llamar a la plataforma va a revisión con aviso, y si la plataforma confirmó (`_entered`) queda cargada. No volver a un
@@ -448,6 +448,9 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **El bot no cree en un solo chat (owner, 2026-12-24):** "que analice varios chats… que no tome como real el primer chat, que vaya
+  recolectando y verificando constantemente la fuente; hay cosas temporales que duran unos días". Todo lo que el bot aprenda solo
+  tiene que estar visto en varios clientes distintos, volver a verificarse y vencer si deja de aparecer.
 - **El bot aprende SOLO (owner, 2026-12-24):** "quiero que aprenda solo y se arme su contexto solo… en una semana tiene que ser experto
   sin necesidad de que yo diga nada" (lo repitió muchas veces). Ante una falla del bot, primero buscar que lo aprenda solo de los agentes
   (manual propio, #260r) o darle el dato desde la configuración que ya existe; no proponerle al owner cargar textos, aprobar o descartar a mano.

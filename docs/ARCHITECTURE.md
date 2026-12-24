@@ -1942,3 +1942,12 @@ sin `alias:` / `cbu:` / claves, tope 70 + 30 líneas) y `manualAgentText` (una r
 `POST /api/admin/support-bot/manual { action: 'run' | 'reset' }`; el GET de la sección trae `manual`. Trampas: no pasar `manualSens`
 en modo responder; no leer el manual con `getConfig` al armar; las claves de `Config` van en minúsculas (el modelo las baja).
 
+**#260s (reemplaza la forma del manual del #260r).** `Config['supportbotmanual'] = { items[], cursor, ranAt, updatedAt, runs, pairs,
+changes, lastError, fails }`, con `items[] = { id, text, kind: general|sensitive, temp, clients[] (userId distintos, máx. 40),
+agents[], first, last }`. `buildManual({ items, pairs })` devuelve `ops = { confirm:[{id,talks}], contradict:[{id,talks}],
+add:[{text,kind,temp,talks}] }` (la charla N es `pairs[N-1]`: no filtrar ni reordenar `pairs` entre el pedido y `manualApply`).
+`manualApply(items, ops, rows, now)` suma clientes, tira lo desmentido (≥ 2 clientes en contra y más que a favor en esa pasada),
+agrega candidatos y vence lo viejo. `manualUsable(items, now)` = confirmados (≥ `MANUAL_MIN_CLIENTS` = 3) y vigentes
+(`MANUAL_TEMP_DAYS` 3 / `MANUAL_STABLE_DAYS` 30; candidatos `MANUAL_CAND_DAYS` 7): es lo ÚNICO que llega a la IA que contesta
+(`_sbManualFacts`). Ya no existe el descarte "menos del 60%": una pasada no puede borrar nada salvo por contradicción o vencimiento.
+

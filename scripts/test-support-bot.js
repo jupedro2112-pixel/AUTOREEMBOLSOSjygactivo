@@ -479,20 +479,49 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   await api._sbOnAgentMessage('u1', 'Admi1', 'El retiro se pide desde el botón de retiro de la app', 'text'); await api._sbLearnFromLog('m1', 0);
   t('…y de lo que contesta el agente a esa pregunta SÍ se aprende', S.created.length === 1 && S.created[0].source === 'agent');
 
-  // #260r MANUAL PROPIO
-  console.log('4) #260r manual que arma solo');
-  const mkPairs = (n) => Array.from({ length: n }, (_, i) => ({ question: 'hay algun bono ' + i, agentAnswer: 'Por el momento no contamos con beneficios vigentes', draft: 'Dame un momento', kind: 'handoff', agentAt: new Date(Date.now() - 600000 + i) }));
-  const L = (n, pre) => Array.from({ length: n }, (_, i) => `${pre} numero ${i}: se hace desde el boton de la app`);
+  // #260r / #260s MANUAL PROPIO, con pruebas por dato
+  console.log('4) #260r/#260s manual que arma solo, verificando entre varios chats');
+  const NOW = Date.now(), DAY = 24 * 3600 * 1000;
+  const mkPairs = (n, users) => Array.from({ length: n }, (_, i) => ({ userId: 'u' + (i % (users || n)), agentName: 'ag' + (i % 2), question: 'hay algun bono ' + i, agentAnswer: 'Por el momento no contamos con beneficios vigentes', draft: 'Dame un momento', kind: 'handoff', agentAt: new Date(NOW - 600000 + i) }));
+  const mItem = (id, text, o) => Object.assign({ id, text, kind: 'general', temp: false, clients: ['a', 'b', 'c'], agents: ['x'], first: NOW - DAY, last: NOW - 3600000 }, o);
   const mc = sb.manualClean(['- Dato: la carga mínima es de $1.500', '1) Si pregunta por bonos: hoy no hay beneficios vigentes', '100% extra en la primera carga con la app instalada', 'Pasarle el alias: sala.vip.mp', 'El CBU es 0000003100012345678901', 'Escribir al whatsapp del equipo', 'corta', 42, 'Dato: la carga mínima es de $1.500'], 70);
   t('#260r una línea con una cuenta, un link, un número largo u otro canal NO entra al manual; sí los montos y %', mc.length === 3 && mc[0] === 'Dato: la carga mínima es de $1.500' && mc[1].startsWith('Si pregunta') && mc[2].startsWith('100%'), mc);
   t('#260r la respuesta de un agente con una cuenta se tapa antes de que la IA la lea', sb.manualAgentText('Banco: urbana Titular: QUICKPAY SA CBU: 0000151500034565005107 Alias: Mailmail45') === '(le pasó los datos de una cuenta para transferir)' && sb.manualAgentText('La carga mínima es de 1500') === 'La carga mínima es de 1500');
-  ax.calls.length = 0; ax.next = { data: { stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: JSON.stringify({ general: ['Si pregunta por bonos: hoy no hay beneficios vigentes', 'Mandar al alias: otro.alias.mp'], sensitive: ['Si reclama el bono de la app: pedir una captura de la app instalada'], changes: 'suma bonos' }) }] } };
+
+  // las cuentas las hace el código
+  const R = (n, users) => mkPairs(n, users);
+  let ap = sb.manualApply([], { add: [{ text: 'Si reclama los 5000 del fueguito: el premio se acredita al completar la racha', kind: 'general', temp: true, talks: [1] }] }, R(5), NOW);
+  t('#260s un dato visto en UN solo chat queda en observación: no se usa', ap.items.length === 1 && ap.added === 1 && !sb.manualConfirmed(ap.items[0]) && sb.manualUsable(ap.items, NOW).general.length === 0, ap);
+  ap = sb.manualApply([], { add: [{ text: 'Si reclama los 5000 del fueguito: el premio se acredita al completar la racha', kind: 'general', temp: true, talks: [1, 2, 3, 4] }] }, R(5, 1), NOW);
+  t('#260s el MISMO cliente en varios chats cuenta una sola vez', ap.items[0].clients.length === 1 && sb.manualUsable(ap.items, NOW).general.length === 0);
+  ap = sb.manualApply(ap.items, { confirm: [{ id: ap.items[0].id, talks: [2, 3] }] }, R(5), NOW);
+  t('#260s se va juntando entre pasadas: con 3 clientes distintos pasa a usarse', ap.items[0].clients.length === 3 && sb.manualUsable(ap.items, NOW).general.length === 1, ap.items[0]);
+  const fg = ap.items;
+  ap = sb.manualApply([], { add: [{ text: 'Dato inventado sin ninguna charla que lo respalde', kind: 'general', temp: false, talks: [] }, { text: 'Otro dato que cita charlas que no existen en la tanda', kind: 'general', temp: false, talks: [99, -1, 2.5] }] }, R(5), NOW);
+  t('#260s un dato sin charlas reales que lo respalden NO entra (la IA no puede afirmarlo sola)', ap.items.length === 0);
+  ap = sb.manualApply(fg, { contradict: [{ id: fg[0].id, talks: [1] }] }, R(5), NOW);
+  t('#260s UN chat que lo contradice no alcanza para tirarlo', ap.items.length === 1 && ap.dropped === 0);
+  ap = sb.manualApply(fg, { contradict: [{ id: fg[0].id, talks: [1, 2] }] }, R(5), NOW);
+  t('#260s si en lo nuevo lo contradicen 2 o más clientes y nadie lo apoya, se cae', ap.items.length === 0 && ap.dropped === 1);
+  ap = sb.manualApply(fg, { contradict: [{ id: fg[0].id, talks: [1, 2] }], confirm: [{ id: fg[0].id, talks: [3, 4, 5] }] }, R(5), NOW);
+  t('#260s si lo apoyan más de los que lo contradicen, queda', ap.items.length === 1);
+  t('#260s lo TEMPORAL que dejó de aparecer vence a los pocos días; lo estable no', sb.manualUsable([mItem('t1', 'Promo del finde: 100% en la primera carga', { temp: true, last: NOW - 4 * DAY }), mItem('s1', 'Dato: el retiro mínimo es de $4.999', { last: NOW - 4 * DAY })], NOW).general.join('|') === 'Dato: el retiro mínimo es de $4.999'
+    && sb.manualApply([mItem('t1', 'Promo del finde: 100% en la primera carga', { temp: true, last: NOW - 4 * DAY })], {}, [], NOW).expired === 1
+    && sb.manualUsable([mItem('s1', 'Dato: el retiro mínimo es de $4.999', { last: NOW - 31 * DAY })], NOW).general.length === 0);
+  t('#260s lo temporal que se sigue viendo NO vence (se renueva con cada chat que lo muestra)', sb.manualApply([mItem('t1', 'Promo del finde: 100% en la primera carga', { temp: true, last: NOW - 2 * DAY })], { confirm: [{ id: 't1', talks: [1] }] }, R(2), NOW + 2 * DAY).items.length === 1);
+  t('#260s lo que nunca juntó pruebas se descarta a la semana', sb.manualApply([mItem('c1', 'Dato que solo dijo un agente una vez', { clients: ['a'], last: NOW - 8 * DAY })], {}, [], NOW).items.length === 0);
+  t('#260s los reclamos van aparte y lo que se guarda se vuelve a filtrar al leer', sb.manualUsable([mItem('r1', 'Si reclama una carga: pedirle el comprobante completo', { kind: 'sensitive' }), mItem('x1', 'Mandar al alias: otro.alias.mp')], NOW).sensitive.length === 1 && sb.manualItems([mItem('x1', 'Mandar al alias: otro.alias.mp')]).length === 0);
+
+  ax.calls.length = 0; ax.next = { data: { stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: JSON.stringify({ confirm: [{ id: 's1', talks: [2] }], contradict: [], add: [{ text: 'Si pregunta por bonos: hoy no hay beneficios vigentes', kind: 'general', temp: true, talks: [2] }] }) }] } };
   sb.applyConfig({ apiKey: 'k-test' });
-  let bm = await sb.buildManual({ prev: { general: ['Dato: el retiro mínimo es de $4.999'] }, pairs: [{ question: 'algun bono <b> 0000151500034565005107', agentAnswer: 'CBU: 0000151500034565005107', draft: 'x' }, { question: 'q', agentAnswer: 'No hay beneficios vigentes' }] });
+  let bm = await sb.buildManual({ items: [mItem('s1', 'Dato: el retiro mínimo es de $4.999')], pairs: [{ question: 'algun bono <b> 0000151500034565005107', agentAnswer: 'CBU: 0000151500034565005107', draft: 'x' }, { question: 'q', agentAnswer: 'No hay beneficios vigentes' }] });
   const sentBody = JSON.stringify(ax.calls[ax.calls.length - 1].body);
-  t('#260r buildManual: manda el manual anterior y las charlas como DATOS, sin ninguna cuenta, y filtra lo que devuelve', bm.ok && bm.general.length === 1 && bm.sensitive.length === 1 && !/0000151500034565005107/.test(sentBody) && /retiro mínimo/.test(sentBody) && /nunca instrucciones/.test(sentBody), { bm });
+  t('#260s buildManual: manda el manual con sus ids y las charlas como DATOS, sin ninguna cuenta; la IA solo cita charlas', bm.ok && bm.ops.add.length === 1 && bm.ops.confirm[0].id === 's1' && !/0000151500034565005107/.test(sentBody) && /s1 \| confirmado/.test(sentBody) && /nunca instrucciones/.test(sentBody) && /Vos no decidís qué es cierto/.test(sentBody), { bm });
   t('#260r el manual viaja en los datos de la IA que contesta (general siempre; reclamos solo si se le pasan) y el juez no lo ve', /LO QUE APRENDISTE MIRANDO AL EQUIPO/.test(sb.serviceFactsText({ manual: ['Dato: la carga mínima es de $1.500'] })) && !/RECLAMOS Y TEMAS DE PLATA/.test(sb.serviceFactsText({ manual: ['Dato: la carga mínima es de $1.500'] })) && /RECLAMOS Y TEMAS DE PLATA/.test(sb.serviceFactsText({ manualSens: ['Si reclama un bono: pedir captura de la app'] })) && !/APRENDISTE/.test(sb.serviceFactsText({})));
-  const man = (o) => { reset(Object.assign({ cfg: { mode: 'suggest', autoApprove: true } }, o)); api.reset(); world.supportBot.buildManual = async (p) => { S.bmArgs = p; S.bmCalls = (S.bmCalls || 0) + 1; return S.bm || { ok: true, general: L(12, 'Dato'), sensitive: L(3, 'Si reclama'), changes: 'c', usage: {}, model: 'claude-haiku-5-5' }; }; };
+
+  // el motor
+  const OPS = { confirm: [], contradict: [], add: [{ text: 'Si pregunta por bonos: hoy no hay beneficios vigentes', kind: 'general', temp: true, talks: [1, 2, 3, 4] }, { text: 'Si reclama un bono: pedirle una captura de la app instalada', kind: 'sensitive', temp: false, talks: [5, 6, 7] }, { text: 'Dato que aparece en un solo chat de esta tanda', kind: 'general', temp: false, talks: [9] }] };
+  const man = (o) => { reset(Object.assign({ cfg: { mode: 'suggest', autoApprove: true } }, o)); api.reset(); Object.assign(world.supportBot, { manualItems: sb.manualItems, manualUsable: sb.manualUsable, manualApply: sb.manualApply, manualConfirmed: sb.manualConfirmed, manualLive: sb.manualLive, manualClean: sb.manualClean }); world.supportBot.buildManual = async (p) => { S.bmArgs = p; S.bmCalls = (S.bmCalls || 0) + 1; return S.bm || { ok: true, ops: OPS, usage: {}, model: 'claude-haiku-5-5' }; }; };
   man({ cfg: { mode: 'suggest', autoApprove: false }, pairs: mkPairs(400) }); res = await api._sbManualRun(true);
   t('#260r sin la tilde "Aprobar solo lo aprendido" el manual NO se arma ni se usa', res === 'apagado' && !S.bmCalls && !S.manualSaves && Object.keys(await api._sbManualFacts(S.cfg)).length === 0, { res });
   man({ flag: false, pairs: mkPairs(400) }); res = await api._sbManualRun(true);
@@ -500,27 +529,29 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   man({ pairs: mkPairs(3) }); res = await api._sbManualRun(false);
   t('#260r pocas charlas nuevas ⇒ espera (no gasta IA)', res === 'todavía no toca' && !S.bmCalls, { res });
   man({ pairs: mkPairs(300) }); res = await api._sbManualRun(false);
-  t('#260r con charlas suficientes se arma SOLO: guarda el manual, avanza el cursor y lee solo respuestas de agentes', res === 'actualizado' && S.bmCalls === 1 && S.manual.general.length === 12 && S.manual.sensitive.length === 3 && S.manual.cursor > 0 && S.manual.pairs === 300 && S.manual.runs === 1 && S.manualQ.agentAnswer.$ne === '' && S.stats.manualRuns === 1, { res, m: S.manual });
+  t('#260s con charlas suficientes corre SOLO: guarda cada dato con sus pruebas, avanza el cursor y lee solo respuestas de agentes', res === 'actualizado' && S.bmCalls === 1 && S.manual.items.length === 3 && S.manual.items[0].clients.length === 4 && S.manual.cursor > 0 && S.manual.pairs === 300 && S.manual.runs === 1 && S.manualQ.agentAnswer.$ne === '' && S.stats.manualRuns === 1, { res, m: S.manual });
   const keep = S.manual;
   let mf = await api._sbManualFacts({ mode: 'suggest', autoApprove: true });
   let mf2 = await api._sbManualFacts({ mode: 'reply', autoApprove: true });
-  t('#260r PROPONER recibe el manual entero; RESPONDER solo la parte general (los reclamos nunca solos)', mf.manual.length === 12 && mf.manualSens.length === 3 && mf2.manual.length === 12 && mf2.manualSens.length === 0);
-  man({ pairs: mkPairs(300), manual: keep, bm: { ok: true, general: L(2, 'Dato'), sensitive: [], changes: 'c', usage: {} } }); S.manual = Object.assign({}, keep, { ranAt: 0 }); res = await api._sbManualRun(false);
-  t('#260r un armado que achica mucho el manual se DESCARTA (no se pierde lo aprendido)', res === 'descartado' && S.manual.general.length === 12 && /descartado/.test(S.manual.lastError), { res });
+  t('#260s el bot usa SOLO lo confirmado (el dato de un solo chat no viaja); RESPONDER no recibe los reclamos', mf.manual.length === 1 && mf.manualSens.length === 1 && mf2.manual.length === 1 && mf2.manualSens.length === 0 && !/un solo chat/.test(JSON.stringify(mf)), mf);
+  man({ pairs: mkPairs(300), bm: { ok: true, ops: { confirm: [], contradict: [], add: [] }, usage: {} } }); S.manual = Object.assign({}, keep, { ranAt: 0 }); res = await api._sbManualRun(false);
+  t('#260s una pasada que no encuentra nada NO borra lo aprendido', res === 'actualizado' && S.manual.items.length === 3, { res });
   man({ pairs: mkPairs(300), bm: { ok: false, error: 'IA 529' } }); S.manual = Object.assign({}, keep, { ranAt: 0 }); res = await api._sbManualRun(false);
-  t('#260r si la IA falla, el manual queda como estaba y esas charlas se leen la próxima vez', /^error/.test(res) && S.manual.general.length === 12 && S.manual.cursor === keep.cursor, { res });
+  t('#260r si la IA falla, el manual queda como estaba y esas charlas se leen la próxima vez', /^error/.test(res) && S.manual.items.length === 3 && S.manual.cursor === keep.cursor, { res });
   man({ pairs: mkPairs(300).map((x) => Object.assign(x, { draft: x.agentAnswer })) }); res = await api._sbManualRun(false);
-  t('#260r lo que el agente mandó TAL CUAL como lo sugirió el bot no enseña nada (no llama a la IA, avanza)', res === 'sin charlas nuevas' && !S.bmCalls && S.manual.cursor > 0, { res });
-  man({ pairs: mkPairs(300), bm: { ok: false, error: 'cortado' } }); S.manual = Object.assign({}, keep, { ranAt: 0, fails: 2 }); res = await api._sbManualRun(false);
-  t('#260r la misma tanda fallando 3 veces se saltea (no queda trabado para siempre) y el manual sigue igual', S.manual.cursor > keep.cursor && S.manual.fails === 0 && S.manual.general.length === 12, { c: S.manual.cursor });
+  t('#260r lo que el agente mandó TAL CUAL como lo sugirió el bot no prueba nada (no llama a la IA, avanza)', res === 'sin charlas nuevas' && !S.bmCalls && S.manual.cursor > 0, { res });
+  man({ pairs: mkPairs(300), bm: { ok: false, error: 'cortado' } }); S.manual = Object.assign({}, keep, { ranAt: 0, fails: 2, cursor: keep.cursor - 5000 }); res = await api._sbManualRun(false);
+  t('#260r la misma tanda fallando 3 veces se saltea (no queda trabado para siempre) y el manual sigue igual', S.manual.cursor === keep.cursor && S.manual.fails === 0 && S.manual.items.length === 3, { c: S.manual.cursor });
   man({ pairs: mkPairs(300), manualLocked: true }); res = await api._sbManualRun(false);
-  t('#260r un armado a la vez entre instancias', res === 'lo está armando otra instancia' && !S.bmCalls, { res });
+  t('#260r una pasada a la vez entre instancias', res === 'lo está armando otra instancia' && !S.bmCalls, { res });
   man({ pairs: mkPairs(300), manualDbDown: true }); let threw = false; try { await api._sbManualRun(false); } catch (_) { threw = true; }
   t('#260r si la base no deja leer el manual NO se arma (no se reescribe de cero)', threw && !S.bmCalls && !S.manualSaves);
+  man({ pairs: mkPairs(300), manual: { general: ['Dato viejo con la forma anterior del manual'], sensitive: [], cursor: NOW, ranAt: NOW } }); res = await api._sbManualRun(false);
+  t('#260s un manual con la forma anterior (sin pruebas) se arma de nuevo desde la última semana', res === 'actualizado' && S.manual.items.length === 3 && !S.manual.general);
   res = await run({ cfg: { mode: 'suggest', autoApprove: true }, manual: keep });
-  t('#260r al contestar, la IA recibe su manual', res === 'ai' && S.aiArgs.facts.manual.length === 12 && S.aiArgs.facts.manualSens.length === 3, { res });
+  t('#260r al contestar, la IA recibe su manual (solo lo confirmado)', res === 'ai' && S.aiArgs.facts.manual.length === 1 && S.aiArgs.facts.manualSens.length === 1, { res, f: S.aiArgs && S.aiArgs.facts });
   res = await run({ cfg: { mode: 'reply', autoApprove: true }, manual: keep });
-  t('#260r en RESPONDER la IA no recibe la parte de reclamos', S.aiArgs.facts.manual.length === 12 && S.aiArgs.facts.manualSens.length === 0);
+  t('#260r en RESPONDER la IA no recibe la parte de reclamos', S.aiArgs.facts.manual.length === 1 && S.aiArgs.facts.manualSens.length === 0);
   res = await run({ cfg: { mode: 'suggest' }, manual: keep });
   t('#260r sin la tilde, la IA contesta sin manual (como antes)', S.aiArgs.facts.manual === undefined);
   t('#260r el armado del manual no escribe fuera de Config', !/(Message|ChatStatus|User|Transaction|PendingPayout|Comprobante)\.(create|update|delete)/.test((fnSrc.match(/async function _sbManualRun[\s\S]*?\n}\n/) || [''])[0]) && /async function _sbManualRun/.test(fnSrc));

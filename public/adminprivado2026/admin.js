@@ -18774,7 +18774,7 @@ function _sbSugCell(x) {
     const badBtn = x.messageId ? '<br><button class="btn btn-secondary btn-small" data-sb-bad="' + escapeHtml(x.messageId) + '">👎 Estuvo mal</button>' : '';
     if (x.sugStatus === 'solo') return '<b>🤖 La IA contestó SOLA</b> (tema dominado)' + badBtn;
     if (!x.sugStatus && x.sent && ['ai', 'learned', 'cbu'].includes(x.kind)) return '<b>🤖 La IA contestó SOLA</b>' + badBtn;
-    if (x.sugStatus === 'corrected' && x.sugText === 'marcada como incorrecta') return '<b>👎 Marcada como INCORRECTA</b>' + (x.sugBy ? ' — ' + escapeHtml(x.sugBy) : '') + (x.sugDraft ? '<br><span style="color:#94a3b8">La IA había dicho:</span> ' + escapeHtml(x.sugDraft) : '');
+    if (x.sugStatus === 'corrected' && x.sugText === 'marcada como incorrecta') return '<b>👎 Marcada como INCORRECTA</b>' + (x.sugBy ? ' — ' + escapeHtml(x.sugBy) : '') + (x.sugDraft ? '<br><span style="color:#94a3b8">La IA había dicho:</span> ' + escapeHtml(x.sugDraft) : '') + (x.messageId ? '<br><button class="btn btn-secondary btn-small" data-sb-unmark="' + escapeHtml(x.messageId) + '">↩️ Desmarcar</button>' : '');
     if (x.sugStatus === 'corrected') return '<b>🤖 La IA contestó SOLA</b> y un agente la CORRIGIÓ después' + (x.sugDraft ? '<br><span style="color:#94a3b8">La IA había dicho:</span> ' + escapeHtml(x.sugDraft) : '');
     const lab = { sent: '✅ ACEPTÓ', edited: '✏️ EDITÓ', discarded: '❌ RECHAZÓ', ignored: '↪️ Contestó otra cosa', open: '⏳ Sin resolver', stale: '⌛ Venció', note: '' }[x.sugStatus || ''];
     if (!lab) return '—';
@@ -18785,7 +18785,7 @@ function _sbSugCell(x) {
 }
 async function loadSupportBotLog() {
     const box = document.getElementById('sbLogList'); if (!box) return;
-    if (!box._sbBad) { box._sbBad = true; box.addEventListener('click', async (ev) => { const b = ev.target && ev.target.closest ? ev.target.closest('[data-sb-bad]') : null; if (b && await _sbSoloMark(b.getAttribute('data-sb-bad'))) loadSupportBotLog(); }); }
+    if (!box._sbBad) { box._sbBad = true; box.addEventListener('click', async (ev) => { const b = ev.target && ev.target.closest ? ev.target.closest('[data-sb-bad]') : null; if (b && await _sbSoloMark(b.getAttribute('data-sb-bad'))) return loadSupportBotLog(); const u = ev.target && ev.target.closest ? ev.target.closest('[data-sb-unmark]') : null; if (u && confirm('¿Quitar la marca de incorrecta? Esa respuesta puede volver a salir sola.')) { try { const r = await authFetch('/api/admin/support-bot/solo/' + encodeURIComponent(u.getAttribute('data-sb-unmark')) + '/unmark', { method: 'POST' }); const j = await r.json(); showToast(r.ok && j.done ? 'Marca quitada.' : (j.error || 'No se pudo desmarcar (solo el admin general).'), r.ok && j.done ? 'success' : 'error'); } catch (_) {} loadSupportBotLog(); } }); }
     try {
         const r = await authFetch('/api/admin/support-bot/log?only=' + ((document.getElementById('sbLogOnly') || {}).value || '')); const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'error');

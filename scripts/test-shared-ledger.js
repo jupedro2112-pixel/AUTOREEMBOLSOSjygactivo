@@ -273,8 +273,8 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   t('#252b al llegar la foto se revisa todo de nuevo: si un cajero la está cargando a mano, no carga', w.paid.length === 0 && w.n.matchStatus === 'pending', [w.n]);
   w = await K([old('o1')], null, RC); w.plat = async () => ({ success: false, error: 'no' }); w.comp.rows.push(ilegible({ messageId: 'falla' })); await w.F._knownOnReceipt('u1', 'juan1', 'falla');
   const f1 = w.paid.length === 0 && w.n.matchStatus === 'pending';
-  w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick();
-  t('#252b si la plataforma falla al cargar, se reintenta sola con la misma foto', f1 && w.paid.length === 1 && w.n.matchStatus === 'auto_charged', [f1, w.n]);
+  w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick(); await w.F._knownTick(); r = await w.F._hgManualCandidate('u1', 5000);
+  t('#252e si la plataforma RECHAZA la carga, NO se reintenta sola (al cajero se le pide carga manual): queda en la bandeja y esa carga manual la encuentra', f1 && w.paid.length === 0 && w.n.matchStatus === 'pending' && !!r && JSON.stringify(r).includes('"n1"'), [f1, w.n, r]);
   // auditoría del #252b
   w = await K([old('o1')], null, RC); w.comp.rows.push(ilegible({ messageId: 'a1' })); const dec = w.env._bankCfgForMovement; let boom = true; w.env._bankCfgForMovement = async (...x) => { if (boom) { boom = false; throw new Error('base caída'); } return dec(...x); };
   await w.F._knownOnReceipt('u1', 'juan1', 'a1').catch(() => {});

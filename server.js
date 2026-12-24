@@ -9474,19 +9474,28 @@ async function _sbManualRun(force) {
 
 // #260y MEMORIA DE CASOS: las filas recientes con una respuesta de agente o una sugerencia resuelta (14 días, memoria de 3 min).
 // De acá salen los ejemplos "casos parecidos ya resueltos" y la cuenta de "tema dominado" (`supportBot.mastered`).
-let _sbCasesCache = { at: 0, v: [] };
-async function _sbCases() {
-  if (Date.now() - _sbCasesCache.at < 3 * 60000) return _sbCasesCache.v;
+let _sbCasesCache = { at: 0, v: [] }, _sbCasesBusy = null, _sbCasesLoaded = false;
+const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind';
+async function _sbCasesLoad() {
   try {
     const v = await SupportBotLog.find({ createdAt: { $gte: new Date(Date.now() - 14 * 24 * 3600 * 1000) }, $or: [{ agentAnswer: { $ne: '' } }, { sugStatus: { $in: ['sent', 'edited', 'discarded', 'ignored', 'solo', 'corrected'] } }] })
-      .sort({ createdAt: -1 }).limit(1500).select('messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind').maxTimeMS(8000).lean();
-    // #260z6 las MARCADAS como incorrectas se traen todas (mientras existan en el registro), aunque hayan quedado fuera de las 1500
+      .sort({ createdAt: -1 }).limit(1500).select(_SB_CASE_FIELDS).maxTimeMS(8000).lean();
+    // #260z6 las MARCADAS como incorrectas se traen todas (mientras existan en el registro), aunque hayan quedado fuera de las 1500.
+    // Si esta consulta falla, se conservan las marcadas que ya se conocían (una marca no se "olvida" por una base lenta).
     const seen = new Set((v || []).map((x) => x.messageId));
-    const mk = await SupportBotLog.find({ sugStatus: 'corrected', sugText: supportBot.MARK_BAD }).sort({ createdAt: -1 }).limit(500).select('messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind').maxTimeMS(8000).lean().catch(() => []);
+    let mk;
+    try { mk = await SupportBotLog.find({ sugText: supportBot.MARK_BAD, sugStatus: 'corrected' }).sort({ createdAt: -1 }).limit(500).select(_SB_CASE_FIELDS).maxTimeMS(8000).lean(); }
+    catch (e) { logger.warn(`[support-bot] no pudo leer las respuestas marcadas: ${e.message}`); mk = (_sbCasesCache.v || []).filter((x) => x.sugText === supportBot.MARK_BAD && x.sugStatus === 'corrected'); }
     for (const x of (mk || [])) if (!seen.has(x.messageId)) v.push(x);
-    _sbCasesCache = { at: Date.now(), v: v || [] };
+    _sbCasesCache = { at: Date.now(), v: v || [] }; _sbCasesLoaded = true;
   } catch (e) { _sbCasesCache = { at: Date.now() - 2 * 60000, v: _sbCasesCache.v }; }
   return _sbCasesCache.v;
+}
+// (auditoría #260z7) corre en cada mensaje: con la memoria vencida devuelve la que hay y refresca atrás, una sola consulta a la vez.
+async function _sbCases() {
+  if (Date.now() - _sbCasesCache.at < 3 * 60000) return _sbCasesCache.v;
+  if (!_sbCasesBusy) _sbCasesBusy = _sbCasesLoad().finally(() => { _sbCasesBusy = null; });
+  return (_sbCasesLoaded && _sbCasesCache.at > 0) ? _sbCasesCache.v : _sbCasesBusy; // `at: 0` = invalidada a propósito (una marca, una decisión): se espera la fresca
 }
 // Punto de enganche: mensaje de TEXTO de un cliente (REST y socket). SIN await. No hace nada con la llave apagada.
 // #260x Qué contestó el cliente DESPUÉS de una respuesta (aceptada, editada o del agente; hasta 30 min): se anota en esa fila, una
@@ -9538,7 +9547,7 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
     // Tampoco es corrección un "¿pudiste cargar?" o un "dale, suerte" del agente (una pregunta de seguimiento o un saludo corto).
     if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
-      && !/\?\s*$/.test(a.trim()) && (/^\s*no\b[ ,.]+(?!hay problema|te preocup|pasa nada)|\$ ?\d|\d{3,}|perd[oó]n.*(error|equivoc)|equivoc|\bmal\b|\berror\b/i.test(a) || (supportBot.ignoreNotAllowed(a) !== 'ack' && a.trim().split(/\s+/).length > 3))
+      && !/\?\s*$/.test(a.trim()) && (/^\s*no\s*[.!]*$|^\s*no\b[ ,.]+(?!hay problema|te preocup|pasa nada)|\$ ?\d|\d{3,}|\b\d+ ?(hs|horas?|%|min\w*|d[ií]as?)\b|perd[oó]n.*(error|equivoc)|equivoc|\bmal\b|\berror\b/i.test(a) || (supportBot.ignoreNotAllowed(a) !== 'ack' && !/^\s*(no hay problema|no te preocup|de nada|dale|listo|perfecto|genial)\b/i.test(a) && a.trim().split(/\s+/).length > 3))
       && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
       _sbCasesCache = { at: 0, v: _sbCasesCache.v };
@@ -9696,7 +9705,7 @@ async function _sbRun(userId, username, messageId) {
   let stateEx = false;
   if (reply && complaint && !uf.blocked && uf.moneyFresh) {
     const tn = _all.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const bad = /estaf|\brob(o|a|ar|an|as|aron|ando\w*|aban|e|en|aste|arme|arte|ad[oa]s?|os|ador\w*)\b|\bme rob\w+|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta|\bmas\b|ultim|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|\bprimer|la de (recien|ahora|hoy)|x ?2\b|\b(tres|cuatro|[3-9]) (carg|transf|compr)/.test(tn);
+    const bad = /estaf|\brob(o|a|ar|an|as|aron|ando\w*|aban|e|en|aste|arme|arte|ad[oa]s?|os|ador\w*)\b|\bme rob\w+|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron/.test(tn) || supportBot.talksOther(_all.join(' ')); // "otra / de nuevo / la segunda": la MISMA regla que el respaldo (#260z8)
     const aboutPay = /retir|\bpag|cobr/.test(tn), aboutDep = /carg|tra?n?sf|comprobante|deposit|acredit|fichas?|saldo/.test(tn);
     if (!bad && ((uf.depFresh && aboutDep && !aboutPay) || (uf.payFresh && aboutPay && !aboutDep))) { complaint = false; stateEx = true; }
   }
@@ -9757,7 +9766,7 @@ async function _sbRun(userId, username, messageId) {
   if (cfg.mode === 'suggest') { try { const seenQ = new Set(examples.map((e) => String(e.question))); for (const c of supportBot.caseExamples(text, await _sbCases(), 6)) if (!seenQ.has(c.question) && examples.length < 14) examples.push(c); } catch (_) {} } // #260y memoria de casos
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
   const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null,
-    judgeMoney: cfg.mode === 'reply' || (cfg.mode === 'suggest' && cfg.autoSolo === true && !assist) }); // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
+    judgeMoney: cfg.mode === 'reply' }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
@@ -9804,7 +9813,12 @@ async function _sbRun(userId, username, messageId) {
     return end('unknown', { draft: r.reply, reason: 'respuesta marcada como incorrecta por un agente' }, { unknown: 1, handoffs: 1 });
   }
   if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx });
-  else { const m = await soloCheck('ai', r.reply); if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); } }
+  else {
+    let m = await soloCheck('ai', r.reply);
+    // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
+    if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
+    if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); }
+  }
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
 }
 
@@ -10039,7 +10053,9 @@ app.get('/api/admin/support-bot/suggestion/:userId', authMiddleware, adminMiddle
     const userId = String(req.params.userId || '').slice(0, 80);
     if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, on: false, off: true, suggestion: null });
     // #260z6 (owner 24/12): la última respuesta que la IA mandó SOLA en este chat, para poder marcarla "estuvo mal"
-    const sr = await SupportBotLog.findOne(Object.assign({ userId, createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } }, _sbSoloRowQ())).sort({ createdAt: -1 }).select('messageId kind draft sugDraft question').lean();
+    const _mode = (await _sbCfg()).mode;
+    // en modo responder el envío del CBU no se marca (se manda siempre que lo piden: una marca no cambiaría nada)
+    const sr = await SupportBotLog.findOne(Object.assign({ userId, createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } }, _mode === 'suggest' ? {} : { kind: { $ne: 'cbu' } }, _sbSoloRowQ())).sort({ createdAt: -1 }).select('messageId kind draft sugDraft question').lean();
     const solo = sr ? { id: sr.messageId, userId, cbu: sr.kind === 'cbu', text: String(sr.sugDraft || sr.draft || '').slice(0, 600), question: String(sr.question || '').slice(0, 200) } : null;
     if ((await _sbCfg()).mode !== 'suggest') return res.json({ success: true, on: false, suggestion: null, solo });
     const _json = res.json.bind(res); res.json = (o) => _json(Object.assign({ solo }, o));
@@ -10075,6 +10091,18 @@ app.post('/api/admin/support-bot/solo/:id/bad', authMiddleware, adminMiddleware,
     await _emitAdminOnlyChatNote(row.userId, row.username, `👎 ${by} marcó como INCORRECTA la respuesta que la IA mandó sola${row.kind === 'cbu' ? ' (mandar los datos para cargar)' : ': «' + cut + '»'}. Ese tipo de pregunta vuelve a pedir confirmación.`).catch(() => {});
     res.json({ success: true, done: true });
   } catch (e) { res.status(500).json({ error: 'No se pudo marcar' }); }
+});
+// Desmarcar (un clic equivocado): solo el admin general. La fila vuelve a "contestó sola".
+app.post('/api/admin/support-bot/solo/:id/unmark', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin') return res.status(403).json({ error: 'No autorizado' });
+    const row = await SupportBotLog.findOneAndUpdate({ messageId: String(req.params.id || '').slice(0, 80), sugStatus: 'corrected', sugText: supportBot.MARK_BAD },
+      { $set: { sugStatus: 'solo', sugText: '', sugBy: 'IA sola' } }).select('userId username').lean();
+    if (!row) return res.json({ success: true, done: false });
+    _sbCasesCache = { at: 0, v: _sbCasesCache.v.filter((x) => x.messageId !== String(req.params.id)) };
+    await _emitAdminOnlyChatNote(row.userId, row.username, `↩️ ${String(req.user.username || '').slice(0, 60)} quitó la marca de INCORRECTA de una respuesta de la IA.`).catch(() => {});
+    res.json({ success: true, done: true });
+  } catch (e) { res.status(500).json({ error: 'No se pudo desmarcar' }); }
 });
 // Qué hizo el agente con la propuesta: la envió tal cual, la editó, la descartó, o escribió otra cosa (ignored). Solo ANOTA (el
 // mensaje ya salió por el camino normal del agente); una propuesta se resuelve una sola vez.
@@ -30813,7 +30841,7 @@ async function _knownFire(m, d, how, save, base, cfg, img) {
   if (!(await featureFlags.isOnFresh('knownSender'))) { await back(); return save({ ok: false, why: 'función apagada' }); }
   await save(Object.assign({}, base, { mode: 'auto' }, img ? { via: 'comprobante', trigger: img.id } : {}));
   // Volver a esperar con la misma foto: SOLO si la transferencia sigue en la bandeja ('pending' = no se movió plata).
-  const wait = (retry) => BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera' }, retry && img ? { retry: img.id } : {}) } }).catch(() => {});
+  const wait = (retry) => BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera' }, retry && img ? { retry: img.id } : {}, (m.noReceipt && m.noReceipt.waitNoted) ? { waitNoted: true } : {}) } }).catch(() => {});
   let r;
   try { r = await hgcashAutoCarga({ movement: m, comprobante: null, mode: 'auto', known: { user: d.user, how, receipt: !!img } }); }
   catch (e) { if (img) await wait(true); throw e; } // (auditoría #252c) falló antes de reclamarla: no queda colgada en 'auto'
@@ -30824,10 +30852,10 @@ async function _knownFire(m, d, how, save, base, cfg, img) {
   if (r && !r.ok) {
     logger.warn(`[known] ${m.movementId} ${amt} a ${d.user.username}: ${r.reason}`);
     // No se movió nada y volvió a 'pending': que el próximo ciclo la mire de nuevo (hasta KNOWN_MAX_AGE_MS).
-    if (['migrating', 'deposit_failed'].includes(r.reason)) {
-      if (img) await wait(true); // se reintenta sola con la misma foto
-      else await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $unset: { noReceipt: 1 } });
-    } else if (img && r.reason === 'exception') await wait(true);      // seguro no salió: se reintenta con la misma foto
+    if (img && r.reason === 'migrating') await wait(true); // la cuenta se está mudando: se reintenta sola con la misma foto (la nota dice que NO se cargue a mano)
+    else if (!img && ['migrating', 'deposit_failed'].includes(r.reason)) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $unset: { noReceipt: 1 } });
+    // (auditoría #252d) `deposit_failed` / `exception` con foto: al cajero le llega "la auto-carga falló, cargá MANUAL". NO se
+    // reintenta sola en paralelo (serían dos cargas): queda en la bandeja para esa carga manual, que la consume (modo 'auto').
     else if (img && ['claimed', 'manual_in_progress'].includes(r.reason)) {
       // otro la tomó (un cajero, otra instancia): la foto se suelta SOLO si la transferencia no terminó cargada por ese otro
       // camino; si vuelve a la bandeja, sigue esperando.

@@ -8275,3 +8275,36 @@ Pedido del owner: "las que conteste automático, que se pueda marcar si está ma
 - Sin "desmarcar" todavía (un clic equivocado bloquea esa respuesta hasta que la fila venza).
 - Tests 357 OK.
 
+## #260z8 + #252e — correcciones de las auditorías del #260z5/#252d y del #260z7 (2026-12-24)
+
+Ninguna de las dos auditorías encontró un camino nuevo de plata mal dicha ni de carga doble.
+
+**Soporte con IA (frenos de más y agujeros):**
+- `talksOther` (una sola regla para "otra transferencia", usada por `moneyBacking` y por el `bad` de `stateEx`): los montos se
+  sacan antes ("5.000" ya no es "cinco"); ya no frenan "más de 20 minutos", "mi primera carga", "buenas de nuevo", "¿hace falta…?";
+  suma "una nueva / la siguiente / la anterior entró pero esta no / también transferí".
+- `PAY_TALK_RE` angosto ("desde Mercado Pago", "ya pagué" describen una CARGA); "ya me transfirieron / giraron?" = retiro.
+  `GIFT_TALK_RE` suma cashback, promo, reintegro, devolución, giros, cupón, torneo. "te mandé 10", "10 luquitas", "10 000".
+- "no entro (con mi usuario)" dejó de ser reclamo fuerte (era lo más común de acceso); "no entró la carga / la plata no entró" sí.
+- "entró?" / "llegó?" + "Sí, ya está" con UN solo dato real ⇒ frase del código (antes dependía de qué capa lo veía).
+- En PROPONER el segundo control (`judgeMoney`) corre recién cuando la respuesta va a salir SOLA (en `_sbRun`, tras `soloCheck`):
+  el agente nunca se queda sin borrador. No se consulta si la respuesta igual no sale (CBU / no sabe).
+- `corrected`: cuentan "Son 24 hs", "Es el 10%", "No."; no cuentan "No hay problema, cualquier cosa avisame", "De nada…".
+- **Botón "Estuvo mal":** una APRENDIDA marcada se bloquea por la respuesta (todas sus variantes); la misma frase con saludo /
+  cierre también (`_containsAnswer`); marcar un envío de CBU cuenta solo dentro de los últimos 8 (no bloquea para siempre) y en
+  modo responder no se ofrece; **"↩️ Desmarcar"** en la tabla (solo admin general, `…/solo/:id/unmark`); índice parcial
+  `sb_marked`; `_sbCases` devuelve la memoria que hay y refresca atrás (una consulta a la vez), y una falla al leer las marcadas
+  conserva las conocidas.
+- Tests 365 OK. SW del panel v145.
+
+**Carga a conocidos (#252e):** tras un RECHAZO de la plataforma (`deposit_failed`) o una `exception` con foto ya NO se reintenta
+sola: al cajero le llega "la auto-carga falló, cargá manual" y un reintento en paralelo podía ser una segunda carga. Queda en la
+bandeja y la carga manual la consume (modo 'auto' es candidata). Solo `migrating` reintenta sola. `waitNoted` se conserva.
+Tests 163 OK.
+
+**PENDIENTE — decisión del owner (preexistente, también en la carga normal con comprobante):** si un cajero carga a mano mientras
+la carga automática de esa misma transferencia está EN VUELO (`claiming`, puede durar hasta ~45 s con la plataforma lenta), entran
+las dos. Arreglo propuesto por la auditoría: en `POST /api/admin/deposit`, escribir `manualChargeAt` antes de `_hgManualPreClaim`
+y, si existe un `BankMovement` `claiming` de ese cliente y monto ⇒ 409 "se está cargando sola, esperá" (con forzar). Cambia lo
+que ve el cajero: no se hizo sin su OK.
+

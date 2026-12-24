@@ -448,6 +448,13 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
 
 ## Reglas permanentes del owner (valen en TODOS sus repos)
 
+- **AUDITORÍA SIEMPRE, SIN PREGUNTAR (owner, 2026-12-24):** "la auditoría se hace siempre… ¿por qué me preguntás siempre?". Después de
+  CADA cambio de código (no solo antes de replicar) se lanza un subagente auditor independiente, sin pedirle permiso al owner, y se
+  corrige lo que encuentre antes de decirle que despliegue. No preguntarle "¿lanzo la auditoría?": se lanza.
+- **Meta del Soporte con IA (owner, 2026-12-24):** "quiero que se maneje al 99% todo la IA, y lo que no sepa responder que ahí sí
+  intervenga una persona… quiero reducir personal… que vaya aprendiendo todo solo y mejorando solo, que todo se encamine solo. Ahora al
+  principio que pregunte al agente confirmar, pero que esto sirva para aprender al extremo". Todo cambio del bot se mide contra eso:
+  que aprenda de verdad de lo que ve, que no se quede trabado, y que cada vez necesite menos a una persona.
 - **El bot no silencia a nadie (owner, 2026-12-24):** "que no silencie a nadie aunque spamee; hay que entender el enojo de la gente si
   pierde". No volver a agregar un silencio / bloqueo de atención por mensajes repetidos, insultos o enojo (#260u).
 - **El bot no cree en un solo chat (owner, 2026-12-24):** "que analice varios chats… que no tome como real el primer chat, que vaya

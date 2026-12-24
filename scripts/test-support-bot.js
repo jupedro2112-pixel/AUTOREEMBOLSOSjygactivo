@@ -168,7 +168,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     io: { to: (room) => ({ emit: (ev, d) => S.emits.push([room, ev, d]) }) },
     Message: {
       findOne: (q) => chain(() => (q.id ? S.msg : (q.type === 'image' ? S.lastImage : S.lastHuman)) || null),
-      exists: async (q) => { if (q['metadata.kind']) return !!S.cbuRecent; if (q.senderId === 'support-bot') return !!S.botRecent; if (q.type === 'image') return S.recentImage; if (q.senderRole === 'user') { S.newerCalls++; return typeof S.newer === 'function' ? S.newer(S.newerCalls) : S.newer; } return (q.timestamp.$gt.getTime() === new Date(S.msg.timestamp).getTime()) ? S.humanAfter : S.human; },
+      exists: async (q) => { if (q.senderId === 'support-bot' && typeof q['metadata.kind'] !== 'string') return !!S.botRecent; if (q['metadata.kind']) return !!S.cbuRecent; if (q.type === 'image') return S.recentImage; if (q.senderRole === 'user') { S.newerCalls++; return typeof S.newer === 'function' ? S.newer(S.newerCalls) : S.newer; } return (q.timestamp.$gt.getTime() === new Date(S.msg.timestamp).getTime()) ? S.humanAfter : S.human; },
       find: (q) => chain(() => ((q && q.senderId && q.timestamp && q.timestamp.$lt) ? (S.prev || []).slice().reverse().map((c) => ({ content: c })) : [{ senderId: 'u1', senderRole: 'user', content: S.msg.content, type: 'text' }])),
       countDocuments: async () => S.botReplies,
       create: async (d) => { S.sent.push(d); return d; }
@@ -783,6 +783,33 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   reset({}); api.reset(); S.logs.m0 = { messageId: 'm0', userId: 'u1', question: 'cual es el minimo', sugStatus: 'solo', sent: true, createdAt: new Date(Date.now() - 60000), agentAnswer: '' };
   await api._sbOnAgentMessage('u1', 'caro', 'Perdón, el mínimo es otro', 'text');
   t('auditoría: un agente que escribe después de una respuesta SOLA la está corrigiendo ⇒ esa fila pasa a "corregida"', S.logs.m0.sugStatus === 'corrected' && S.logs.m0.agentName === 'caro', S.logs.m0);
+
+  // segunda auditoría (#260z-2)
+  console.log('12) correcciones de la auditoría del #260z');
+  const leak2 = ['Ya te pagaron', 'Ya te lo pagaron', 'Te pagaron recién', 'Ya te cargaron', 'Te cargaron las fichas', 'Ya cargamos tus fichas', 'Ya te acreditamos', 'Te acreditamos los $5.000', 'Ya te transferimos', 'Ya te enviamos el pago', 'Ya se abonó tu retiro', 'Tu retiro fue abonado', 'Se procesó tu retiro', 'El pago ya fue realizado', 'Ya se hizo el pago', 'Ya sumamos tus fichas', 'Las fichas fueron sumadas', 'Impactó la transferencia', 'Entró perfecto', 'Tu carga está ok', 'Listo, ya está', 'Ya lo tenés', 'Ya quedó', 'Hecho!', 'Ya te figura', 'Fijate el saldo, ya está', 'Ya deberías tenerlo', 'No te preocupes ya entró', 'Sin problema ya te lo cargaron', 'La app ya te muestra el saldo cargado', 'Tu carga ya entró cuando mandaste el comprobante', 'Tu retiro ya salió hacia tu cbu', 'Ya quedan acreditadas las fichas', 'Ya entró la carga con tus datos'];
+  const lk = leak2.filter((x) => !(sb.statesMoney(x, 'no me acreditaron la carga') || sb.replyPromises(x))).concat(leak2.filter((x) => !(sb.statesMoney(x, 'ya transferi') || sb.replyPromises(x))));
+  t('auditoría GRAVE: "ya te pagaron / ya te cargaron / te acreditamos / listo, ya está / no te preocupes ya entró" se detectan como afirmación de plata', lk.length === 0, lk);
+  const fine2 = ['Listo, cualquier cosa avisame', 'Ya está disponible el bono de hoy en la app', 'Las fichas quedan cargadas en tu usuario', 'Entrá ya a jugar', 'Listo, te paso los datos', 'Ya está, tocá el botón CBU', 'Sí, podés cargar desde $1.500', 'El retiro se paga en el día', 'No te preocupes, lo revisamos', 'El usuario ya está creado, entrá con tu clave', 'El CBU ya lo tenés en el botón CBU', 'Tu retiro todavía no salió', 'Una vez cargado el saldo, entrá a jugar'].filter((x) => sb.statesMoney(x, 'quiero cargar plata') || sb.replyPromises(x));
+  t('auditoría: y las respuestas comunes siguen sin frenarse', fine2.length === 0, fine2);
+  const dep5 = { money: { deposits: [{ amount: 5000, min: 10 }], payouts: [] } };
+  const mix2 = ['Tu carga de $5.000 ya entró. Ya te pagaron el retiro.', 'Tu carga de $5.000 ya entró y tu retiro ya te lo pagaron', 'Tu carga de $5.000 ya está acreditada y el retiro sale en un rato', 'Tu carga de $7.000 ya está acreditada', 'Listo, ya está'].filter((x) => sb.stateBacked(x, dep5, 'no me acredito'));
+  t('auditoría GRAVE: con una carga real NO sale además una afirmación sobre el retiro, ni un "ya está" a secas', mix2.length === 0, mix2);
+  t('auditoría: con el dato real, una respuesta con un segundo número informativo o "hace 150 min" sí sale', sb.stateBacked('Tu carga de $5.000 ya está acreditada. Podés cargar de nuevo desde $1.500', dep5, 'no me acredito') && sb.stateBacked('Ya está acreditada tu carga de $5.000, entró hace 150 min', dep5, '') && sb.stateBacked('Tu carga de $5.000,00 ya está acreditada', dep5, ''));
+  const okR = ['ah no sabia gracias', 'no hay drama gracias', 'nada mas gracias', 'ya transferi', 'listo ya transferi', 'bueno ahora transfiero', 'dale ahora cargo', 'ah ok', 'ok despues cargo', 'sisi', 'bien ahi', '👍', 'ok gracias', 'ok voy a probar'].filter((x) => sb.afterKind(x) !== 'ok');
+  const otR = ['ok, y el minimo cuanto es?', 'genial, y el bono?', 'no gracias', 'gracias igual'].filter((x) => sb.afterKind(x) !== 'other');
+  t('auditoría: una reacción normal cuenta como conforme y otra pregunta no cuenta como queja (si no, nada llega a "dominado")', okR.length === 0 && otR.length === 0 && sb.afterKind('listo ya transferí y no aparece') === 'bad' && sb.afterKind('ya lo hice y nada') === 'bad', { okR, otR });
+  const dr = ['El retiro mínimo es de $4.999.', 'Podés retirar desde $4.999', 'El mínimo para retirar es $4.999', 'Lo mínimo que podés retirar son $4.999', 'Se puede retirar a partir de $4.999'];
+  const qq = ['cual es el minimo para retirar', 'cuanto es lo minimo q puedo retirar', 'minimo de retiro?', 'cual es el minimo de retiro', 'de cuanto es el retiro minimo'];
+  const mixC = dr.concat(dr.slice(0, 3)).map((d, i) => ({ userId: 'u' + i, question: qq[(i * 2) % 5], sugDraft: d, agentAnswer: d, sugStatus: 'sent', afterKind: 'ok', kind: 'ai' }));
+  t('auditoría GRAVE: 8 aceptadas con 5 redacciones y 5 formas de preguntar lo mismo ⇒ el tema SÍ queda dominado', qq.every((q0) => dr.every((d) => !!sb.mastered(q0, mixC, 'ai', d))));
+  t('auditoría: "cómo hago el retiro" ≠ "cuándo hago el retiro"; una aceptada que dice lo contrario corta el dominio', !sb.mastered('cuando hago el retiro', base('como hago el retiro', 'Desde el botón de retiro'), 'ai', 'Desde el botón de retiro') && !sb.mastered('hay bono extra hoy', base('hay bono extra hoy', 'Sí, hoy hay bono del 20% en tu carga', 5).concat(base('hay bono extra hoy', 'No, hoy no hay bono en tu carga', 1)), 'ai', 'Sí, hoy hay bono del 20% en tu carga'));
+  const cbC = cs(6, { question: 'para cargar', kind: 'cbu', sugDraft: '', agentAnswer: '' });
+  t('auditoría: el pedido de CBU dominado vale para la MISMA frase ("para cargar" ≠ "ya cargué" / "me cargaron?")', !!sb.mastered('Para cargar!', cbC, 'cbu', '') && ['ya cargue', 'cargue', 'me cargaron?'].every((x) => !sb.mastered(x, cbC, 'cbu', '')));
+  reset({}); api.reset(); S.logs.m0 = { messageId: 'm0', userId: 'u1', question: 'quiero cargar', sugStatus: 'solo', sent: true, createdAt: new Date(Date.now() - 5 * 60000), sugAt: new Date(Date.now() - 5 * 60000), agentAnswer: '' }; S.newer = true;
+  await api._sbOnAgentMessage('u1', 'caro', 'Listo, cargado, suerte!', 'text');
+  t('auditoría GRAVE: si el cliente mandó algo después (el comprobante), el mensaje del agente NO es una corrección de la respuesta sola', S.logs.m0.sugStatus === 'solo', S.logs.m0);
+  t('auditoría: una fila corregida no se lee como respuesta del agente en el manual; contestar sola mira 15 min de "persona atendiendo" y no cierra si escribió dentro de pauseHours', /x\.sugStatus !== 'corrected' &&/.test(fnSrc) && /new Date\(now - 15 \* 60000\)\)\)\) return null/.test(fnSrc) && /close: cfg\.closeOnReply === true && !m\.keepOpen/.test(fnSrc));
+  t('auditoría: "probar" no es "robar"', !sb.isHardComplaint('ok voy a probar') && sb.isHardComplaint('me quieren robar'));
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

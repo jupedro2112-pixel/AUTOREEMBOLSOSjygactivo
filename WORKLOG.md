@@ -8108,3 +8108,25 @@ aprender al extremo." Y: "la auditoría se hace siempre, ¿por qué me preguntá
 - La nota "contestó SOLA" del CBU sale recién cuando de verdad salió. `_sbCases`: 1500 filas, `maxTimeMS`, tokens en memoria.
 - Tests 310 OK. SW v141. Se lanza la auditoría de estas correcciones (regla: siempre).
 
+## #260z2 — correcciones de la auditoría del #260z (2026-12-24)
+
+La auditoría del #260z midió dos problemas graves: 49 de 124 frases del tipo "ya te pagaron / ya te cargaron / listo, ya está"
+pasaban sin datos, y "tema dominado" casi no se alcanzaba (o se rompía en el primer uso).
+- **Afirmaciones de plata** (`_assertScan`): se sumaron las formas que faltaban (pagaron / pagamos / cargaron / acreditamos /
+  transferimos / abonó / se procesó / fue realizado / "entró perfecto" / "tu carga está ok"). La negación o el condicional solo
+  descartan si están ANTES del verbo y cerca (`NEG_NEAR_RE`, 25 caracteres); "no te preocupes / sin problema" no cuentan como
+  negación. "Ya está / ya lo tenés / listo / hecho" a secas (`ASSERT_BARE_RE`) cuentan solo si el cliente venía reclamando o
+  diciendo que ya transfirió (por eso `statesMoney` y `stateBacked` reciben el texto del cliente).
+- `stateBacked`: si la respuesta nombra un retiro / pago y no hay ninguno pagado, no sale (aunque haya una carga real). Los montos
+  se controlan solo en las frases que afirman (un "podés cargar de nuevo desde $1.500" ya no frena).
+- **Dominado alcanzable:** una aceptada con OTRA redacción ya no resta (`_answerRel`: `same` suma, `conflict` — otro "no" u otros
+  números — resta, `other` se saltea); parecido de respuesta 0,6; `_sameAsk` ignora palabras de relleno ("cuál", "puedo", "quiero")
+  y distingue "cómo" de "cuándo". CBU: misma frase exacta, sin mirar el monto.
+- `afterKind`: una reacción normal ("ya transferí", "ok voy a probar", "ah ok", 👍) es conforme; otra pregunta es `other`, no `bad`.
+- `corrected` solo si el cliente NO escribió nada después de la respuesta sola (antes, el "listo, cargado" del agente tras el
+  comprobante rompía el dominio del CBU). Una fila `corrected` no entra al manual como respuesta de agente.
+- Contestar sola: "persona atendiendo" = 15 min (con `pauseHours` no contestaba nunca en PROPONER); si una persona escribió dentro
+  de `pauseHours`, contesta pero no cierra el chat. El CBU enviado no cuenta para el freno de 10 min.
+- Menores: `HARD_COMPLAINT_RE` tomaba "probar" como "robar"; `isYes`, `_sbOfferedData`, `caseExamples` ("botón CBU", montos de 6 cifras).
+- Tests 322 OK. Sin cambios en el panel (SW sigue v141).
+

@@ -1985,3 +1985,7 @@ con `autoSolo`. `end()` marca `sugStatus:'solo'` (no emite sugerencia). `_sbNote
 `SupportBotLog.sugStatus` suma `corrected` (una respuesta sola seguida de un mensaje de agente). `_sbNoteClientAfter` anota solo en
 la última fila respondida. `_sbManualRun` lee filas con `agentAt` ≤ ahora − 35 min.
 
+**#260z2.** `statesMoney(reply, clientText)` / `stateBacked(reply, user, clientText)` salen de `_assertScan` (cláusulas + frases
+que afirman). `mastered` usa `_answerRel` (`same` / `conflict` / `other`) y, para `cbu`, `_cbuPhrase`. `soloCheck` devuelve
+`keepOpen` (no cierra el chat si una persona escribió dentro de `pauseHours`).
+

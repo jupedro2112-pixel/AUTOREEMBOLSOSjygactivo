@@ -9428,7 +9428,7 @@ async function _sbManualRun(force) {
     // Lo que el agente mandó TAL CUAL como lo sugirió el bot no es una respuesta de agente (regla del #260k): no prueba nada.
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
     // #260x una sugerencia ACEPTADA solo prueba algo si después el cliente quedó conforme (`afterKind:'ok'`): la dio por buena un agente y sirvió.
-    const own = rows.filter((x) => (x.sugStatus === 'sent' ? x.afterKind === 'ok' : !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft)))));
+    const own = rows.filter((x) => x.sugStatus !== 'corrected' && (x.sugStatus === 'sent' ? x.afterKind === 'ok' : !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft)))));
     if (!own.length) { await _sbManualSave( Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
     const r = await supportBot.buildManual({ items: m.items, pairs: own, model: cfg.model });
     if (r.usage) _sbCost(r);
@@ -9507,15 +9507,17 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     if (!a || a.startsWith('/')) return;
     if (!(await featureFlags.isOn('supportBot'))) return;
     const now = new Date(), name = String(agentUsername || '').slice(0, 40);
-    const log = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(now.getTime() - SB_PAIR_WINDOW_MS) } }).sort({ createdAt: -1 }).select('messageId question kind sent agentAnswer agentAt agentName learnedAt createdAt sugStatus sugText').lean();
+    const log = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(now.getTime() - SB_PAIR_WINDOW_MS) } }).sort({ createdAt: -1 }).select('messageId question kind sent agentAnswer agentAt agentName learnedAt createdAt sugStatus sugText sugBy sugAt').lean();
     // #260x Si esa sugerencia se tomó para EDITAR, lo que el agente manda ahora es su versión: queda en la lista y en una nota interna.
-    if (log && log.sugStatus === 'edited' && !log.sugText) {
+    if (log && log.sugStatus === 'edited' && !log.sugText && (!log.sugBy || log.sugBy === name)) {
       const u0 = await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'edited', sugText: '' }, { $set: { sugText: a.slice(0, 1200) } });
       if (u0 && (u0.modifiedCount || u0.nModified)) _emitAdminOnlyChatNote(userId, '', `✏️ ${name} envió su versión de la respuesta de la IA: «${a.replace(/\d(?:[ .-]?\d){9,}/g, '[cuenta]').slice(0, 300)}»`).catch(() => {});
     }
     // (auditoría #260y) Si lo último fue una respuesta que la IA mandó SOLA y un agente escribe enseguida, la está corrigiendo: esa
     // fila pasa a `corrected` y ese tipo de pregunta deja de estar "dominado" (vuelve a pedir confirmación).
-    if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000) {
+    // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
+    if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
+      && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
       _sbCasesCache = { at: 0, v: _sbCasesCache.v };
       return;
@@ -9686,9 +9688,12 @@ async function _sbRun(userId, username, messageId) {
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
       // y como mucho UNA respuesta sola cada 10 minutos por cliente (si repite, lo ve un agente).
-      if (await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000)))) return null;
+      // (auditoría #260z) "una persona lo está atendiendo" = escribió en los últimos 15 min (en PROPONER todo mensaje aceptado es
+      // de un agente: con `pauseHours` no contestaría sola nunca). Si escribió dentro de `pauseHours`, contesta pero NO cierra el chat.
+      if (await Message.exists(_sbHumanQuery(userId, new Date(now - 15 * 60000)))) return null;
       if (uf.botReplies >= cfg.aiMaxReplies) return null;
-      if (await Message.exists({ receiverId: userId, senderId: 'support-bot', timestamp: { $gte: new Date(now - 10 * 60000) } })) return null;
+      if (await Message.exists({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': { $ne: 'cbu' }, timestamp: { $gte: new Date(now - 10 * 60000) } })) return null;
+      m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))));
       return m;
     } catch (_) { return null; }
   };
@@ -9767,7 +9772,7 @@ async function _sbRun(userId, username, messageId) {
   if (!r.reply) return end('skipped', { reason: 'nada para contestar (un "ok" / "gracias")' }, { skipped: 1 }); // #260f: no es un error
   let sent = false;
   if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx });
-  else { const m = await soloCheck('ai', r.reply); if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true }); if (sent) soloNote(m, 'respondió la consulta'); } }
+  else { const m = await soloCheck('ai', r.reply); if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); } }
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
 }
 
@@ -9779,7 +9784,7 @@ async function _sbOfferedData(userId, msg) {
     if (!m || (m.type && m.type !== 'text') || (m.metadata && m.metadata.kind === 'cbu')) return false;
     const c = String(m.content || '');
     if (/\d(?:[ .-]?\d){9,}/.test(c)) return false;
-    return /\?/.test(c) && /te (paso|mando|envio|pasamos|mandamos)|quer[eé]s (que te (pase|mande|envie)|los datos|el cbu|el alias|cargar)|necesit[aá]s (los datos|el cbu|el alias)|vas a cargar/i.test(c);
+    return /\?/.test(c) && /te (los |lo |la )?(paso|mando|envio|pasamos|mandamos)|quer[eé]s (que te (los |lo |la )?(pase|mande|envie)|los datos|el cbu|el alias|cargar)|necesit[aá]s (los datos|el cbu|el alias)|vas a cargar/i.test(c);
   } catch (_) { return false; }
 }
 // (A2) ¿Quedó algo que tiene que ver una PERSONA? Un pase del bot que nadie atendió todavía, o una imagen del cliente (comprobante)

@@ -2316,11 +2316,20 @@ async function _hgManualCandidate(userId, amount, excludeIds = []) { // excludeI
     // Incluye 'needs_review' (frenados por la red de seguridad) para que, si el
     // agente confirma y carga a mano, ese movimiento quede consumido y no quede
     // colgado como pendiente en el panel.
-    const cands = await BankMovement.find({
-      // #252b: también la transferencia reconocida como suya que está ESPERANDO el comprobante (todavía sin `matchedUserId`)
-      $or: [{ matchedUserId: userId }, { 'noReceipt.ok': true, 'noReceipt.userId': userId, 'noReceipt.mode': { $in: ['espera', 'evaluando'] } }], movementId: { $nin: excludeIds },
+    let cands = await BankMovement.find({
+      matchedUserId: userId, movementId: { $nin: excludeIds },
       matchStatus: { $in: ['pending', 'error', 'needs_review'] }
     }).sort({ createdAt: -1 }).limit(10).lean();
+    // #252b/#252d: también la transferencia reconocida como suya que está ESPERANDO el comprobante (todavía sin `matchedUserId`).
+    // Consulta aparte (usa el índice de la bandeja), solo con la función prendida y solo las del último día.
+    try {
+      if (await featureFlags.isOn('knownSender')) {
+        const waiting = await BankMovement.find({ direction: 'Inbound', matchStatus: 'pending', createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) },
+          movementId: { $nin: excludeIds }, 'noReceipt.ok': true, 'noReceipt.userId': String(userId), 'noReceipt.mode': { $in: ['espera', 'evaluando', 'auto'] } }).sort({ createdAt: -1 }).limit(10).lean();
+        const seen = new Set(cands.map((c) => c.movementId));
+        cands = cands.concat(waiting.filter((w) => !seen.has(w.movementId))).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      }
+    } catch (e) { logger.warn(`[known] candidatas de la carga manual: ${e.message}`); }
     let target = cands.find(m => _amountsEqual(m.amount, amount));
     let source = 'legacy_amount';
     if (!target) {
@@ -9525,7 +9534,7 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
     // Tampoco es corrección un "¿pudiste cargar?" o un "dale, suerte" del agente (una pregunta de seguimiento o un saludo corto).
     if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
-      && (/\d|\bno\b|perd[oó]n|disculp|error|\bmal\b|equivoc/i.test(a) || (!/\?\s*$/.test(a.trim()) && supportBot.ignoreNotAllowed(a) !== 'ack' && a.trim().split(/\s+/).length > 3))
+      && !/\?\s*$/.test(a.trim()) && (/^\s*no\b[ ,.]+(?!hay problema|te preocup|pasa nada)|\$ ?\d|\d{3,}|perd[oó]n.*(error|equivoc)|equivoc|\bmal\b|\berror\b/i.test(a) || (supportBot.ignoreNotAllowed(a) !== 'ack' && a.trim().split(/\s+/).length > 3))
       && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
       _sbCasesCache = { at: 0, v: _sbCasesCache.v };
@@ -9682,7 +9691,7 @@ async function _sbRun(userId, username, messageId) {
   let stateEx = false;
   if (reply && complaint && !uf.blocked && uf.moneyFresh) {
     const tn = _all.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const bad = /estaf|\brob(o|a|ar|an|as|aron|ando\w*|aban|e|en|aste|arme|arte)\b|\bme rob\w+|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta/.test(tn);
+    const bad = /estaf|\brob(o|a|ar|an|as|aron|ando\w*|aban|e|en|aste|arme|arte|ad[oa]s?|os|ador\w*)\b|\bme rob\w+|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta|\bmas\b|ultim|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|\bprimer|la de (recien|ahora|hoy)|x ?2\b|\b(tres|cuatro|[3-9]) (carg|transf|compr)/.test(tn);
     const aboutPay = /retir|\bpag|cobr/.test(tn), aboutDep = /carg|tra?n?sf|comprobante|deposit|acredit|fichas?|saldo/.test(tn);
     if (!bad && ((uf.depFresh && aboutDep && !aboutPay) || (uf.payFresh && aboutPay && !aboutDep))) { complaint = false; stateEx = true; }
   }
@@ -9724,7 +9733,8 @@ async function _sbRun(userId, username, messageId) {
   if (!assist && supportBot.wantsCbu(text)) { const m = reply ? null : await soloCheck('cbu', ''); return _sbCbu(userId, username, cfg, msg, reply, end, m ? () => soloNote(m, 'mandó los datos para cargar') : null); }
   // 1) Lo aprendido y aprobado POR UNA PERSONA sale literal (sin IA). Lo aprobado solo es referencia para la IA (más abajo).
   const approved = await _sbLearnedApproved();
-  const hit = assist ? null : supportBot.bestLearned(text, approved.filter((e) => e.auto !== true && e.sensitive !== true));
+  // (auditoría #260z4) una aprendida que afirma o promete algo de plata NO sale literal (no pasa por el freno de plata de la IA)
+  const hit = assist ? null : supportBot.bestLearned(text, approved.filter((e) => e.auto !== true && e.sensitive !== true && !supportBot.statesMoney(e.answer, text) && !supportBot.replyPromises(e.answer) && !supportBot.statesMoney(e.answer, 'me cargaron?')));
   if (hit) {
     let sent = false;
     if (reply) sent = await _sbSend(userId, username, hit.entry.answer, cfg, msg, { kind: 'learned', close: cfg.closeOnReply });
@@ -30765,7 +30775,11 @@ async function _knownFire(m, d, how, save, base, cfg, img) {
   // La llave se relee sin memoria: apagarla frena en el momento.
   if (!(await featureFlags.isOnFresh('knownSender'))) { await back(); return save({ ok: false, why: 'función apagada' }); }
   await save(Object.assign({}, base, { mode: 'auto' }, img ? { via: 'comprobante', trigger: img.id } : {}));
-  const r = await hgcashAutoCarga({ movement: m, comprobante: null, mode: 'auto', known: { user: d.user, how, receipt: !!img } });
+  // Volver a esperar con la misma foto: SOLO si la transferencia sigue en la bandeja ('pending' = no se movió plata).
+  const wait = (retry) => BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera' }, retry && img ? { retry: img.id } : {}) } }).catch(() => {});
+  let r;
+  try { r = await hgcashAutoCarga({ movement: m, comprobante: null, mode: 'auto', known: { user: d.user, how, receipt: !!img } }); }
+  catch (e) { if (img) await wait(true); throw e; } // (auditoría #252c) falló antes de reclamarla: no queda colgada en 'auto'
   if (r && r.ok) { // el comprobante pudo llegar mientras se acreditaba: se ata acá
     const late = await Comprobante.find({ isComprobante: true, autoCharged: { $ne: true }, createdAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) }, bankMatchStatus: { $in: ['none', 'pending'] } }).sort({ createdAt: -1 }).limit(100).lean();
     for (const c of late) if (_comprobanteMatchesMovement(c, m, cfg)) { await _knownLateReceipt(c, cfg); break; }
@@ -30774,20 +30788,23 @@ async function _knownFire(m, d, how, save, base, cfg, img) {
     logger.warn(`[known] ${m.movementId} ${amt} a ${d.user.username}: ${r.reason}`);
     // No se movió nada y volvió a 'pending': que el próximo ciclo la mire de nuevo (hasta KNOWN_MAX_AGE_MS).
     if (['migrating', 'deposit_failed'].includes(r.reason)) {
-      if (img) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera', retry: img.id }) } }); // se reintenta sola con la misma foto
+      if (img) await wait(true); // se reintenta sola con la misma foto
       else await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $unset: { noReceipt: 1 } });
-    } else if (img) {
-      // (auditoría) no cargó y no se reintenta con esta foto: se suelta. Si fue algo pasajero y sigue en la bandeja, vuelve a esperar.
-      await back();
-      if (['manual_in_progress', 'shared_unavailable'].includes(r.reason)) await BankMovement.updateOne({ movementId: m.movementId, matchStatus: 'pending' }, { $set: { noReceipt: Object.assign({ at: new Date() }, base, { mode: 'espera' }) } });
+    } else if (img && r.reason === 'exception') await wait(true);      // seguro no salió: se reintenta con la misma foto
+    else if (img && ['claimed', 'manual_in_progress'].includes(r.reason)) {
+      // otro la tomó (un cajero, otra instancia): la foto se suelta SOLO si la transferencia no terminó cargada por ese otro
+      // camino; si vuelve a la bandeja, sigue esperando.
+      const cur = await BankMovement.findOne({ movementId: m.movementId }).select('matchStatus').lean();
+      if (cur && cur.matchStatus === 'pending') { await back(); await wait(false); }
     }
+    // (auditoría #252c) cualquier otro resultado (dudoso, posible duplicado, a revisión…): la foto queda GASTADA — no dispara otra.
   }
 }
 // ── #252b: fotos que sirven de "sí, transferí" ──
 // Una foto de ESE cliente, sin usar para otra transferencia: un comprobante que no encontró la suya, uno propio repetido (viejo),
 // o una imagen que parece un comprobante pero no se pudo leer. Nunca una foto cualquiera, ni el comprobante de otro cliente.
-function _knownImageQuery(userId, since) {
-  return { userId, createdAt: { $gte: since }, knownUsedFor: null, $or: [
+function _knownImageQuery(userId, since, movementId) {
+  return { userId, createdAt: { $gte: since }, knownUsedFor: movementId ? { $in: [null, movementId] } : null, $or: [
     { isComprobante: true, status: { $in: ['unique', 'no_key'] }, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['none', null] } }, // 'pending' = el camino normal ya lo intentó y reintenta solo
     { status: 'duplicate', duplicateOfUserId: userId },
     { status: 'not_comprobante', looksReceipt: true }] };
@@ -30801,10 +30818,10 @@ async function _knownImageOk(img) {
 }
 async function _knownFindImage(userId, m) {
   const since = new Date(new Date(m.createdAt || Date.now()).getTime() - KNOWN_RECEIPT_BEFORE_MS);
-  const img = await Comprobante.findOne(_knownImageQuery(userId, since)).sort({ createdAt: -1 }).lean();
+  const img = await Comprobante.findOne(_knownImageQuery(userId, since, m.movementId)).sort({ createdAt: -1 }).lean(); // también la que ya tomó ESTA transferencia (cayó la instancia a mitad)
   if (!(await _knownImageOk(img))) return null;
   // (auditoría) una foto ANTERIOR a su última carga acreditada es de esa carga, no de esta transferencia
-  if (await Transaction.findOne({ userId, type: 'deposit', timestamp: { $gt: img.createdAt } }).select('id').lean()) return null;
+  if (await Transaction.findOne({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gt: img.createdAt } }).select('id').lean()) return null; // una devolución de retiro no es una carga
   return img;
 }
 // Una foto dispara UNA sola transferencia (reserva atómica).
@@ -30842,7 +30859,14 @@ async function _knownFromWait(m0, kc, img) {
     if (!d.ok || String(d.user.id) !== String(keep.userId)) return save({ ok: false, why: d.ok ? 'ya no es de ese cliente' : d.why });
     how = { cuit: 'mismo CUIT/CUIL', cbu: 'misma cuenta bancaria', nombre: 'solo por el nombre' }[d.basis];
     const stop = await _knownStop(m, d, kc, cfg);
-    if (stop && KNOWN_STOP_RETRY_RE.test(stop)) return again();
+    if (stop && KNOWN_STOP_RETRY_RE.test(stop)) {
+      await again();
+      if (!m.noReceipt || !m.noReceipt.waitNoted) { // una sola nota: el cajero tiene que saber por qué no cargó
+        const n1 = await BankMovement.updateOne({ movementId: m.movementId, 'noReceipt.waitNoted': { $ne: true } }, { $set: { 'noReceipt.waitNoted': true } }).catch(() => null);
+        if (n1 && n1.modifiedCount) await _emitAdminOnlyChatNote(d.user.id, d.user.username, `⏳ El cliente mandó el comprobante, pero la transferencia de $${Number(m.amount).toLocaleString('es-AR')} todavía no se pudo cargar sola: ${stop}. Se reintenta sola; si es urgente, asignala desde la bandeja.`).catch(() => {});
+      }
+      return;
+    }
     if (stop) {
       await save(Object.assign(keep, { mode: 'aviso', stop }));
       await _emitAdminOnlyChatNote(d.user.id, d.user.username, `⚡ El cliente mandó el comprobante, pero la transferencia de $${Number(m.amount).toLocaleString('es-AR')} NO se cargó sola: ${stop}. Asignala desde la bandeja.`);

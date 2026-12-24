@@ -292,11 +292,23 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
   w = await K([old('o1')], null, RC); w.mov.rows.push(mk('n2', { fromCUIT: A, amount: 7000, coelsaCode: null })); await w.F._knownTick();
   w.comp.rows.push(ilegible({ messageId: 'a6' })); await w.F._knownOnReceipt('u1', 'juan1', 'a6'); await w.F._knownTick(); await w.F._knownTick();
   t('auditoría: una foto = UNA transferencia, también después de varios ciclos', w.paid.length === 1 && w.m('n2').matchStatus === 'pending', [w.m('n2')]);
-  w = await K([old('o1')], null, RC); w.plat = async () => ({ success: true, ambiguous: true }); w.comp.rows.push(ilegible({ messageId: 'a7' }));
+  w = await K([old('o1')], null, RC); w.comp.rows.push(ilegible({ messageId: 'a7' }));
   w.plat = async () => { const e = new Error('timeout'); throw e; }; await w.F._knownOnReceipt('u1', 'juan1', 'a7').catch(() => {}); const st7 = w.n.matchStatus; w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick(); await w.F._knownTick();
-  t('auditoría: un resultado DUDOSO de la plataforma no se reintenta solo (queda para revisión)', st7 !== 'pending' && w.paid.length === 0, [st7, w.n]);
-  w = await K([old('o1')], null, RC); r = await w.F._hgManualCandidate('u1', 5000);
-  t('auditoría: la carga MANUAL del mismo monto encuentra (y reserva) la transferencia que estaba esperando el comprobante', !!(r && (r.target || r.movementId || r.movement)), r);
+  t('auditoría: un resultado DUDOSO de la plataforma (excepción después de enviar) no se reintenta solo (queda para revisión)', st7 !== 'pending' && w.paid.length === 0, [st7, w.n]);
+  // segunda auditoría (#252c → #252d)
+  w = await K([old('o1')], null, RC); w.mov.rows.push(mk('n2', { fromCUIT: A, amount: 7000, coelsaCode: null })); await w.F._knownTick();
+  w.plat = async () => ({ success: false, ambiguous: true, error: 'sin respuesta' }); w.comp.rows.push(ilegible({ messageId: 'd1' })); await w.F._knownOnReceipt('u1', 'juan1', 'd1').catch(() => {});
+  const d1 = [w.n.matchStatus, w.m('n2').matchStatus]; w.plat = async () => ({ success: true, data: {} }); await w.F._knownTick(); await w.F._knownTick();
+  t('#252d una carga DUDOSA deja la foto gastada: no dispara la OTRA transferencia que esperaba', d1.filter((x) => x === 'pending').length === 1 && w.paid.length === 0 && [w.n.matchStatus, w.m('n2').matchStatus].filter((x) => x === 'pending').length === 1, [d1, w.n.matchStatus, w.m('n2').matchStatus]);
+  w = await K([old('o1')], null, RC, (x) => { x.comp.rows.push(ilegible({ messageId: 'd2', createdAt: new Date(Date.now() - 8 * 60000) })); x.tx.rows.push({ id: 't8', userId: 'u1', type: 'deposit', amount: 3000, metadata: { source: 'payout_refund' }, timestamp: new Date(Date.now() - 5 * 60000) }); });
+  t('#252d una DEVOLUCIÓN de retiro posterior a la foto no la invalida (no es una carga)', w.paid.length === 1, [w.n]);
+  w = await K([old('o1')], null, RC); w.comp.rows.push(Object.assign(ilegible({ messageId: 'd3' }), { knownUsedFor: 'n1' })); await w.F._knownTick();
+  t('#252d una foto que ESTA transferencia ya había tomado (cayó la instancia a mitad) se retoma', w.paid.length === 1 && w.n.matchStatus === 'auto_charged', [w.n]);
+  w = await K([old('o1')], null, RC); r = await w.F._hgManualCandidate('u1', 5000); const r2 = await w.F._hgManualCandidate('u1', 6000);
+  w.flags.knownSender = false; const r3 = await w.F._hgManualCandidate('u1', 5000);
+  t('#252d la carga MANUAL del mismo monto encuentra la transferencia que esperaba el comprobante (otro monto no; con la función apagada tampoco)', !!r && JSON.stringify(r).includes('"n1"') && !(r2 && JSON.stringify(r2).includes('"n1"')) && !(r3 && JSON.stringify(r3).includes('"n1"')), [r, r2, r3]);
+  w = await K([old('o1')], null, RC); Object.assign(w.n, { createdAt: new Date(Date.now() - 30 * 3600 * 1000) }); r = await w.F._hgManualCandidate('u1', 5000);
+  t('#252d …y una que espera hace más de un día ya no es candidata de una carga manual', !(r && JSON.stringify(r).includes('"n1"')), r);
   w = await K([old('o1')], mk('n1', { fromCUIT: A, amount: 90000 }), RC); t('#252b supera el tope ⇒ ni espera ni carga: aviso', w.paid.length === 0 && w.n.noReceipt.mode === 'aviso');
   r = await w.call('POST /api/admin/known-sender', { mode: 'receipt', maxAmount: 50000 }); t('#252b el modo nuevo se puede guardar', r.code === 200 && r.j.config.mode === 'receipt', r);
 

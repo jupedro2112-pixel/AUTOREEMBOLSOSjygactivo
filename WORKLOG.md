@@ -8219,3 +8219,34 @@ La auditoría no encontró camino de pago doble ni de carga al cliente equivocad
 - Al cambiar de "esperar el comprobante" a otro modo, las que estaban esperando quedan en la bandeja (no se cargan solas).
 - Tests `test-shared-ledger.js` 159 OK.
 
+## #260z5 — correcciones de la auditoría del #260z4 (2026-12-24)
+
+La auditoría no encontró ninguna combinación donde la frase del código salga sin dato real. Huecos corregidos:
+- **El segundo control (`judgeMoney`) corre SIEMPRE** que la respuesta puede salir sola (`p.judgeMoney`), no solo con palabras clave
+  (un "y?" → "Sí, entró." se salteaba en el 88% de los casos medidos). Reintenta una vez; si no contesta (`ok:false`), la respuesta
+  no sale y NO se cambia por una frase de plata (`moneyBy:'control-caido'`). Prompt del control aclarado (regla general / cuenta /
+  usuario = none; promesa concreta = future).
+- **Lo que escribió el cliente manda en `backedInfo`:** otro tema (`GIFT_TALK_RE`: bono, premio, ruleta…), un monto distinto al del
+  dato (`_clientAmounts`), "otra" dicha de más formas (`OTHER_ONE_RE` ampliado, y con menos frenos de más: "hace 2 horas",
+  "otra consulta"); si pregunta por la carga nunca sale la frase del retiro y al revés; las dos solo si preguntó por las dos.
+- **Retiro que respalda:** el ÚLTIMO pedido, pagado, con hora de pago y ≤ 24 h (igual que `payFresh` del servidor).
+- **Aprendidas literales:** una respuesta aprobada que afirma o promete plata ya no sale literal (filtro en `_sbRun`).
+- Menores: "no entró / no cargaron" es reclamo; `rob…` recupera "robado / robos"; "habla de otros" no aplica si la frase trae
+  "te / vos / tu"; `corrected` ya no toma "¿No te llegó el código?" ni "No hay problema"; `_polarDiff` con grupos (día / hora).
+- Tests 352 OK. **Sin medir contra la IA real**: antes de pasar a RESPONDER hay que medir el control con ~200 respuestas reales y
+  mirar unos días en PROPONER la tasa de `moneyBy`.
+
+## #252d — correcciones de la segunda auditoría de "esperar el comprobante" (2026-12-24)
+
+Sin hallazgos graves (ningún pago doble; ningún "pudo haber salido" se reintenta). Corregido:
+- `_hgManualCandidate`: la búsqueda de las que esperan el comprobante va en una consulta aparte (índice de la bandeja), solo con la
+  llave `knownSender` prendida y solo las del último día (antes recorría toda la colección en cada carga manual).
+- Tras un resultado dudoso / a revisión la foto queda GASTADA (no dispara otra transferencia). Solo se suelta si otro tomó la
+  transferencia y esta volvió a la bandeja.
+- Una falla antes de reclamar, `exception` (seguro no salió) y `claimed` / `manual_in_progress` con la transferencia de vuelta en
+  `pending` vuelven a 'espera' (no quedan en 'auto' sin dueño).
+- Una devolución de retiro no cuenta como "carga posterior a la foto"; una foto ya tomada por ESA transferencia se retoma; nota
+  única al cajero cuando no carga por un freno pasajero del registro compartido.
+- Pendiente menor (probable, sin plata): 'evaluando' sin dueño si una evaluación tarda más de 5 min.
+- Tests `test-shared-ledger.js` 163 OK.
+

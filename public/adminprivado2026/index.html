@@ -432,6 +432,11 @@
                                 <span>Enviando archivo...</span>
                             </div>
                             
+                            <!-- #260z6 La última respuesta que la IA mandó SOLA en este chat: el agente puede marcarla como incorrecta -->
+                            <div id="sbSoloBar" style="display:none;margin:0 0 8px;padding:6px 10px;border:1px solid rgba(148,163,184,.4);border-radius:10px;background:rgba(148,163,184,.08);font-size:.8rem">
+                                <span style="color:#a5b4fc">🤖 La IA contestó SOLA:</span> <span id="sbSoloText"></span>
+                                <button type="button" class="btn btn-secondary btn-small" style="margin-left:6px" onclick="sbSoloBad()">👎 Estuvo mal</button>
+                            </div>
                             <!-- #260k Soporte con IA, modo PROPONER: lo que mandaría el bot; el agente lo envía, lo edita o lo descarta -->
                             <div id="sbSuggestBar" style="display:none;margin:0 0 8px;padding:8px 10px;border:1px solid rgba(129,140,248,.55);border-radius:10px;background:rgba(99,102,241,.12)">
                                 <div id="sbSuggestTitle" style="font-size:.72rem;color:#a5b4fc;margin-bottom:4px">🤖 Respuesta sugerida (el cliente todavía no la ve)</div>

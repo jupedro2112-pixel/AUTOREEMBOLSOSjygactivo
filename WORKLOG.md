@@ -8250,3 +8250,16 @@ Sin hallazgos graves (ningún pago doble; ningún "pudo haber salido" se reinten
 - Pendiente menor (probable, sin plata): 'evaluando' sin dueño si una evaluación tarda más de 5 min.
 - Tests `test-shared-ledger.js` 163 OK.
 
+## #260z6 — marcar como incorrecta una respuesta que la IA mandó sola (2026-12-24)
+
+Pedido del owner: "las que conteste automático, que se pueda marcar si está mal… y ya quede marcado que no es la correcta".
+- Ruta `POST /api/admin/support-bot/solo/:id/bad` (roles `SB_SUG_ROLES`, llave adentro): fila que salió sola (`_sbSoloRowQ`:
+  `sugStatus:'solo'`, o enviada por el bot en modo responder) ⇒ `corrected` + `sugText:'marcada como incorrecta'` + nota interna
+  con quién la marcó. Solo anota.
+- `supportBot.mastered`: una fila `corrected` con la MISMA respuesta bloquea que esa respuesta salga sola, sin importar la ventana
+  de 8 (antes, pasados 8 casos nuevos, podía volver). El tema vuelve a pedir confirmación.
+- Panel: barra "🤖 La IA contestó SOLA: «…» [👎 Estuvo mal]" arriba del cuadro de escribir al abrir el chat (últimas 24 h) y el
+  mismo botón en la tabla de 🤖 Soporte con IA. `GET …/suggestion/:userId` devuelve además `solo`. SW del panel v143.
+- El owner preguntó por qué la tilde "conteste SOLA" apagada: era solo hasta cerrar las auditorías; la idea es prenderla.
+- Tests 354 OK.
+

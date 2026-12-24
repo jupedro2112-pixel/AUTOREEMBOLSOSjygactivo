@@ -1120,7 +1120,9 @@ function mastered(text, cases, kind, draft) {
     if (cbu ? _cbuPhrase(c.question) !== ph : (!_sameAsk(q, _caseTok(c)) || _nums(text) !== _nums(c.question) || _polarDiff(_ansWords(text), _ansWords(c.question)))) continue;
     if (c.sugStatus === 'solo') { if (c.afterKind === 'bad') bad++; continue; }            // las que contestó sola no suman: solo restan
     if (!['sent', 'edited', 'discarded', 'ignored', 'corrected'].includes(c.sugStatus)) continue;
-    if (++seen > MASTER_WINDOW) break;
+    // #260z6 una respuesta que salió sola y fue marcada / corregida: ESA misma respuesta no vuelve a salir sola (aunque ya haya quedado lejos)
+    if (c.sugStatus === 'corrected' && (cbu || _sameAnswer(draft, c.sugDraft))) return null;
+    if (++seen > MASTER_WINDOW) continue;
     if (c.sugStatus !== 'sent') { neg++; continue; }
     if (!cbu) {
       const rel = _answerRel(draft, c.sugDraft);

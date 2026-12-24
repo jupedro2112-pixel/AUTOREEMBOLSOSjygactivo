@@ -10026,8 +10026,13 @@ app.post('/api/admin/support-bot/auto-reset', authMiddleware, adminMiddleware, _
 app.get('/api/admin/support-bot/suggestion/:userId', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
-    if (!(await featureFlags.isOn('supportBot')) || (await _sbCfg()).mode !== 'suggest') return res.json({ success: true, on: false, suggestion: null });
     const userId = String(req.params.userId || '').slice(0, 80);
+    if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, on: false, suggestion: null });
+    // #260z6 (owner 24/12): la última respuesta que la IA mandó SOLA en este chat, para poder marcarla "estuvo mal"
+    const sr = await SupportBotLog.findOne(Object.assign({ userId, createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } }, _sbSoloRowQ())).sort({ createdAt: -1 }).select('messageId kind draft sugDraft question').lean();
+    const solo = sr ? { id: sr.messageId, userId, cbu: sr.kind === 'cbu', text: String(sr.sugDraft || sr.draft || '').slice(0, 600), question: String(sr.question || '').slice(0, 200) } : null;
+    if ((await _sbCfg()).mode !== 'suggest') return res.json({ success: true, on: false, suggestion: null, solo });
+    const _json = res.json.bind(res); res.json = (o) => _json(Object.assign({ solo }, o));
     const log = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(Date.now() - SB_SUG_TTL_MS) } }).sort({ createdAt: -1 }).select('messageId userId username kind question sugStatus sugDraft sugNote sugClose').lean();
     if (log && log.sugStatus !== 'open' && log.sugStatus !== 'note') return res.json({ success: true, on: true, suggestion: null }); // solo la del ÚLTIMO mensaje
     if (!log) return res.json({ success: true, on: true, suggestion: null });
@@ -10038,6 +10043,26 @@ app.get('/api/admin/support-bot/suggestion/:userId', authMiddleware, adminMiddle
     }
     res.json({ success: true, on: true, suggestion: { id: log.messageId, userId, username: log.username, kind: log.kind, open: log.sugStatus === 'open', text: log.sugDraft || '', note: log.sugNote || '', close: log.sugClose === true, question: String(log.question || '').slice(0, 300) } });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
+});
+// #260z6 (owner 24/12: "las que conteste automático, que se pueda marcar si está mal… y ya quede marcado que no es la correcta").
+// Una respuesta que la IA mandó SOLA (modo proponer con la tilde, o modo responder). Marcarla la deja `corrected`: ese tema deja de
+// estar "dominado" (vuelve a pedirle confirmación al agente) y esa misma respuesta no vuelve a salir sola (`supportBot.mastered`).
+// Solo ANOTA: no le escribe al cliente ni toca plata.
+function _sbSoloRowQ() { return { $or: [{ sugStatus: 'solo' }, { sent: true, sugStatus: { $in: ['', null] }, kind: { $in: ['ai', 'learned', 'cbu'] } }] }; }
+app.post('/api/admin/support-bot/solo/:id/bad', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
+    if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, done: false });
+    const by = String(req.user.username || '').slice(0, 60);
+    const row = await SupportBotLog.findOneAndUpdate(Object.assign({ messageId: String(req.params.id || '').slice(0, 80) }, _sbSoloRowQ()),
+      { $set: { sugStatus: 'corrected', sugBy: by, agentName: by, agentAt: new Date(), sugText: 'marcada como incorrecta' } }).select('messageId userId username kind draft sugDraft').lean();
+    if (!row) return res.json({ success: true, done: false });
+    if (!row.sugDraft && row.draft) await SupportBotLog.updateOne({ messageId: row.messageId }, { $set: { sugDraft: String(row.draft).slice(0, 1200) } }).catch(() => {});
+    _sbCasesCache = { at: 0, v: _sbCasesCache.v };
+    const cut = String(row.sugDraft || row.draft || '').replace(/\d(?:[ .-]?\d){9,}/g, '[cuenta]').replace(/\s+/g, ' ').trim().slice(0, 300);
+    await _emitAdminOnlyChatNote(row.userId, row.username, `👎 ${by} marcó como INCORRECTA la respuesta que la IA mandó sola${row.kind === 'cbu' ? ' (mandar los datos para cargar)' : ': «' + cut + '»'}. Ese tipo de pregunta vuelve a pedir confirmación.`).catch(() => {});
+    res.json({ success: true, done: true });
+  } catch (e) { res.status(500).json({ error: 'No se pudo marcar' }); }
 });
 // Qué hizo el agente con la propuesta: la envió tal cual, la editó, la descartó, o escribió otra cosa (ignored). Solo ANOTA (el
 // mensaje ya salió por el camino normal del agente); una propuesta se resuelve una sola vez.
@@ -10085,7 +10110,7 @@ app.post('/api/admin/support-bot/suggestion/:id/resolve', authMiddleware, adminM
 app.get('/api/admin/support-bot/log', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
   try {
     const q = req.query.only === 'agent' ? { agentAnswer: { $ne: '' } } : {};
-    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('username mode question kind draft reason sent agentAnswer agentName createdAt sugStatus sugBy sugDraft sugText sugAt clientAfter afterKind').lean();
+    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('messageId username mode question kind draft reason sent agentAnswer agentName createdAt sugStatus sugBy sugDraft sugText sugAt clientAfter afterKind').lean();
     res.json({ success: true, items });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });

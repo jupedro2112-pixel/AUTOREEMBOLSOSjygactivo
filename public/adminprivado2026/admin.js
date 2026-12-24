@@ -18514,16 +18514,36 @@ function sbSuggestShow(s) {
 }
 // Al abrir un chat: ¿hay una sugerencia vigente? Si el modo no es Proponer, no vuelve a preguntar por 5 minutos.
 async function sbSuggestLoad(userId) {
-    sbSuggestHide();
+    sbSuggestHide(); _sbSoloShow(null);
     if (_sbSugCloseTimer) { clearTimeout(_sbSugCloseTimer); _sbSugCloseTimer = null; } // cambió de chat: no se cierra nada
-    if (!userId || Date.now() < _sbSugOffUntil) return;
+    if (!userId) return;
     try {
         const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(userId)}`, { headers: { 'Authorization': `Bearer ${currentToken}` } });
         const j = r.ok ? await r.json() : null;
-        if (!j || !j.on) { _sbSugOffUntil = Date.now() + 5 * 60 * 1000; return; }
+        if (j && j.solo && userId === selectedUserId) _sbSoloShow(j.solo);
+        if (!j || !j.on) return;
         if (j.suggestion && userId === selectedUserId) sbSuggestShow(j.suggestion);
     } catch (_) {}
 }
+// #260z6 Marcar como incorrecta una respuesta que la IA mandó sola (queda anotado: ese tema vuelve a pedir confirmación).
+let _sbSolo = null;
+function _sbSoloShow(x) {
+    _sbSolo = x && x.id ? x : null;
+    const b = document.getElementById('sbSoloBar'), t = document.getElementById('sbSoloText'); if (!b || !t) return;
+    t.textContent = _sbSolo ? (_sbSolo.cbu ? 'le mandó los datos para cargar' : '«' + String(_sbSolo.text || '').slice(0, 260) + '»') : '';
+    b.style.display = _sbSolo ? '' : 'none';
+}
+async function _sbSoloMark(id) {
+    if (!id || !confirm('¿Marcar esta respuesta de la IA como INCORRECTA?\n\nQueda anotado: ese tipo de pregunta vuelve a pedirle confirmación a un agente y esa respuesta no vuelve a salir sola.')) return false;
+    try {
+        const r = await fetch(`${API_URL}/api/admin/support-bot/solo/${encodeURIComponent(id)}/bad`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: '{}' });
+        const j = r.ok ? await r.json() : null;
+        try { showToast(j && j.done ? 'Marcada como incorrecta. Ya no sale sola.' : (j ? 'Ya estaba marcada o corregida.' : 'No se pudo marcar.'), j && j.done ? 'success' : 'error'); } catch (_) {}
+        return !!j;
+    } catch (_) { try { showToast('No se pudo marcar.', 'error'); } catch (_e) {} return false; }
+}
+async function sbSoloBad() { if (_sbSolo && await _sbSoloMark(_sbSolo.id)) _sbSoloShow(null); }
+window.sbSoloBad = sbSoloBad;
 function _sbSugResolve(id, action, text) {
     try {
         fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(id)}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: JSON.stringify({ action, text: text || '' }) }).catch(() => {});
@@ -18749,7 +18769,10 @@ async function addSupportBotLearned() {
 }
 // #260x Qué hizo el agente con la propuesta de la IA, y quién fue.
 function _sbSugCell(x) {
-    if (x.sugStatus === 'solo') return '<b>🤖 La IA contestó SOLA</b> (tema dominado)';
+    const badBtn = x.messageId ? '<br><button class="btn btn-secondary btn-small" data-sb-bad="' + escapeHtml(x.messageId) + '">👎 Estuvo mal</button>' : '';
+    if (x.sugStatus === 'solo') return '<b>🤖 La IA contestó SOLA</b> (tema dominado)' + badBtn;
+    if (!x.sugStatus && x.sent && ['ai', 'learned', 'cbu'].includes(x.kind)) return '<b>🤖 La IA contestó SOLA</b>' + badBtn;
+    if (x.sugStatus === 'corrected' && x.sugText === 'marcada como incorrecta') return '<b>👎 Marcada como INCORRECTA</b>' + (x.sugBy ? ' — ' + escapeHtml(x.sugBy) : '') + (x.sugDraft ? '<br><span style="color:#94a3b8">La IA había dicho:</span> ' + escapeHtml(x.sugDraft) : '');
     if (x.sugStatus === 'corrected') return '<b>🤖 La IA contestó SOLA</b> y un agente la CORRIGIÓ después' + (x.sugDraft ? '<br><span style="color:#94a3b8">La IA había dicho:</span> ' + escapeHtml(x.sugDraft) : '');
     const lab = { sent: '✅ ACEPTÓ', edited: '✏️ EDITÓ', discarded: '❌ RECHAZÓ', ignored: '↪️ Contestó otra cosa', open: '⏳ Sin resolver', stale: '⌛ Venció', note: '' }[x.sugStatus || ''];
     if (!lab) return '—';
@@ -18760,6 +18783,7 @@ function _sbSugCell(x) {
 }
 async function loadSupportBotLog() {
     const box = document.getElementById('sbLogList'); if (!box) return;
+    if (!box._sbBad) { box._sbBad = true; box.addEventListener('click', async (ev) => { const b = ev.target && ev.target.closest ? ev.target.closest('[data-sb-bad]') : null; if (b && await _sbSoloMark(b.getAttribute('data-sb-bad'))) loadSupportBotLog(); }); }
     try {
         const r = await authFetch('/api/admin/support-bot/log?only=' + ((document.getElementById('sbLogOnly') || {}).value || '')); const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'error');

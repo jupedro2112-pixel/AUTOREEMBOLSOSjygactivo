@@ -1817,6 +1817,16 @@
                     <button class="btn btn-primary" style="margin-top:.6rem" onclick="saveSupportBot()">Guardar</button>
                 </div>
                 <div class="card" style="margin-bottom:1rem">
+                    <h3 style="margin:0 0 .4rem">📖 Lo que aprendió solo (su manual)</h3>
+                    <div style="font-size:.8rem;opacity:.8;margin-bottom:.5rem">Lo arma y lo corrige el bot, leyendo cómo contestan los agentes. No hay que cargar ni aprobar nada. Funciona con la tilde "Aprobar solo lo aprendido" prendida.</div>
+                    <div id="sbManualInfo" style="font-size:.85rem;margin-bottom:.5rem">—</div>
+                    <div id="sbManualBody" style="font-size:.85rem;max-height:340px;overflow:auto"></div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:.6rem">
+                        <button class="btn btn-secondary btn-small" onclick="sbManualAct('run')">🔄 Leer las charlas nuevas ahora</button>
+                        <button class="btn btn-secondary btn-small" onclick="sbManualAct('reset')">🗑️ Borrarlo y que empiece de cero</button>
+                    </div>
+                </div>
+                <div class="card" style="margin-bottom:1rem">
                     <h3 style="margin:0 0 .6rem">Probar (no le escribe a nadie)</h3>
                     <div style="display:flex;gap:8px;flex-wrap:wrap">
                         <select id="sbTestStage" class="form-input" style="width:auto"><option value="nuevo">Cliente sin carga</option><option value="cargo">Cliente que ya cargó</option></select>

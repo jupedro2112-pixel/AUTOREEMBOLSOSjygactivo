@@ -18620,6 +18620,36 @@ function sbSuggestOnIncoming(m) {
     sbSuggestHide();                                      // contestó una persona del equipo (texto, comando o CBU)
 }
 const _sbKind = { cbu: '💳 Manda el CBU', unknown: '🤷 No sabe → persona (aprende)', ai: '🤖 IA', learned: '🧠 Aprendida', handoff: '👤 Pasa a una persona', complaint: '👤 Reclamo → persona', ignore: '🔇 Fuera de tema', skipped: '⏸️ No intervino', error: '⚠️ Error', claimed: '…' };
+// #260r Manual que el bot arma solo. Todo con textContent: son textos que salieron de charlas de clientes.
+function _sbManualRender(m, cfg) {
+    const info = document.getElementById('sbManualInfo'), body = document.getElementById('sbManualBody'); if (!info || !body) return;
+    body.textContent = '';
+    const on = cfg && cfg.autoApprove === true;
+    const n = m ? (m.general || []).length + (m.sensitive || []).length : 0;
+    if (!on) info.textContent = '⚪ Apagado: prendé la tilde "Aprobar solo lo aprendido" y guardá.' + (n ? ' (Hay un manual guardado de ' + n + ' líneas, sin usar.)' : '');
+    else if (!n) info.textContent = '🟡 Todavía vacío. Lo arma solo en unos minutos con las charlas de la última semana.' + (m && m.lastError ? ' Último intento: ' + m.lastError : '');
+    else info.textContent = '🟢 ' + n + ' líneas · leyó ' + (m.pairs || 0) + ' charlas en ' + (m.runs || 0) + ' pasada(s) · última: ' + (m.updatedAt ? new Date(m.updatedAt).toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour12: false }) : '-') + (m.changes ? ' · ' + m.changes : '') + (m.lastError ? ' · ⚠️ ' + m.lastError : '');
+    const sec = (title, lines) => {
+        if (!lines || !lines.length) return;
+        const h = document.createElement('div'); h.style.cssText = 'font-weight:700;margin:.5rem 0 .25rem'; h.textContent = title; body.appendChild(h);
+        const ul = document.createElement('ul'); ul.style.cssText = 'margin:0;padding-left:1.1rem';
+        lines.forEach((t) => { const li = document.createElement('li'); li.style.marginBottom = '.2rem'; li.textContent = t; ul.appendChild(li); });
+        body.appendChild(ul);
+    };
+    if (m) { sec('Para cualquier cliente', m.general); sec('Reclamos y plata — primer paso (solo cuando le propone a un agente)', m.sensitive); }
+}
+async function sbManualAct(action) {
+    if (action === 'reset' && !confirm('¿Borrar todo lo que aprendió y que arranque de cero con las charlas de la última semana?')) return;
+    try {
+        showToast(action === 'run' ? 'Leyendo las charlas nuevas… puede tardar un minuto' : 'Borrando…', 'info');
+        const r = await authFetch('/api/admin/support-bot/manual', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || 'error');
+        showToast('Manual: ' + escapeHtml(String(j.result || 'listo')), 'success');
+        loadSupportBot();
+    } catch (e) { showToast(escapeHtml(e.message || 'No se pudo'), 'error'); }
+}
+window.sbManualAct = sbManualAct;
 async function loadSupportBot() {
     const st = document.getElementById('sbStatus'); if (!st) return;
     st.textContent = 'Cargando…';
@@ -18627,6 +18657,7 @@ async function loadSupportBot() {
         const r = await authFetch('/api/admin/support-bot'); const j = await r.json();
         if (!r.ok) throw new Error(j.error || 'error');
         _sbData = j; const c = j.config || {};
+        _sbManualRender(j.manual, c);
         const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         set('sbMode', c.mode); set('sbName', c.agentName); set('sbWaitMin', c.waitMin); set('sbWaitMax', c.waitMax); set('sbPause', c.pauseHours);
         set('sbHandoffPause', c.handoffPauseMin); set('sbMax', c.aiMaxReplies); set('sbMute', c.muteHours); set('sbExtra', c.extraInfo || '');

@@ -9316,6 +9316,104 @@ async function _sbAutoReview(id, context) {
   } catch (e) { logger.warn(`[support-bot] revisión automática: ${e.message}`); return false; }
 }
 
+// ── #260r MANUAL PROPIO (owner 24/12: "quiero que aprenda solo y se arme su contexto solo… sin necesidad de que yo diga nada") ──
+// La IA lee las charlas donde contestó un AGENTE y reescribe su propio manual (`supportBot.buildManual`): datos del servicio, promos
+// vigentes, cómo contesta el equipo cada cosa. Nadie lo carga ni lo aprueba. Va con la MISMA tilde del owner "Aprobar solo lo
+// aprendido" (`autoApprove`, apagada de fábrica): sin ella no se arma ni se usa. No escribe nada fuera de `Config`.
+//   · `general` se le pasa a la IA siempre; `sensitive` (primer paso de un reclamo) SOLO en modo PROPONER (regla del #260l).
+//   · Un armado a la vez entre instancias (`supportbotmanuallock`) y el manual se lee ESTRICTO al armar: si la base no contesta no
+//     se arma (un `getConfig` que falla devuelve "vacío" y se reescribiría de cero).
+//   · Si el manual nuevo viene mucho más chico que el anterior, se descarta ese armado (no se pierde lo aprendido por una mala pasada).
+const SB_MANUAL_KEY = 'supportbotmanual', SB_MANUAL_LOCK_KEY = 'supportbotmanuallock';
+const SB_MANUAL_BATCH = 300;                          // charlas por armado
+const SB_MANUAL_BACK_MS = 7 * 24 * 3600 * 1000;       // la primera vez arranca con la última semana
+const SB_MANUAL_LOCK_MS = 10 * 60 * 1000;
+let _sbManualCache = { at: 0, v: null };
+function _sbManualNorm(v) {
+  v = (v && typeof v === 'object') ? v : {};
+  return { general: supportBot.manualClean(v.general, supportBot.MANUAL_MAX_GENERAL), sensitive: supportBot.manualClean(v.sensitive, supportBot.MANUAL_MAX_SENS),
+    cursor: Number(v.cursor) || 0, ranAt: Number(v.ranAt) || 0, updatedAt: v.updatedAt || null, runs: Number(v.runs) || 0, pairs: Number(v.pairs) || 0,
+    fails: Number(v.fails) || 0, changes: String(v.changes || '').slice(0, 300), lastError: String(v.lastError || '').slice(0, 200), prev: (v.prev && typeof v.prev === 'object') ? v.prev : null };
+}
+// Para USAR el manual (memoria de 60 s; si la base falla, sin manual: el bot contesta como antes).
+async function _sbManualGet() {
+  if (_sbManualCache.v && Date.now() - _sbManualCache.at < 60000) return _sbManualCache.v;
+  const v = _sbManualNorm(await getConfig(SB_MANUAL_KEY, null));
+  _sbManualCache = { at: Date.now(), v };
+  return v;
+}
+async function _sbManualFacts(cfg) {
+  try {
+    if (!cfg || cfg.autoApprove !== true) return {};
+    const m = await _sbManualGet();
+    return { manual: m.general, manualSens: cfg.mode === 'suggest' ? m.sensitive : [] };
+  } catch (_) { return {}; }
+}
+async function _sbManualLock() {
+  const now = Date.now(), owner = uuidv4(), value = { until: now + SB_MANUAL_LOCK_MS, owner };
+  try {
+    const r = await Config.findOneAndUpdate({ key: SB_MANUAL_LOCK_KEY, $or: [{ 'value.until': { $lt: now } }, { 'value.until': null }] }, { $set: { value, updatedAt: new Date() } }, { new: true });
+    if (r) return owner;
+    try { await Config.create({ key: SB_MANUAL_LOCK_KEY, value, updatedBy: 'system' }); return owner; } catch (_) { return null; }
+  } catch (_) { return null; }
+}
+// Arma / actualiza el manual si hay charlas nuevas suficientes. Devuelve un texto corto con lo que pasó. `force` = ahora (panel).
+async function _sbManualRun(force) {
+  const cfg = await _sbCfg();
+  if (cfg.autoApprove !== true || !(await featureFlags.isOn('supportBot'))) return 'apagado';
+  if (!supportBot.isAvailable() || Date.now() < _sbAiDownUntil) return 'IA no disponible';
+  const read = async () => { const d = await Config.findOne({ key: SB_MANUAL_KEY }).select('value').lean(); return _sbManualNorm(d && d.value); }; // estricto: tira si la base falla
+  const m = await read();
+  const now = Date.now();
+  // Charlas con respuesta de un agente, posteriores a lo ya leído; se dejan 3 min para que el agente termine de escribir.
+  const q = { agentAnswer: { $ne: '' }, agentAt: { $gt: new Date(Math.max(m.cursor, now - SB_MANUAL_BACK_MS)), $lte: new Date(now - 3 * 60 * 1000) } };
+  const n = await SupportBotLog.countDocuments(q);
+  const since = now - m.ranAt;
+  const due = force ? n >= 1 : ((n >= SB_MANUAL_BATCH && since >= 15 * 60000) || (n >= 40 && since >= 60 * 60000) || (n >= 5 && since >= 6 * 3600000));
+  if (!due) return n ? 'todavía no toca' : 'sin charlas nuevas';
+  const owner = await _sbManualLock();
+  if (!owner) return 'lo está armando otra instancia';
+  try {
+    const m2 = await read();
+    if (m2.ranAt !== m.ranAt || m2.cursor !== m.cursor) return 'lo armó otra instancia';
+    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('question agentAnswer draft kind agentAt').lean();
+    if (!rows.length) return 'sin charlas nuevas';
+    const cursor = new Date(rows[rows.length - 1].agentAt).getTime() || now;
+    const base = { general: m.general, sensitive: m.sensitive, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, prev: m.prev, lastError: '', fails: 0 };
+    // Lo que el agente mandó TAL CUAL como lo sugirió el bot no es una respuesta de agente (regla del #260k): no enseña nada.
+    const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const own = rows.filter((x) => !(x.draft && _nt(x.agentAnswer) === _nt(x.draft)));
+    if (!own.length) { await setConfig(SB_MANUAL_KEY, Object.assign(base, { cursor })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
+    const r = await supportBot.buildManual({ prev: m, pairs: own, model: cfg.model });
+    if (r.usage) _sbCost(r);
+    if (!r.ok) {
+      if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
+      // No avanza: esas charlas se leen en el próximo armado. Si la MISMA tanda falla 3 veces (no por falta de saldo / clave), se saltea.
+      const fails = r.unavailable ? m.fails : m.fails + 1, skip = fails >= 3;
+      await setConfig(SB_MANUAL_KEY, Object.assign(base, { fails: skip ? 0 : fails, cursor: skip ? cursor : m.cursor, lastError: String(r.error || 'error').slice(0, 170) + (skip ? ' (tanda salteada)' : '') }));
+      _sbManualCache = { at: 0, v: null };
+      logger.warn(`[support-bot] manual: ${r.error}`);
+      return 'error: ' + r.error;
+    }
+    const had = m.general.length + m.sensitive.length, got = r.general.length + r.sensitive.length;
+    if (!got || (had >= 10 && got < had * 0.6)) {
+      // Una mala pasada no borra lo aprendido: se conserva el manual y se sigue con las charlas siguientes.
+      await setConfig(SB_MANUAL_KEY, Object.assign(base, { cursor, lastError: `armado descartado: devolvió ${got} líneas y había ${had}` }));
+      _sbManualCache = { at: 0, v: null };
+      logger.warn(`[support-bot] manual: armado descartado (${got} líneas contra ${had})`);
+      return 'descartado';
+    }
+    await setConfig(SB_MANUAL_KEY, { general: r.general, sensitive: r.sensitive, cursor, ranAt: now, updatedAt: new Date().toISOString(), runs: m.runs + 1, pairs: m.pairs + own.length,
+      changes: r.changes, lastError: '', fails: 0, prev: { general: m.general, sensitive: m.sensitive, updatedAt: m.updatedAt } });
+    _sbManualCache = { at: 0, v: null };
+    _sbStat({ manualRuns: 1 });
+    logger.info(`[support-bot] manual actualizado: ${r.general.length} + ${r.sensitive.length} líneas, ${own.length} charlas leídas`);
+    return 'actualizado';
+  } finally {
+    Config.updateOne({ key: SB_MANUAL_LOCK_KEY, 'value.owner': owner }, { $set: { 'value.until': 0 } }).catch(() => {});
+  }
+}
+
 // Punto de enganche: mensaje de TEXTO de un cliente (REST y socket). SIN await. No hace nada con la llave apagada.
 function _sbOnUserMessage(userId, username, content, type, messageId) {
   try {
@@ -9512,7 +9610,7 @@ async function _sbRun(userId, username, messageId) {
   // los ejemplos de reclamos (`sensitive`) solo se usan cuando el bot le propone a un agente
   const examples = supportBot.pickExamples(text, approved.filter((e) => assist ? true : e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
-  const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist });
+  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist }); // #260r + su manual
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
@@ -9653,7 +9751,8 @@ app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asyn
       SupportBotStat.find({ day: { $in: days } }).sort({ day: -1 }).lean(),
       SupportBotLearned.countDocuments({ status: 'pending' }), SupportBotLearned.countDocuments({ status: 'approved' })
     ]);
-    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved });
+    let manual = null; try { _sbManualCache = { at: 0, v: null }; const m = await _sbManualGet(); manual = { general: m.general, sensitive: m.sensitive, updatedAt: m.updatedAt, ranAt: m.ranAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: m.lastError }; } catch (_) {}
+    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
 app.post('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
@@ -9664,6 +9763,20 @@ app.post('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asy
     logger.info(`[support-bot] configuración guardada por ${req.user.username}: modo=${next.mode} modelo=${next.model}`);
     res.json({ success: true, config: next });
   } catch (e) { res.status(500).json({ error: 'No se pudo guardar' }); }
+});
+// #260r Manual propio: "run" = leer ahora las charlas nuevas; "reset" = borrarlo y que lo arme de cero con la última semana.
+app.post('/api/admin/support-bot/manual', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
+  try {
+    const action = String((req.body || {}).action || '');
+    if (action === 'reset') {
+      await Config.deleteOne({ key: SB_MANUAL_KEY }); _sbManualCache = { at: 0, v: null };
+      logger.info(`[support-bot] ${req.user.username} borró el manual (se arma de cero)`);
+      return res.json({ success: true, result: 'borrado' });
+    }
+    if (action !== 'run') return res.status(400).json({ error: 'Acción inválida' });
+    if ((await _sbCfg(true)).autoApprove !== true) return res.status(400).json({ error: 'Prendé la tilde "Aprobar solo lo aprendido" y guardá: el manual se arma con esa tilde.' });
+    res.json({ success: true, result: await _sbManualRun(true) });
+  } catch (e) { logger.warn(`[support-bot] manual a mano: ${e.message}`); res.status(500).json({ error: 'No se pudo armar ahora' }); }
 });
 // Probar sin tocar a ningún cliente: qué contestaría a esta pregunta.
 app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
@@ -9682,7 +9795,7 @@ app.post('/api/admin/support-bot/test', authMiddleware, adminMiddleware, _sbGate
     const _ex = supportBot.pickExamples(text, _appr.filter((e) => e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
     if (!supportBot.isAvailable()) return res.status(400).json({ error: 'La IA no tiene clave configurada (Config privada → IA de comprobantes).' });
     const cargo = (req.body || {}).stage === 'cargo';
-    const r = await supportBot.generateReply({ facts: await _sbFacts(cfg), examples: _ex, agentName: cfg.agentName, model: cfg.model, history: [{ role: 'user', text: '[cliente] ' + text }],
+    const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), examples: _ex, agentName: cfg.agentName, model: cfg.model, history: [{ role: 'user', text: '[cliente] ' + text }],
       user: { username: 'cliente_prueba', accountDays: cargo ? 40 : 0, deposits: cargo ? 6 : 0, lastDepositDays: cargo ? 2 : null, phoneVerified: true } });
     _sbCost(r);
     if (!r.ok) return res.status(502).json({ error: r.error || 'La IA no respondió' });
@@ -9804,6 +9917,17 @@ const _sbPairSweep = setInterval(async () => {
   } catch (e) { logger.warn(`[support-bot] barrido de pares: ${e.message}`); }
 }, 2 * 60 * 1000);
 if (_sbPairSweep.unref) _sbPairSweep.unref();
+// #260r El manual se revisa cada 10 min (cada instancia; el candado deja pasar a una). De paso: las aprobadas solas ANTERIORES al
+// #260d no llevaban la marca `auto` y salían literales como si las hubiera aprobado una persona ⇒ pasan a ser solo referencia.
+const _sbManualTick = setInterval(async () => {
+  try {
+    if (!(await featureFlags.isOn('supportBot'))) return;
+    const fx = await SupportBotLearned.updateMany({ status: 'approved', auto: { $ne: true }, reviewedBy: 'revisión automática (IA)' }, { $set: { auto: true } });
+    if (fx && (fx.modifiedCount || fx.nModified)) { _sbLearnedCache = { at: 0, v: null }; logger.info(`[support-bot] ${fx.modifiedCount || fx.nModified} aprobadas solas viejas pasaron a ser solo referencia`); }
+    await _sbManualRun(false);
+  } catch (e) { logger.warn(`[support-bot] manual: ${e.message}`); }
+}, 10 * 60 * 1000);
+if (_sbManualTick.unref) _sbManualTick.unref();
 // ===== fin #260 SOPORTE CON IA =====
 
 /** ¿Los usuarios NUEVOS se crean directo en la plataforma nueva? */

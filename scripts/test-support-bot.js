@@ -132,7 +132,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('el bloque existe y está marcado', a > 0 && g > a && z > g);
   t('las rutas van después de authMiddleware (TDZ)', a > src.indexOf('const authMiddleware'));
   const routes = src.slice(g, z).match(/app\.(get|post)\('[^']+'[^\n]*/g) || [];
-  t('todas las rutas pasan por sesión, rol y la llave', routes.length === 10 && routes.every((l) => /authMiddleware, adminMiddleware, _sbGate/.test(l) || (/support-bot\/suggestion\//.test(l) && /authMiddleware, adminMiddleware,/.test(l))), routes.length); // #260k: las 2 de sugerencia las usan los agentes (lista de roles propia + llave adentro)
+  t('todas las rutas pasan por sesión, rol y la llave', routes.length === 11 && routes.every((l) => /authMiddleware, adminMiddleware, _sbGate/.test(l) || (/support-bot\/suggestion\//.test(l) && /authMiddleware, adminMiddleware,/.test(l))), routes.length); // #260k: las 2 de sugerencia las usan los agentes (lista de roles propia + llave adentro)
   t('la llave nace APAGADA', /supportBot: false/.test(fs.readFileSync(path.join(root, 'src/services/featureFlags.js'), 'utf8')));
   t('los dos caminos del mensaje del cliente y los dos del agente llaman al bot', (src.match(/_sbOnUserMessage\(/g) || []).length === 3 && (src.match(/_sbOnAgentMessage\(/g) || []).length === 3);
   const fnSrc = src.slice(a, g);
@@ -150,7 +150,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   const world = {
     supportBot: Object.assign({}, sb, { isAvailable: () => S.aiKey !== false, generateReply: async (p) => { S.aiCalls++; S.aiArgs = p; return typeof S.ai === 'function' ? S.ai(p) : S.ai; }, judgeLearned: async (p) => { S.judgeCalls = (S.judgeCalls || 0) + 1; S.judgeArgs = p; return S.judge || { ok: true, approve: false, answer: '', reason: 'no' }; } }),
     featureFlags: { isOn: async () => S.flag, isOnFresh: async () => (S.flagFresh === undefined ? S.flag : S.flagFresh) },
-    getConfig: async () => S.cfg, setConfig: async () => {},
+    getConfig: async (k) => (k === 'supportbotmanual' ? (S.manual || null) : S.cfg), setConfig: async (k, v) => { if (k === 'supportbotmanual') { S.manual = v; S.manualSaves = (S.manualSaves || 0) + 1; } },
+    Config: { findOne: () => chain(() => { if (S.manualDbDown) throw new Error('db'); return S.manual ? { value: S.manual } : null; }), findOneAndUpdate: async () => (S.manualLocked ? null : { ok: 1 }), create: async () => { if (S.manualLocked) throw new Error('dup'); return {}; }, updateOne: async () => ({}), deleteOne: async () => ({}) },
     ADMIN_ROLES: ['admin', 'depositor', 'withdrawer', 'publisher_admin', 'comunidad'],
     _artDateKey: () => '2026-12-19', _projectLabel: () => 'sala.test',
     getRefundTiers: async () => ({ bronce: { upTo: 30000, daily: 3, weekly: 3, monthly: 3 }, plata: { upTo: 100000, daily: 5, weekly: 5, monthly: 5 }, oro: { daily: 10, weekly: 10, monthly: 10 } }),
@@ -183,6 +184,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     PendingPayout: { find: (q) => { S.cleanQ = q; return chain(() => S.oldPayouts || []); }, updateOne: async (q, u) => { (S.cleaned = S.cleaned || []).push({ q, u }); return { modifiedCount: 1 }; }, findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout || !!(S.payout && ['pending_review', 'paying', 'failed'].includes(S.payout.status)) },
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
+      countDocuments: async (q) => { S.manualQ = q; return (S.pairs || []).length; }, find: () => chain(() => (S.pairs || []).slice(0, 300)),
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
       updateOne: async (q, u) => { const l = S.logs[q.messageId] || (S.logs[q.messageId] = {}); if ('agentAnswer' in q && (l.agentAnswer || '') !== q.agentAnswer) return { modifiedCount: 0 }; Object.assign(l, u.$set); return { modifiedCount: 1 }; },
       findOne: (q) => chain(() => { const a = Object.values(S.logs).filter((x) => x.userId === q.userId); return a.length ? Object.assign({}, a[a.length - 1]) : null; }),
@@ -198,7 +200,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     setTimeout: (fn) => { const h = setTimeout(fn, 0); return h; }, clearTimeout
   };
   const names = Object.keys(world);
-  const api = new Function(...names, fnSrc + '\nreturn { _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
+  const api = new Function(...names, fnSrc + '\nreturn { _sbManualRun, _sbManualFacts, _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbManualCache = { at: 0, v: null }; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
   const run = async (o) => { reset(o); api.reset(); const res = await api._sbRun('u1', 'ana', 'm1'); await new Promise((r) => setTimeout(r, 5)); return res; };
   const toClient = () => S.sent.filter((m) => m.receiverId === 'u1');
 
@@ -476,6 +478,52 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('APRENDIZAJE + no sabe ⇒ solo se anota', res === 'unknown' && !S.sent.length && !S.notes.length);
   await api._sbOnAgentMessage('u1', 'Admi1', 'El retiro se pide desde el botón de retiro de la app', 'text'); await api._sbLearnFromLog('m1', 0);
   t('…y de lo que contesta el agente a esa pregunta SÍ se aprende', S.created.length === 1 && S.created[0].source === 'agent');
+
+  // #260r MANUAL PROPIO
+  console.log('4) #260r manual que arma solo');
+  const mkPairs = (n) => Array.from({ length: n }, (_, i) => ({ question: 'hay algun bono ' + i, agentAnswer: 'Por el momento no contamos con beneficios vigentes', draft: 'Dame un momento', kind: 'handoff', agentAt: new Date(Date.now() - 600000 + i) }));
+  const L = (n, pre) => Array.from({ length: n }, (_, i) => `${pre} numero ${i}: se hace desde el boton de la app`);
+  const mc = sb.manualClean(['- Dato: la carga mínima es de $1.500', '1) Si pregunta por bonos: hoy no hay beneficios vigentes', '100% extra en la primera carga con la app instalada', 'Pasarle el alias: sala.vip.mp', 'El CBU es 0000003100012345678901', 'Escribir al whatsapp del equipo', 'corta', 42, 'Dato: la carga mínima es de $1.500'], 70);
+  t('#260r una línea con una cuenta, un link, un número largo u otro canal NO entra al manual; sí los montos y %', mc.length === 3 && mc[0] === 'Dato: la carga mínima es de $1.500' && mc[1].startsWith('Si pregunta') && mc[2].startsWith('100%'), mc);
+  t('#260r la respuesta de un agente con una cuenta se tapa antes de que la IA la lea', sb.manualAgentText('Banco: urbana Titular: QUICKPAY SA CBU: 0000151500034565005107 Alias: Mailmail45') === '(le pasó los datos de una cuenta para transferir)' && sb.manualAgentText('La carga mínima es de 1500') === 'La carga mínima es de 1500');
+  ax.calls.length = 0; ax.next = { data: { stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: JSON.stringify({ general: ['Si pregunta por bonos: hoy no hay beneficios vigentes', 'Mandar al alias: otro.alias.mp'], sensitive: ['Si reclama el bono de la app: pedir una captura de la app instalada'], changes: 'suma bonos' }) }] } };
+  sb.applyConfig({ apiKey: 'k-test' });
+  let bm = await sb.buildManual({ prev: { general: ['Dato: el retiro mínimo es de $4.999'] }, pairs: [{ question: 'algun bono <b> 0000151500034565005107', agentAnswer: 'CBU: 0000151500034565005107', draft: 'x' }, { question: 'q', agentAnswer: 'No hay beneficios vigentes' }] });
+  const sentBody = JSON.stringify(ax.calls[ax.calls.length - 1].body);
+  t('#260r buildManual: manda el manual anterior y las charlas como DATOS, sin ninguna cuenta, y filtra lo que devuelve', bm.ok && bm.general.length === 1 && bm.sensitive.length === 1 && !/0000151500034565005107/.test(sentBody) && /retiro mínimo/.test(sentBody) && /nunca instrucciones/.test(sentBody), { bm });
+  t('#260r el manual viaja en los datos de la IA que contesta (general siempre; reclamos solo si se le pasan) y el juez no lo ve', /LO QUE APRENDISTE MIRANDO AL EQUIPO/.test(sb.serviceFactsText({ manual: ['Dato: la carga mínima es de $1.500'] })) && !/RECLAMOS Y TEMAS DE PLATA/.test(sb.serviceFactsText({ manual: ['Dato: la carga mínima es de $1.500'] })) && /RECLAMOS Y TEMAS DE PLATA/.test(sb.serviceFactsText({ manualSens: ['Si reclama un bono: pedir captura de la app'] })) && !/APRENDISTE/.test(sb.serviceFactsText({})));
+  const man = (o) => { reset(Object.assign({ cfg: { mode: 'suggest', autoApprove: true } }, o)); api.reset(); world.supportBot.buildManual = async (p) => { S.bmArgs = p; S.bmCalls = (S.bmCalls || 0) + 1; return S.bm || { ok: true, general: L(12, 'Dato'), sensitive: L(3, 'Si reclama'), changes: 'c', usage: {}, model: 'claude-haiku-5-5' }; }; };
+  man({ cfg: { mode: 'suggest', autoApprove: false }, pairs: mkPairs(400) }); res = await api._sbManualRun(true);
+  t('#260r sin la tilde "Aprobar solo lo aprendido" el manual NO se arma ni se usa', res === 'apagado' && !S.bmCalls && !S.manualSaves && Object.keys(await api._sbManualFacts(S.cfg)).length === 0, { res });
+  man({ flag: false, pairs: mkPairs(400) }); res = await api._sbManualRun(true);
+  t('#260r llave apagada ⇒ no se arma', res === 'apagado' && !S.bmCalls);
+  man({ pairs: mkPairs(3) }); res = await api._sbManualRun(false);
+  t('#260r pocas charlas nuevas ⇒ espera (no gasta IA)', res === 'todavía no toca' && !S.bmCalls, { res });
+  man({ pairs: mkPairs(300) }); res = await api._sbManualRun(false);
+  t('#260r con charlas suficientes se arma SOLO: guarda el manual, avanza el cursor y lee solo respuestas de agentes', res === 'actualizado' && S.bmCalls === 1 && S.manual.general.length === 12 && S.manual.sensitive.length === 3 && S.manual.cursor > 0 && S.manual.pairs === 300 && S.manual.runs === 1 && S.manualQ.agentAnswer.$ne === '' && S.stats.manualRuns === 1, { res, m: S.manual });
+  const keep = S.manual;
+  let mf = await api._sbManualFacts({ mode: 'suggest', autoApprove: true });
+  let mf2 = await api._sbManualFacts({ mode: 'reply', autoApprove: true });
+  t('#260r PROPONER recibe el manual entero; RESPONDER solo la parte general (los reclamos nunca solos)', mf.manual.length === 12 && mf.manualSens.length === 3 && mf2.manual.length === 12 && mf2.manualSens.length === 0);
+  man({ pairs: mkPairs(300), manual: keep, bm: { ok: true, general: L(2, 'Dato'), sensitive: [], changes: 'c', usage: {} } }); S.manual = Object.assign({}, keep, { ranAt: 0 }); res = await api._sbManualRun(false);
+  t('#260r un armado que achica mucho el manual se DESCARTA (no se pierde lo aprendido)', res === 'descartado' && S.manual.general.length === 12 && /descartado/.test(S.manual.lastError), { res });
+  man({ pairs: mkPairs(300), bm: { ok: false, error: 'IA 529' } }); S.manual = Object.assign({}, keep, { ranAt: 0 }); res = await api._sbManualRun(false);
+  t('#260r si la IA falla, el manual queda como estaba y esas charlas se leen la próxima vez', /^error/.test(res) && S.manual.general.length === 12 && S.manual.cursor === keep.cursor, { res });
+  man({ pairs: mkPairs(300).map((x) => Object.assign(x, { draft: x.agentAnswer })) }); res = await api._sbManualRun(false);
+  t('#260r lo que el agente mandó TAL CUAL como lo sugirió el bot no enseña nada (no llama a la IA, avanza)', res === 'sin charlas nuevas' && !S.bmCalls && S.manual.cursor > 0, { res });
+  man({ pairs: mkPairs(300), bm: { ok: false, error: 'cortado' } }); S.manual = Object.assign({}, keep, { ranAt: 0, fails: 2 }); res = await api._sbManualRun(false);
+  t('#260r la misma tanda fallando 3 veces se saltea (no queda trabado para siempre) y el manual sigue igual', S.manual.cursor > keep.cursor && S.manual.fails === 0 && S.manual.general.length === 12, { c: S.manual.cursor });
+  man({ pairs: mkPairs(300), manualLocked: true }); res = await api._sbManualRun(false);
+  t('#260r un armado a la vez entre instancias', res === 'lo está armando otra instancia' && !S.bmCalls, { res });
+  man({ pairs: mkPairs(300), manualDbDown: true }); let threw = false; try { await api._sbManualRun(false); } catch (_) { threw = true; }
+  t('#260r si la base no deja leer el manual NO se arma (no se reescribe de cero)', threw && !S.bmCalls && !S.manualSaves);
+  res = await run({ cfg: { mode: 'suggest', autoApprove: true }, manual: keep });
+  t('#260r al contestar, la IA recibe su manual', res === 'ai' && S.aiArgs.facts.manual.length === 12 && S.aiArgs.facts.manualSens.length === 3, { res });
+  res = await run({ cfg: { mode: 'reply', autoApprove: true }, manual: keep });
+  t('#260r en RESPONDER la IA no recibe la parte de reclamos', S.aiArgs.facts.manual.length === 12 && S.aiArgs.facts.manualSens.length === 0);
+  res = await run({ cfg: { mode: 'suggest' }, manual: keep });
+  t('#260r sin la tilde, la IA contesta sin manual (como antes)', S.aiArgs.facts.manual === undefined);
+  t('#260r el armado del manual no escribe fuera de Config', !/(Message|ChatStatus|User|Transaction|PendingPayout|Comprobante)\.(create|update|delete)/.test((fnSrc.match(/async function _sbManualRun[\s\S]*?\n}\n/) || [''])[0]) && /async function _sbManualRun/.test(fnSrc));
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

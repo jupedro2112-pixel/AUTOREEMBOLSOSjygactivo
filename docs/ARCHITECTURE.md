@@ -1929,3 +1929,16 @@ de más de 3 días que cumplan TODO: `pending_review`, `deductAtPay:true`, `debi
 `hgTransactionId` / `fpProcessId`, sin `hgSendUnknown` ni `verifyUntil` vigente. Quedan `cancelled` + `paidVia:'dismissed'` +
 `paidBy:'support-bot'` (igual que el botón Descartar: sin devolución ni aviso al cliente) y deja una nota interna en el chat. Es la
 única escritura del bot fuera del chat; los demás retiros viejos los resuelve una persona.
+
+**#260r MANUAL PROPIO (el bot se arma su contexto solo).** `Config['supportbotmanual'] = { general[], sensitive[], cursor, ranAt,
+updatedAt, runs, pairs, changes, lastError, fails, prev }`. `_sbManualTick` (10 min, cada instancia) → `_sbManualRun(force)`: exige
+la llave y la tilde `autoApprove`; cuenta los `SupportBotLog` con `agentAnswer` posteriores a `cursor` (máx. 7 días atrás, dejando
+3 min); corre con ≥ 300 (cada 15 min), ≥ 40 (cada hora) o ≥ 5 (cada 6 h); candado `supportbotmanuallock` (10 min) y relectura
+ESTRICTA del manual con `Config.findOne` (no `getConfig`, que ante un fallo devuelve "vacío"); `supportBot.buildManual({ prev, pairs })`
+devuelve el manual COMPLETO nuevo. Se descarta si viene vacío o con menos del 60% de las líneas (con 10 o más); un fallo no avanza el
+cursor (a la 3ª vez seguida, sí). Uso: `_sbManualFacts(cfg)` → `facts.manual` (siempre) y `facts.manualSens` (solo `mode:'suggest'`),
+que `serviceFactsText` agrega a los datos de la IA; `judgeLearned` no lo ve. Filtros: `manualClean` (cada línea por `textIsSafe`,
+sin `alias:` / `cbu:` / claves, tope 70 + 30 líneas) y `manualAgentText` (una respuesta con una cuenta llega tapada a la IA). Ruta
+`POST /api/admin/support-bot/manual { action: 'run' | 'reset' }`; el GET de la sección trae `manual`. Trampas: no pasar `manualSens`
+en modo responder; no leer el manual con `getConfig` al armar; las claves de `Config` van en minúsculas (el modelo las baja).
+

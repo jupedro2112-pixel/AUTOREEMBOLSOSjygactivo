@@ -7927,3 +7927,29 @@ los resuelve una persona; el bot igual los ignora pasados los 3 días). Tests 18
 Pedido del owner. `sugClose` ahora vale también para `kind:'cbu'` (mismas condiciones: tilde "Cerrar el chat", chat abierto, nada
 pendiente para una persona). El panel, tras un `sendCBU()` exitoso, cierra a los 2,5 s con `closeChat()` del agente que confirmó
 (la nota "Chat cerrado por: <agente>" sale de ahí); si el cliente escribe antes o el agente cambia de chat, no cierra. SW v134.
+
+## #260r — el bot arma SOLO su manual leyendo a los agentes (2026-12-24)
+
+Owner (video del 24/12 + "quiero que aprenda solo y se arme su contexto solo, ya lo hablamos 40 veces… en una semana tiene que ser
+experto sin que yo diga nada"). Números de ese día en PROPONER: 502 mensajes, 273 a una persona, 333 sugeridas, 129 enviadas tal cual
+(39%, y muchas eran solo "dame un momento"). Por qué no aprendía: lo hacía de a UNA respuesta suelta y el filtro (`autoBeltOk`)
+descarta casi todo lo que dice un agente (4 aprobadas solas en 5 días). No sabía los bonos, la carga mínima ni qué hacer con
+"no me deja transferir".
+- **Manual propio** (`supportBot.buildManual` + `_sbManualRun`, `Config['supportbotmanual']`): cada 10 min mira si hay charlas nuevas
+  con respuesta de un agente (300 por pasada; la primera vez, la última semana) y la IA REESCRIBE su manual: `general` (datos, promos
+  vigentes, cómo contesta el equipo) y `sensitive` (primer paso de un reclamo). Ese manual viaja a la IA que contesta. Nadie lo carga
+  ni lo aprueba. Si los agentes se contradicen vale lo más repetido en lo NUEVO (una promo que termina se corrige sola).
+- Va con la tilde que el owner ya prendió ("Aprobar solo lo aprendido"); sin ella no se arma ni se usa. `sensitive` solo en PROPONER.
+- Cinturones: las respuestas con una cuenta se tapan antes de que la IA las lea; cada línea pasa `textIsSafe` (sin CBU, alias,
+  links, teléfonos, @); un armado que achica el manual a menos del 60% se descarta; lo enviado tal cual desde una sugerencia no
+  enseña; un armado a la vez entre instancias; si la base no deja leer el manual, no se arma.
+- Panel: tarjeta "📖 Lo que aprendió solo (su manual)" (verlo, "leer ahora", "empezar de cero"). SW v135.
+- De paso: las aprobadas solas del #260c (antes del #260d) no llevaban `auto` y salían LITERALES como si las hubiera aprobado una
+  persona ("Pasame solo cbu" ⇒ "envíenos su comprobante"): el tick las marca `auto:true` (quedan solo de referencia).
+- Tests 206 OK. **Sin auditoría independiente** y sin probar contra la IA real: mirar el primer manual que arme antes de pasar a
+  RESPONDER. No toca plata ni `platform.js`.
+- **Lo que esto NO arregla (siguiente paso, es código y no aprendizaje):** el bot no ve el estado real de una carga / un retiro
+  (solo "tiene algo pendiente"), así que ante "¿y mi carga?" sigue proponiendo "dame un momento". En el video también: marca
+  "Gracias" / "?" / un cliente enojado como "Fuera de tema" (en RESPONDER lo dejaría 12 h sin respuesta) y manda el CBU ante
+  "tengo un regalo de 10.000, ¿me lo cargás?". NO pasar a RESPONDER sin corregir eso.
+

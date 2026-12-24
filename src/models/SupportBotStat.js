@@ -22,6 +22,7 @@ const schema = new mongoose.Schema({
   sugEdited: { type: Number, default: 0 },     // editadas y enviadas
   sugDiscarded: { type: Number, default: 0 },  // descartadas con el botón
   sugIgnored: { type: Number, default: 0 },    // el agente escribió otra cosa
+  manualRuns: { type: Number, default: 0 },    // #260r veces que el bot actualizó su manual
   agentPairs: { type: Number, default: 0 }   // respuestas de agentes guardadas para aprender
 });
 module.exports = mongoose.models.SupportBotStat || mongoose.model('SupportBotStat', schema);

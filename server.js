@@ -9516,7 +9516,9 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     // (auditoría #260y) Si lo último fue una respuesta que la IA mandó SOLA y un agente escribe enseguida, la está corrigiendo: esa
     // fila pasa a `corrected` y ese tipo de pregunta deja de estar "dominado" (vuelve a pedir confirmación).
     // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
+    // Tampoco es corrección un "¿pudiste cargar?" o un "dale, suerte" del agente (una pregunta de seguimiento o un saludo corto).
     if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
+      && !/\?\s*$/.test(a.trim()) && a.trim().split(/\s+/).length > 3
       && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
       _sbCasesCache = { at: 0, v: _sbCasesCache.v };
@@ -9673,7 +9675,7 @@ async function _sbRun(userId, username, messageId) {
   let stateEx = false;
   if (reply && complaint && !uf.blocked && uf.moneyFresh) {
     const tn = _all.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const bad = /estaf|rob[oae]|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta/.test(tn);
+    const bad = /estaf|\brob(?!ot)\w*|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta/.test(tn);
     const aboutPay = /retir|\bpag|cobr/.test(tn), aboutDep = /carg|tra?n?sf|comprobante|deposit|acredit|fichas?|saldo/.test(tn);
     if (!bad && ((uf.depFresh && aboutDep && !aboutPay) || (uf.payFresh && aboutPay && !aboutDep))) { complaint = false; stateEx = true; }
   }
@@ -9693,7 +9695,9 @@ async function _sbRun(userId, username, messageId) {
       if (await Message.exists(_sbHumanQuery(userId, new Date(now - 15 * 60000)))) return null;
       if (uf.botReplies >= cfg.aiMaxReplies) return null;
       if (await Message.exists({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': { $ne: 'cbu' }, timestamp: { $gte: new Date(now - 10 * 60000) } })) return null;
-      m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))));
+      // …ni si quedó una pregunta anterior suya esperando a un agente (una sugerencia abierta o vencida).
+      m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))))
+        || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - cfg.pauseHours * 3600 * 1000) }, sugStatus: { $in: ['open', 'stale'] } }));
       return m;
     } catch (_) { return null; }
   };

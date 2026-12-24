@@ -8128,5 +8128,35 @@ pasaban sin datos, y "tema dominado" casi no se alcanzaba (o se rompía en el pr
 - Contestar sola: "persona atendiendo" = 15 min (con `pauseHours` no contestaba nunca en PROPONER); si una persona escribió dentro
   de `pauseHours`, contesta pero no cierra el chat. El CBU enviado no cuenta para el freno de 10 min.
 - Menores: `HARD_COMPLAINT_RE` tomaba "probar" como "robar"; `isYes`, `_sbOfferedData`, `caseExamples` ("botón CBU", montos de 6 cifras).
-- Tests 322 OK. Sin cambios en el panel (SW sigue v141).
+- Tests 321 OK. Sin cambios en el panel (SW sigue v141).
+
+## #260z3 — correcciones de la auditoría del #260z2: cambio de ENFOQUE del freno de plata (2026-12-24)
+
+La auditoría del #260z2 midió con frases nuevas que 42–49% de las afirmaciones "ya entró / ya se pagó" seguían pasando: listar
+frases no generaliza. Se cambió el enfoque a TRES capas:
+1. **La IA lo declara** (`money_claim` en el esquema: none / deposit / payout / both / future). Si declara que afirma algo de plata,
+   la respuesta sale solo si `stateBacked` lo respalda con datos reales (aunque el texto no lo delate).
+2. **Detector por raíz + tiempo verbal** (`_clauseClaims`, `_C_RULES`): raíz del verbo (acredit / carg / pag / transfer / … y
+   genéricos como envi / mand / pas / lleg / entr / sal, que necesitan contexto de plata) + pretérito / participio con auxiliar /
+   "ya + estado" / "acabo de" / "debe estar". Negación solo si está pegada al verbo (`_negBefore`); "sí / no + vocativo + ya…" es
+   respuesta, no negación; condicional o frase general descartan solo si la cláusula no trae "ya / recién".
+3. **"Ya está / ya lo tenés / listo / entró" a secas** (`ASSERT_BARE_RE`): cuenta si el cliente venía preguntando o reclamando por
+   el ESTADO de su plata (`_ctxState`: "¿me cargaron?", "ya transferí", "cómo va mi retiro"), no en un "quiero cargar".
+- Medido con 86 frases nuevas (las del auditor + 30 propias): 0 fugas con el cliente reclamando o preguntando por su plata; 5 con
+  un cliente que dice "hola" (todas "ya está" a secas: las cubre la capa 1). Frenos de más: 1–2 de 70 respuestas normales.
+- Se quitó la alternativa de `FUTURE_PROMISE_RE` que frenaba "se acredita en unos minutos" (regresión del #260z2).
+- `stateBacked(reply, user, clientText, claim)`: cargas de las últimas 6 h (antes 24); si el CLIENTE pregunta por un retiro y no
+  hay ninguno pagado, no respalda; controla todos los montos (salvo frases informativas "desde / mínimo"); "también / las dos /
+  tus cargas" ⇒ no respalda.
+- `stateEx` y `HARD_COMPLAINT_RE`: `rob[oae]` matcheaba "comprobante" (la excepción #260t nunca se usaba con "mandé el comprobante
+  y no me acreditó"). Ahora `\brob(?!ot)\w*`; se sumaron ladr / afan / chore.
+- `afterKind`: "ya transferí" es conforme solo A SECAS; con algo más ("…quiero mis fichas", "…dos veces") no.
+- `mastered`: `_answerRel` — contradicción = otro "no / nunca / tampoco", palabra polar distinta de CADA lado (siempre / nunca,
+  antes / después, día / semana), o números distintos EN ORDEN; número contra sin número = `other`. `_sameAsk` compara palabras de
+  contenido (una de diferencia como mucho). CBU: sin saludo, cortesía ni monto.
+- `corrected`: tampoco con una pregunta de seguimiento o un mensaje de ≤3 palabras del agente. `keepOpen` también si quedó una
+  sugerencia abierta / vencida de ese cliente.
+- **Límite conocido (dicho al owner):** "dominado" reconoce bien la misma pregunta con palabras parecidas; paráfrasis lejanas
+  ("me olvidé la clave" / "cómo recupero la clave") todavía no. Próximo paso: que la IA devuelva un TEMA canónico por pregunta.
+- Tests 332 OK.
 

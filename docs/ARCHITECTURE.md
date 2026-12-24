@@ -1989,3 +1989,7 @@ la última fila respondida. `_sbManualRun` lee filas con `agentAt` ≤ ahora −
 que afirman). `mastered` usa `_answerRel` (`same` / `conflict` / `other`) y, para `cbu`, `_cbuPhrase`. `soloCheck` devuelve
 `keepOpen` (no cierra el chat si una persona escribió dentro de `pauseHours`).
 
+**#260z3.** Freno de plata en tres capas: `money_claim` (lo declara la IA, en `REPLY_SCHEMA`), `_clauseClaims` (raíz + tiempo
+verbal, por cláusula) y `ASSERT_BARE_RE` con `_ctxState(clientText)`. `stateBacked(reply, user, clientText, claim)` usa cargas de
+≤ 6 h y retiros pagados de ≤ 48 h. `mastered` → `_sameAsk` (palabras de contenido) + `_answerRel` (`same` / `conflict` / `other`).
+

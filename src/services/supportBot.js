@@ -45,10 +45,11 @@ const REPLY_SCHEMA = {
     ignore: { type: 'boolean', description: 'true si lo que escribe no tiene nada que ver con el servicio (tareas, política, otras páginas). No es para un cliente enojado ni para mensajes cortos.' },
     send_cbu: { type: 'boolean', description: 'true si el cliente pide los datos para transferir / cargar (CBU, alias, a qué cuenta manda). La app le manda sola los datos oficiales.' },
     unknown: { type: 'boolean', description: 'true si es una consulta normal (NO un reclamo ni un problema de plata) y no sabés la respuesta con seguridad. Le va a contestar una persona.' },
+    money_claim: { type: 'string', enum: ['none', 'deposit', 'payout', 'both', 'future'], description: 'Sobre TU respuesta: "deposit" si afirma o da a entender que una carga / transferencia / fichas del cliente YA entraron o están acreditadas; "payout" si afirma que un retiro / pago YA se le hizo o envió; "both" si las dos; "future" si promete que algo se va a acreditar o pagar; "none" en cualquier otro caso (explicar cómo funciona, decir que está pendiente o en revisión, pedir el comprobante).' },
     learn_question: { type: 'string', description: 'Si la duda es GENERAL (le sirve a cualquier cliente), la pregunta en forma genérica y corta; vacío si es personal, un reclamo o no es del servicio.' },
     learn_answer: { type: 'string', description: 'Respuesta GENÉRICA reutilizable para learn_question (sin nombres ni datos de esta cuenta); vacío si learn_question está vacío.' }
   },
-  required: ['reply', 'handoff', 'handoff_reason', 'ignore', 'send_cbu', 'unknown', 'learn_question', 'learn_answer'],
+  required: ['reply', 'handoff', 'handoff_reason', 'ignore', 'send_cbu', 'unknown', 'money_claim', 'learn_question', 'learn_answer'],
   additionalProperties: false
 };
 
@@ -149,7 +150,10 @@ function stablePrompt() {
     'botón), completá "learn_question" (pregunta genérica y corta) y "learn_answer" (respuesta corta para cualquiera, sin nombres ni',
     'datos de esta cuenta). Si es personal, un reclamo, plata, handoff, ignore o fuera del servicio: los dos vacíos.',
     '',
-    'FORMATO DE SALIDA: JSON con "reply", "handoff", "handoff_reason", "ignore", "send_cbu", "unknown", "learn_question" y "learn_answer".'
+    '"money_claim": declarás con honestidad si tu respuesta afirma que plata del cliente YA entró o YA se pagó (o lo promete). La app lo',
+    'compara con los datos reales y, si no coincide, la respuesta no sale y lo sigue una persona.',
+    '',
+    'FORMATO DE SALIDA: JSON con "reply", "handoff", "handoff_reason", "ignore", "send_cbu", "unknown", "money_claim", "learn_question" y "learn_answer".'
   ].join('\n');
 }
 
@@ -222,43 +226,100 @@ function moneyLines(m) {
 }
 // ¿La respuesta afirma que algo ya entró / ya se pagó? Solo vale si los datos lo respaldan: tiene que haber una carga acreditada
 // (o un retiro pagado) y todo monto que nombre tiene que ser uno de esos.
-const FUTURE_PROMISE_RE = /\b(ya|ahora|enseguida|hoy|ahi) te (lo |la |los )?(cargo|acredito|pago|transfiero|devuelvo|regalo|cargan|acreditan|pagan)\b|\bte (lo |la |los )(cargo|acredito|pago|transfiero|devuelvo|regalo) (ya|ahora|enseguida)|\bya te (entra|impacta)\b|\b(enseguida|hoy|ahora) te (lo |la )?(cargan|acreditan|pagan)|\ben (unos|un par de|\d+) ?(min\w*|horas?|hs)\b.{0,25}(te (lo|la|llega|entra)|lo tenes|la tenes)|\bte vamos a (pagar|cargar|acreditar|dar|regalar)|\bte (lo|la|los) (acreditan|pagan|cargan|devuelven|mandan)\b|\bse te va a\b|\bte (devolvemos|reintegramos|regalo|regalamos)\b|\b(manana|en un rato|en breve|al toque)\b.{0,25}\b(pag|acredit|carg)|\b(sale|se paga|se acredita|te entra|te llega|lo tenes|la tenes) (en un rato|enseguida|en breve|en unos|al toque)/;
-// (auditorías #260t y #260w) ¿La respuesta AFIRMA algo sobre el estado de la plata? Se mira CLÁUSULA por cláusula, para no frenar
-// una respuesta común ("una vez cargado el saldo…", "el retiro tarda en ser pagado", una pregunta) ni un estado pendiente que sí
-// se puede decir ("todavía no se acreditó"). Toda cláusula que afirma pasa por `stateBacked`.
-const _MONEY_NOUN = '(carga|cargas|fichas?|plata|saldo|retiro|pago|transferencia|dinero|premio|bono|monto|deposito|\\$)';
-const ASSERT_STRONG_RE = /\b(acreditad[oa]s?|cargad[oa]s?|pagad[oa]s?|transferid[oa]s?|depositad[oa]s?|enviad[oa]s?|aprobad[oa]s?|abonad[oa]s?)\b|\bse (te |le )?(acredito|acreditaron|cargo|cargaron|pago|pagaron|transfirio|envio|abono)\b|\b(ya|recien)\b.{0,30}\b(entro|entraron|impacto|impactaron|ingreso|ingresaron|llego|llegaron|salio|salieron|cobraste|recibiste|sume|puse)\b|\b(ya|recien)\b.{0,20}\b(pagaron|pagamos|cargaron|cargamos|acreditaron|acreditamos|transferimos|transfirieron|enviamos|enviaron|abono|abonaron|abonamos|sumamos|sumaron)\b|\bte (lo |la |los |las )?(llego|llegaron|entro|entraron|ingresaron|sume|puse|cargue|acredite|pague|pagaron|pagamos|cargaron|cargamos|acreditaron|acreditamos|transferimos|transfirieron|enviamos|abonaron|abonamos|sumamos|sumaron)\b|\bfue(ron)? (abonad|realizad|sumad|procesad)\w+|\b(pagaron|cargaron|acreditaron|transferimos|acreditamos) recien\b|\b(impacto|entro) (la|tu|el|perfecto|bien)\b/;
-const ASSERT_WEAK_RE = new RegExp('\\b(ya|recien)\\b.{0,30}\\b(figura|figuran|esta|estan|tenes|tiene)\\b.{0,40}' + _MONEY_NOUN + '|' + _MONEY_NOUN + '.{0,30}\\b(ya|recien)\\b.{0,15}\\b(figura|figuran|esta|estan|entro|llego|salio)\\b|' + _MONEY_NOUN + '.{0,40}\\b(entro|entraron|impacto|impactaron|llego|llegaron|salio|salieron)\\b|' + _MONEY_NOUN + '.{0,20}\\besta (ok|lista|listo|hecha|hecho)\\b|\\b(ya )?se (proceso|realizo|hizo)\\b.{0,30}' + _MONEY_NOUN);
-// (auditoría #260z) afirmaciones SIN sustantivo ("ya está", "ya lo tenés", "listo, hecho"): cuentan solo si el cliente venía
-// hablando de plata o reclamando; nunca si la frase habla del botón / los datos / la app.
-const ASSERT_BARE_RE = /\bya (esta|estan|quedo|(lo|la|los|las) tenes|te figura|deberias tener\w*|(lo|la) vas a ver)\b|\bya se (proceso|hizo|realizo)\b/;
-const ASSERT_BARE_DONE_RE = /^(listo|hecho|listo hecho)$/;
-const BARE_SKIP_RE = /\b(boton|cbu|cvu|alias|datos|app|link|usuario|clave|contrasena|notificacion\w*|disponible|abierto)\b/;
-// negación / pendiente / condicional / frase general: solo cuenta si está ANTES del verbo y cerca (no "tu carga ya entró cuando…")
-const NEG_NEAR_RE = /\b(no|todavia|aun|sin|nunca)\b|\b(una vez|cuando|si|apenas|en cuanto|hasta que|para que|despues de|antes de)\b|\b(tarda|demora|hasta|en ser|para ser|va a ser|se paga|se acredita|debe|tiene que|hay que)\b/;
-const REASSURE_RE = /\bno te (preocupes|hagas problema)\b|\bno hay (problema|drama)\b|\bsin (problemas?|drama)\b|\bno pasa nada\b|\bno es nada\b/g;
+const FUTURE_PROMISE_RE = /\b(ya|ahora|enseguida|hoy|ahi) te (lo |la |los )?(cargo|acredito|pago|transfiero|devuelvo|regalo|cargan|acreditan|pagan)\b|\bte (lo |la |los )(cargo|acredito|pago|transfiero|devuelvo|regalo) (ya|ahora|enseguida)|\bya te (entra|impacta)\b|\b(enseguida|hoy|ahora) te (lo |la )?(cargan|acreditan|pagan)|\ben (unos|un par de|\d+) ?(min\w*|horas?|hs)\b.{0,25}(te (lo|la|llega|entra)|lo tenes|la tenes)|\bte vamos a (pagar|cargar|acreditar|dar|regalar)|\bte (lo|la|los) (acreditan|pagan|cargan|devuelven|mandan)\b|\bse te va a\b|\bte (devolvemos|reintegramos|regalo|regalamos)\b|\b(manana|en un rato|en breve|al toque)\b.{0,25}\b(pag|acredit|carg)/;
+// ── ¿La respuesta AFIRMA algo sobre el estado de la plata? (#260t … #260z3) ──
+// Tres capas: (1) la propia IA lo declara (`money_claim`); (2) este detector, que NO lista frases: mira raíz del verbo + terminación
+// de pasado / participio / "ya + estado", cláusula por cláusula; (3) "ya está / listo" a secas cuando el cliente venía preguntando
+// por su plata. Lo que afirma pasa por `stateBacked` (datos reales) o no sale.
+const _MN = '(?:cargas?|fichas?|plata|saldo|retiros?|pago|transferencias?|dinero|premio|bono|monto|depositos?|guita)';
+const _MN_RE = new RegExp('\\b' + _MN + '\\b|\\$');
+const _ST_M = '(?:acredit|carg|pag|transfer|transfir|abon|deposit|gir|impact|reintegr)';                  // verbos de plata
+const _ST_G = '(?:envi|mand|pas|sub|sum|actualiz|actualic|complet|confirm|efectu|ingres|recib|proces|realiz|lleg|entr|sal|cobr|aprob|liber|acept)'; // genéricos: necesitan contexto
+const _ST = '(?:' + _ST_M + '|' + _ST_G + ')';
+const _PRON = '(?: (?:te|se|lo|la|los|las|les?|me|t))*';
+const _C_RULES = [
+  // [regex sobre la cláusula normalizada, grupo con el verbo, ¿necesita contexto si el verbo es genérico?]
+  new RegExp('\\b' + _ST + '(?:aron|ieron)\\b'),                                                             // cargaron, salieron
+  /\b(?:cobr|recib)(?:aste|iste)\b/,
+  new RegExp('\\b(?:ya|recien)' + _PRON + ' ' + _ST + '(?:amos|imos|o|e|ue|io|i)\\b'),                       // ya te pagamos · ya entro · ya te lo pase
+  new RegExp('\\b' + _ST + '(?:amos|imos|o|e|ue|io|i)(?: \\w+){0,3} (?:recien|ya)\\b'),                      // te transferimos recien
+  new RegExp('\\b(?:te|les?)(?: (?:lo|la|los|las))? ' + _ST + '(?:amos|imos|o|e|ue|io|i)\\b'),                // te acreditamos · te cargue
+  new RegExp('\\bse(?: (?:te|le|t|me))? ' + _ST + '(?:o|io|aron|ieron)\\b'),                                 // se acredito (nunca "se acredite")
+  new RegExp('\\b(?:acab\\w+|termin\\w+) de ' + _ST + '\\w*'),
+  new RegExp('\\b' + _ST + '(?:amos|imos) (?:tu|tus) ' + _MN + '\\b'),                                           // confirmamos tu pago                                              // acabo de cargarte
+  /\b(?:ya|recien)(?: (?:te|se|lo|la|los|las|les?))* (?:hice|hizo|hicimos|hicieron|dimos|dio|dieron)\b/,
+  new RegExp('\\b(?:debe|deberia|deberias|tiene que|tienen que|tendria que)(?: \\w+){0,2} (?:estar|haber\\w*|figurar|aparecer|tener\\w*)\\b'),
+  new RegExp('\\bya\\b.{0,25}\\b(?:figura|figuran|ves|dispones|contas con|refleja|tenes|tiene|esta|estan|aparece|aparecen)\\b'),
+  new RegExp('\\btenes (?:la|tu|las|tus|el) ' + _MN + '\\b'),
+  new RegExp('\\b' + _MN + '\\b.{0,25}\\b(?:esta|estan) (?:ok|lista|listo|hecha|hecho|bien)\\b'),
+  new RegExp('\\b' + _MN + '\\b.{0,40}\\b(?:entro|entraron|impacto|impactaron|llego|llegaron|salio|salieron|ingresaron)\\b')
+];
+// con acento (la IA escribe "cargó / pasé"): pretérito inequívoco aunque no lleve "ya" ni "te"
+const _C_ACC_RE = new RegExp('(?:^|[^a-záéíóúñ])(' + _ST + '(?:ó|é|ué)|(?:transfir|recib|sal)ió)(?![a-záéíóúñ])'); // sin "transferí / subí": también son imperativo
+const _C_PART_RE = new RegExp('\\b(?:' + _ST + '(?:ad|id)[oa]s?|hech[oa]s?|exitos[oa]s?)\\b');
+const _C_AUX_RE = /\b(ya|recien|esta|estan|fue|fueron|quedo|quedaron|figura|figuran|tenes|sido|estar|haber\w*|te|se)\b/;
+const _C_SKIP_RE = /\b(link|codigo|sms|mensaje|datos|cbu|cvu|alias|boton|clave|contrasena|mail|correo|captura|foto|notificacion\w*|app|aplicacion|pedido|solicitud|companer\w*|sector|equipo|area|encargad\w*|incomplet\w*|comprobante|cuenta nueva|usuario nuevo|registr\w*|desbloque\w*)\b|\ba (pagos|caja|tesoreria)\b/;
+const _C_SKIP_M_RE = /\b(pedido|solicitud)\b.{0,40}\b(carg|registr|envi|recib|cola)|\b(carg|registr|envi|recib)\w*.{0,20}\b(pedido|solicitud)\b|\bcomprobante\b.{0,25}\b(enviad|recibid|cargad|mandad)/;
+const ASSERT_BARE_RE = /^(?:(?:listo|si|tranqui\w*|fijate|mira|que|ahi|ahora|amig\w+) )*ya (?:esta|estan|quedo|fue|(?:lo|la|los|las) tenes|(?:te )?figura|(?:te )?deberias? (?:tener\w*|estar|figurar\w*)|(?:lo|la) vas a ver|se (?:proceso|hizo|realizo))(?: todo| listo| ok| bien| pago| hecho)*(?: (?:en|a) tu \w+(?: \w+)?)?$|^(entro|impacto|llego|salio|aprobado|acreditado|pagado)( bien| perfecto)?$|^(listo|hecho|listo hecho)$/;
+const BARE_SKIP_RE = /\b(boton|cbu|cvu|alias|datos|app|link|clave|contrasena|notificacion\w*|disponible|abierto|desbloque\w*|registr\w*|cambi\w*|codigo|sms)\b/;
+const _NEG_W = new Set(['no', 'nunca', 'sin', 'todavia', 'aun', 'tampoco', 'ni']);
+const _NEG_SKIP = new Set(['te', 'se', 'lo', 'la', 'los', 'las', 'me', 'le', 'les', 'ya', 't', 'fue', 'fueron', 'esta', 'estan', 'figura', 'figuran', 'sido', 'ha', 'han', 'quedo', 'aparece']);
+const COND_RE = /\b(una vez|cuando|si|apenas|en cuanto|hasta que|para que|despues de|antes de|tarda|demora|en ser|para ser|va a ser|hay que)\b/;
+const REASSURE_RE = /\bno te (preocupes|hagas (problema|drama)s?)\b|\bno hay (problema|drama)s?\b|\bsin (problemas?|dramas?)\b|\bno pasa nada\b|\bno es nada\b/g;
+const _VOC = '(?:amig\\w+|bro|rey|reina|capo|genio|genia|crack|maestro|campeon|hermano|querid\\w+)';
+const LEAD_RE = new RegExp('^(?:si+|sip|no|claro|dale|mira|tranqui\\w*|listo|ok|bueno|hola|perfecto)(?: ' + _VOC + ')?(?= ya\\b| recien\\b| ' + _VOC + '\\b)(?: ' + _VOC + ')?');
+// El cliente venía preguntando / reclamando por el ESTADO de su plata ("¿me cargaron?", "ya transferí", "cómo va mi retiro")
+const CTX_STATE_RE = /acredit|comprobante|\b(entro|llego|salio|impacto|cargaron|pagaron|mande|gire|envie|hice|transferi|deposite|pague|solicite|pedi|cargue)\b|acab\w+ de|\bmis? (carga|retiro|plata|pago|fichas|saldo|premio|transferencia|deposito)|\b(se|me) (cargo|pago|acredito)\b|\b(carga|retiro|pago|plata|transferencia|fichas)\s*\?/;
+function _ctxState(clientText) { return clientText != null && clientText !== '' && (isComplaint(clientText) || CTX_STATE_RE.test(_norm(clientText))); }
+function _negBefore(cl, idx) {
+  const w = cl.slice(0, idx).trim().split(/\s+/).filter(Boolean);
+  while (w.length && _NEG_SKIP.has(w[w.length - 1])) w.pop();
+  return w.length > 0 && _NEG_W.has(w[w.length - 1]);
+}
+// ¿Esta cláusula afirma algo de plata? Devuelve true/false. `ca` = en minúscula CON acentos, `cl` = normalizada.
+function _clauseClaims(ca, cl, ctx) {
+  const hasYa = /\b(ya|recien)\b/.test(cl), noun = _MN_RE.test(cl);
+  if (/\b(este|esten|sea|sean)\b/.test(cl) && /est[eé]n?\b|\bsean?\b/.test(ca) && /(esté|estén|sea|sean)/.test(ca)) return false; // "cuando esté acreditada"
+  if (/\b(disponibles?|habilitad\w+|activ[oa]s?|vigente)\b/.test(cl) && /\b(bono|promo\w*|app|casino|juego)\b/.test(cl)) return false;
+  const hits = [];
+  for (const re of _C_RULES) { const m = re.exec(cl); if (m) hits.push({ i: m.index, t: m[0], state: /figura\|figuran\|ves|estar\|haber/.test(re.source) }); }
+  { const mh = /\bse (?:hizo|hicieron)\b/.exec(cl); if (mh) hits.push({ i: mh.index, t: mh[0], state: true }); }
+  const ma = _C_ACC_RE.exec(ca); if (ma) { const w = _norm(ma[1]); const k = cl.indexOf(w); if (k >= 0) hits.push({ i: k, t: w, acc: true }); }
+  const mp = _C_PART_RE.exec(cl);
+  if (mp) {
+    const before = cl.slice(0, mp.index), after = cl.slice(mp.index + mp[0].length).trim();
+    // "saldo cargado se usa…", "con $2.000 cargados ya podés jugar": adjetivo, no afirmación
+    if (_C_AUX_RE.test(before) || !after || new RegExp('^(?:tu|tus|el|la|los|las) ' + _MN + '\\b').test(after) || /^(ok|bien|correctamente|con exito|en tu (cuenta|usuario))$/.test(after)) hits.push({ i: mp.index, t: mp[0], part: true });
+  }
+  const dest = /\b(a|en|hacia) tu (cuenta|banco|cbu|cvu|alias|usuario|billetera|saldo|mercado ?pago)\b/.test(cl), near = hasYa || /\bacab\w+ de\b/.test(cl);
+  // "ya entró" / "apenas la mandaste ya entró": un verbo de movimiento de plata al final, sin objeto
+  const mv = new RegExp('\\b(?:ya|recien)' + _PRON + ' (?:entr|lleg|sal|ingres|liber)(?:o|aron|io|ieron|amos)$').exec(cl);
+  if (mv && !_C_SKIP_RE.test(cl) && !_negBefore(cl, mv.index)) return true;
+  const NARROW = /\b(incomplet\w*|pedido|solicitud|sector|encargad\w*|companer\w*|codigo|sms|link)\b|\ba (pagos|caja|tesoreria)\b/;
+  for (const h of hits) {
+    const last = h.t.split(' ').pop();
+    const money = new RegExp('^' + _ST_M).test(last) || /^(cobr|abon)/.test(last);
+    if (_C_SKIP_M_RE.test(cl)) continue;
+    if (!money) { if (!dest && (noun ? NARROW : _C_SKIP_RE).test(cl)) continue; if (!(noun || dest || (!h.state && (ctx || (near && /\b(te|les?)\b/.test(cl)))))) continue; }
+    if (_negBefore(cl, h.i) || /\b(no|nunca|tampoco|todavia|aun)\b/.test(h.t)) continue;       // negada o pendiente
+    if (!hasYa && COND_RE.test(cl.slice(0, h.i))) continue;                                    // condicional / general ("una vez cargado…")
+    if (!hasYa && !h.acc && /\bquedan?\b/.test(cl)) continue;                                  // "las fichas quedan cargadas en tu usuario"
+    return true;
+  }
+  return false;
+}
 function _assertScan(reply, clientText) {
-  const clauses = [], sentences = [];
-  // "ya está" a secas afirma algo de plata solo si el cliente venía reclamando / diciendo que ya transfirió (no en un "quiero cargar")
-  const ctx = clientText != null && (isComplaint(clientText) || /\b(ya|recien)\b.{0,20}(transf|mand|envi|carg|deposit|pag|ped|retir)|\b(transferi|deposite|pague|cargue|pedi)\b/.test(_norm(clientText))), hard = ctx;
+  const clauses = [], sentences = [], ctx = _ctxState(clientText);
   const raw = String(reply || '').replace(/(\d)\.(?=\d)/g, '$1\u0001').replace(/(\d),(?=\d)/g, '$1\u0002'); // "$8.000" no parte la frase
   for (const s0 of (raw.match(/[^.!?\n]+[.!?]*/g) || [])) {
     const sent = s0.replace(/\u0001/g, '.').replace(/\u0002/g, ',');
     if (/[?¿]/.test(sent)) continue;                                   // una pregunta no afirma
-    let hit = false;
-    for (const c of _norm(sent.replace(/(\d)[.,](?=\d)/g, '$1')).replace(REASSURE_RE, ' ').split(/[,;:]| pero | y | aunque /)) {
-      const cl = c.replace(/[.!¡]+/g, ' ').replace(/\s+/g, ' ').trim(); if (!cl) continue;
-      const m = ASSERT_STRONG_RE.exec(cl) || ASSERT_WEAK_RE.exec(cl);
-      if (m) {
-        const region = cl.slice(Math.max(0, m.index - 25), m.index + m[0].length);
-        if (NEG_NEAR_RE.test(region)) continue;                        // negada, pendiente, condicional o general
-        if (/\b(disponibles?|habilitad\w+|activ[oa]s?|vigente)\b/.test(cl)) continue;                // "ya está disponible el bono"
-        if (/\bquedan?\b/.test(region) && !/\b(ya|recien)\b/.test(cl)) continue; // "las fichas quedan cargadas en tu usuario" (general)
-        clauses.push(cl); hit = true; continue;
-      }
-      if (BARE_SKIP_RE.test(cl)) continue;
-      const b = ctx ? ASSERT_BARE_RE.exec(cl) : null;
-      if ((b && !NEG_NEAR_RE.test(cl.slice(Math.max(0, b.index - 25), b.index))) || (hard && ASSERT_BARE_DONE_RE.test(cl))) { clauses.push(cl); hit = true; }
+    let hit = false; const sn = _norm(sent);
+    for (const c of sent.toLowerCase().replace(/(\d)[.,](?=\d)/g, '$1').split(/[,;:]| pero | y | aunque | que (?=ya\b)/)) {
+      const ca = c.replace(/[.!¡"«»()]+/g, ' ').replace(/\s+/g, ' ').trim(); if (!ca) continue;
+      const cl = _norm(ca).replace(REASSURE_RE, ' ').replace(/\s+/g, ' ').trim().replace(LEAD_RE, '').trim(); if (!cl) continue;
+      if (_clauseClaims(ca, cl, ctx)) { clauses.push(cl); hit = true; continue; }
+      if (ctx && !BARE_SKIP_RE.test(sn) && ASSERT_BARE_RE.test(cl)) { const b = ASSERT_BARE_RE.exec(cl); if (!_negBefore(cl, b.index)) { clauses.push(cl); hit = true; } }
     }
     if (hit) sentences.push(sent);
   }
@@ -267,27 +328,39 @@ function _assertScan(reply, clientText) {
 function _assertClauses(reply, clientText) { return _assertScan(reply, clientText).clauses; }
 function statesMoney(reply, clientText) { return _assertClauses(reply, clientText).length > 0 || FUTURE_PROMISE_RE.test(_norm(reply)); }
 const AMOUNT_WORD_RE = /\b\d+ ?k\b|\blucas?\b|\bmillon(es)?\b|\bpalos?\b|\b(un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|cuarenta|cincuenta|cien|doscient\w+|trescient\w+|quinient\w+) mil\b|\bmil pesos\b/;
-function stateBacked(reply, user, clientText) {
+const CLAIMS = ['deposit', 'payout', 'both', 'future'];
+/**
+ * ¿Lo que afirma la respuesta está respaldado por los datos reales del cliente (`user.money`)?
+ * `claim` = lo que declaró la IA (`money_claim`); sin eso se deduce del texto.
+ */
+function stateBacked(reply, user, clientText, claim) {
   const m = user && user.money; if (!m || m.unmatched) return false;   // con una transferencia posiblemente sin acreditar no afirma nada
-  const t = _norm(reply);
-  if (FUTURE_PROMISE_RE.test(t) || /\bregal|\bbonos?\b|\bpremio/.test(t)) return false;
-  const sc = _assertScan(reply, clientText), cl = sc.clauses; if (!cl.length) return false;
-  // solo lo reciente respalda: cargas de las últimas 24 h y retiros pagados en las últimas 48 h
-  const paid = (m.payouts || []).filter((p) => p.status === 'paid' && (p.paidMin == null || p.paidMin <= 2880)), deps = (m.deposits || []).filter((d) => d.min <= 1440);
+  const t = _norm(reply), ct = _norm(clientText || '');
+  if (claim === 'future' || FUTURE_PROMISE_RE.test(t) || /\bregal|\bbonos?\b|\bpremio/.test(t)) return false;
+  if (/\b(tambien|ademas|ambas|ambos|las dos|los dos|dos cargas|2 cargas|el otro|la otra|tus cargas|tus retiros)\b/.test(t)) return false; // habla de más de una cosa
+  const sc = _assertScan(reply, clientText), cl = sc.clauses, byAi = CLAIMS.includes(claim);
+  if (!cl.length && !byAi) return false;
+  // solo lo reciente respalda: cargas de las últimas 6 h y retiros pagados en las últimas 48 h
+  const paid = (m.payouts || []).filter((p) => p.status === 'paid' && (p.paidMin == null || p.paidMin <= 2880)), deps = (m.deposits || []).filter((d) => d.min <= 360);
   const all = cl.join(' | ');
-  const saysPaid = /pagad|transferid|enviad|abon|\b(salio|salieron|cobraste|recibiste|pagaron|pagamos|transferimos|transfirieron|enviamos|enviaron)\b|se (te |le )?(pago|pagaron|transfirio|envio)\b|\bte pague\b|retiro|\bpago\b/.test(all);
-  const saysDep = /acreditad|cargad|depositad|sumad|\b(entro|entraron|impacto|impactaron|ingreso|ingresaron|llego|llegaron|sume|puse|cargue|acredite|cargaron|cargamos|acreditaron|acreditamos|sumamos|sumaron)\b|se (te |le )?(acredito|acreditaron|cargo|cargaron)\b|\b(carga|cargas|fichas?|saldo|comprobante|deposito)\b/.test(all);
+  const saysPaid = claim === 'payout' || claim === 'both' || /\bpag(o|ue|aron|amos|ad[oa]s?)\b|abon|\bgir|retir|cobr|banco|bancari|banking|billetera|\b(salio|salieron)\b|\bte (lo |la )?(transfer|transfir|envi|mand)|\bse (te )?(transfirio|envio)\b/.test(all);
+  const saysDep = claim === 'deposit' || claim === 'both' || /acredit|carg|deposit|\bsum|fichas?|saldo|comprobante|impact|\b(entro|entraron|llego|llegaron)\b|ingres|actualiz|\bsub/.test(all);
   if ((saysPaid && !paid.length) || (saysDep && !deps.length) || (!saysPaid && !saysDep)) return false;
-  // (auditoría #260z) cinturón sobre TODA la respuesta: si nombra un retiro / un pago hecho y no hay ninguno pagado, no sale
-  if (!paid.length && /retir|cobr|\bpag(aron|amos|ue|ado|ada|o)\b/.test(t)) return false;
+  // cinturón sobre TODA la respuesta y sobre lo que preguntó el cliente: si se habla de un retiro / pago y no hay ninguno pagado, no sale
+  const payTalk = /retir|cobr|\bpag(aron|amos|ue|ado|ada|o|an|uen)\b|banco|bancari|billetera/;
+  if (!paid.length && (payTalk.test(t) || payTalk.test(ct))) return false;
+  if (!deps.length && /\bcarg|acredit|deposit|fichas?|comprobante/.test(ct)) return false;
   if (AMOUNT_WORD_RE.test(t.replace(/\d+(?:[.,]\d+)? ?mil\b/g, ' '))) return false; // un monto escrito de una forma que no se puede comparar
   const ok = new Set((saysDep ? deps : []).concat(saysPaid ? paid : []).map((x) => Math.round(Number(x.amount) || 0)));
   const nums = [];
-  // los montos se controlan en las frases que AFIRMAN ("…ya está acreditada. Podés cargar de nuevo desde $1.500" no se frena por el 1.500)
-  const src = sc.sentences.join(' ').replace(/hace \d+ ?(minutos?|min|horas?|hs|h|dias?)\b/gi, ' ');
+  // se controlan TODOS los montos de la respuesta, salvo los de una frase informativa ("podés cargar de nuevo desde $1.500")
+  const src = (String(reply || '').replace(/(\d)\.(?=\d)/g, '$1\u0001').replace(/(\d),(?=\d)/g, '$1\u0002').match(/[^.!?\n]+[.!?]*/g) || [])
+    .map((x) => x.replace(/\u0001/g, '.').replace(/\u0002/g, ','))
+    .filter((x) => sc.sentences.includes(x) || !/\b(desde|minim\w+|maxim\w+|a partir|hasta)\b/.test(_norm(x))).join(' ')
+    .replace(/hace \d+ ?(minutos?|min|horas?|hs|h|dias?)\b/gi, ' ').replace(/\b\d{1,2} ?(%|hs\b|horas?\b|min\w*\b|dias?\b|de la (manana|tarde|noche))/gi, ' ').replace(/\b24 ?\/ ?7\b/g, ' ');
   for (const x of (_norm(src).match(/\d+(?:[.,]\d+)? ?mil\b/g) || [])) nums.push(Math.round(parseFloat(x.replace(',', '.')) * 1000));
   const rest = src.replace(/\d+(?:[.,]\d+)? ?mil\b/gi, ' ');
-  for (const x of (rest.match(/\$\s?\d[\d.]*(?:,\d{1,2})?|\b\d{1,3}(?:\.\d{3})+\b|\b\d{3,}\b/g) || [])) nums.push(Number(x.replace(/,\d{1,2}$/, '').replace(/[^\d]/g, '')));
+  for (const x of (rest.match(/\$\s?\d[\d.]*(?:,\d{1,2})?|\b\d{1,3}(?:\.\d{3})+\b|\b\d+\b/g) || [])) nums.push(Number(x.replace(/,\d{1,2}$/, '').replace(/[^\d]/g, '')));
   return nums.every((n) => ok.has(n));
 }
 
@@ -400,19 +473,21 @@ const CBU_HARD_BLOCK_RE = /retir|cobr|\bpag(an|uen|ame|aron)\b|premio|\bgan(e|o|
 // ("Por favor", "Mail mail", "dale" no piden nada: en el video el bot mandaba el CBU igual.)
 // #260w Un "sí" corto ("si por favor", "dale", "pasamelo"): solo sirve si lo último que se le escribió le ofrecía los datos.
 // #260x Cómo reaccionó el cliente a una respuesta: 'ok' = conforme, 'bad' = reclama / repite / no entendió.
+const _AFTER_FILL = new Set(['listo', 'ok', 'oka', 'okey', 'dale', 'gracias', 'ahi', 'ya', 'si', 'sisi', 'bueno', 'perfecto', 'genial', 'joya', 'ah', 'ahh', 'lo', 'la', 'te', 'el', 'comprobante', 'recien', 'ahora', 'entendi', 'entendido', 'va', 'buenisimo', 'barbaro', 'de', 'una']);
 function afterKind(text) {
   const raw = String(text || '');
   const t = _norm(raw).replace(/\s+/g, ' ').trim();
-  // (auditoría #260z) "no hay problema", "nada más gracias" no son quejas
+  // "no hay problema", "nada más gracias" no son quejas
   const u = t.replace(/\bno (hay|tengo) (problema|drama)s?\b|\bno pasa nada\b|\bnada mas\b|\bde nada\b|\bno sabia\b|\bno necesito (nada|mas)\b/g, ' ').replace(/\s+/g, ' ').trim();
   const w = u.replace(/[^a-z0-9ñ ]/g, ' ').split(' ').filter(Boolean);
-  // primero lo malo: "gracias pero no me llegó", "listo ya transferí y no aparece", "ya lo hice y nada" NO son conformidad
-  // "ya transferí" / "listo, ya lo mandé" a secas es seguir el paso, no un reclamo
-  const u2 = u.replace(/\b(listo |ahi |ya )*(lo |la |te |les )?(transferi|mande|envie|hice|cargue|deposite)\b/, ' ');
-  if (ANGRY_RE.test(t) || isHardComplaint(u2) || /^[\s?¿]+$|no entiendo|no entendi|\bno\b.{0,20}(lleg|acredit|aparec|entr|anda|funciona|deja|puedo|sale|sirv|esta|figura|carg|pag|\bme\b|\bse\b)|\bpero (no|sigo|nada)\b|\by nada\b|\bpor nada\b|\btodavia\b|\bsigo\b|\bsigue\b|otra vez|de nuevo|te (dije|pregunte)/.test(u)) return 'bad';
+  // "ya transferí" / "listo, ya lo mandé" A SECAS es seguir el paso, no un reclamo; con algo más ("…quiero mis fichas", "…dos veces") sí lo es
+  const stepRe = /\b(lo |la |te |les )?(transferi|mande|envie|hice|cargue|deposite)\b/;
+  const step = stepRe.test(u) && u.replace(stepRe, ' ').replace(/[^a-z0-9ñ ]/g, ' ').split(' ').filter(Boolean).every((x) => _AFTER_FILL.has(x));
+  if (ANGRY_RE.test(t) || (!step && isHardComplaint(raw)) || /^[\s?¿]+$|no entiendo|no entendi|\bno\b.{0,20}(lleg|acredit|aparec|entr|anda|funciona|deja|puedo|sale|sirv|esta|figura|carg|pag|\bme\b|\bse\b)|\bpero (no|sigo|nada)\b|\by nada\b|\bpor nada\b|\btodavia\b|\bsigo\b|\bsigue\b|otra vez|de nuevo|te (dije|pregunte)|\btampoco\b|\baunque\b|\bmis? (plata|carga|retiro|fichas|pago|premio|saldo)\b|\bveces\b|\bayer\b|lo mismo|\bquej|encargad|hablar con|mientras tanto|\bapur/.test(u)) return 'bad';
   if (/\?\s*$/.test(raw.trim()) || /^no\b/.test(u) || /\bpero\b|\bigual\b/.test(u)) return 'other';              // otra pregunta / "no gracias" / un "pero": ni conforme ni disconforme
   if (/👍|🙏|👌|🙌/.test(raw) && w.length <= 4) return 'ok';
-  if (w.length <= 8 && !/\bno\b/.test(u) && (ignoreNotAllowed(text) === 'ack' || /\b(gracias|genial|perfecto|listo|joya|buenisimo|ah ok|sisi|bien ahi|(ya |listo )?(lo |la )?(hice|mande|envie|transferi|cargue|deposite)|ahi (va|te mando|mande)|(ahora|ahi|despues|mas tarde|entonces|ya) (cargo|transfiero|pido|mando|pruebo)|voy a probar)\b/.test(u))) return 'ok';
+  if (step) return 'ok';
+  if (w.length <= 8 && !/\bno\b/.test(u) && (ignoreNotAllowed(text) === 'ack' || /\b(gracias|genial|perfecto|listo|joya|buenisimo|ah+ ok|sisi|bien ahi|entendi(do)?|me anduvo|funciono|ya pude|ahi (va|te mando|mande)|(ahora|ahi|despues|mas tarde|entonces|ya) (cargo|transfiero|pido|mando|pruebo)|voy a probar)\b/.test(u))) return 'ok';
   return 'other';
 }
 function isYes(text) { const t = _norm(text).replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim(); return t.split(' ').length <= 6 && /^(si+|sisi|sip|see+|dale+|ok\w*|claro|obvio|por favor|porfa\w*|pasa\w*|manda\w*|quiero|de una)\b/.test(t) && !/\b(no|gracias|chau|tengo|tenia|listo|algo|comprobante)\b|retir/.test(t); }
@@ -533,7 +608,9 @@ async function generateReply(p) {
   // Cinturón: una respuesta con un link, un CBU o un teléfono no sale nunca ⇒ la sigue una persona.
   if (reply && !textIsSafe(reply)) { reply = ''; handoff = true; handoffReason = 'La respuesta de la IA traía un número largo o un link (no se envió).'; }
   // #260f: una respuesta que promete una carga / un pago o dice que "ya está" no sale ⇒ persona, con la frase fija.
-  if (reply && (replyPromises(reply) || statesMoney(reply, ctext)) && !(stateBacked(reply, p.user, ctext) && !FUTURE_PROMISE_RE.test(_norm(reply)))) { reply = ''; handoff = true; handoffReason = handoffReason || 'La respuesta de la IA prometía una carga o un pago (no se envió).'; }
+  // #260z3 además del texto, cuenta lo que la propia IA declaró (`money_claim`): si dice que afirma algo de plata, tiene que estar respaldado.
+  const claim = CLAIMS.includes(out.money_claim) ? out.money_claim : 'none';
+  if (reply && (claim !== 'none' || replyPromises(reply) || statesMoney(reply, ctext)) && !(stateBacked(reply, p.user, ctext, claim) && !FUTURE_PROMISE_RE.test(_norm(reply)))) { reply = ''; handoff = true; handoffReason = handoffReason || 'La respuesta de la IA prometía una carga o un pago (no se envió).'; }
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
@@ -870,39 +947,59 @@ function caseExamples(text, cases, n) {
  */
 const MASTER_MIN_ACCEPTED = 5, MASTER_MIN_CLIENTS = 3, MASTER_WINDOW = 8;
 const _MONEY_STEM_RE = /^(reti|cobr|pag|bono|bonu|prem|rech|acre|tran|carg|depo|sald|plat|gan|rega|fueg|rule|reem|sort)/;
-const _nums = (t) => (String(t || '').match(/\d[\d.]*/g) || []).map((x) => x.replace(/\D/g, '')).filter(Boolean).sort().join(',');
+// montos normalizados ("$1.500,00" = "1500"), EN ORDEN ("de 9 a 18" ≠ "de 18 a 9")
+const _numFix = (t) => String(t || '').replace(/(\d)[.](?=\d{3}\b)/g, '$1').replace(/(\d),\d{1,2}\b/g, '$1');
+const _nums = (t) => (_numFix(t).match(/\d+/g) || []).join(',');
 // palabras que no cambian QUÉ se pregunta ("cuál es…", "puedo…", "quería saber…"); "cómo / cuándo / dónde" SÍ lo cambian
-const _ASK_FILLER_RE = /^(cual|pued|podr|hago|hace|tien|algu|much|quie|quis|sabe|deci|dice|cons|sabr)/;
+const _ASK_FILLER_RE = /^(cual|pued|podr|hago|hace|tien|algu|much|quie|quis|sabe|deci|dice|cons|sabr|hola|buen|porf|favo|grac)/;
+const _NUMWORD_RE = /^(un|uno|una|dos|tres|cuat|cinc|seis|siet|ocho|nuev|diez|cien|mil|quin|vein|trei|medi)$/;
 function _sameAsk(q, ct) {
-  if (q.length < 2 || ct.length < 2 || qCommon(q, ct) < 2) return false;
   const A = new Set(q), B = new Set(ct);
   const all = q.filter((x) => !B.has(x)).concat(ct.filter((x) => !A.has(x)));
-  if (all.some((x) => x === 'no' || /^\d+$/.test(x) || _MONEY_STEM_RE.test(x))) return false;
-  const W = /^(como|cuan|dond|porq|quie$|cada)/; // "cómo retiro" ≠ "cuándo retiro": dos preguntas con interrogativos distintos
+  if (all.some((x) => x === 'no' || /^\d+$/.test(x) || _NUMWORD_RE.test(x) || _MONEY_STEM_RE.test(x))) return false;
+  if (!all.length && q.length >= 2) return true;                   // exactamente las mismas palabras
+  const W = /^(como|cuan|dond|porq|cada)/; // "cómo retiro" ≠ "cuándo retiro": interrogativos distintos
   if (q.some((x) => !B.has(x) && W.test(x)) && ct.some((x) => !A.has(x) && W.test(x))) return false;
-  const xa = q.filter((x) => !B.has(x) && !_ASK_FILLER_RE.test(x)), xb = ct.filter((x) => !A.has(x) && !_ASK_FILLER_RE.test(x));
-  return xa.length <= 1 && xb.length <= 1;
+  // lo que cuenta son las palabras de CONTENIDO (sin "cuál / puedo / quiero / hola"): tienen que compartir al menos una,
+  // y como mucho UNA palabra de diferencia en total ("cambio la clave" ≠ "cambio el usuario")
+  const ca = q.filter((x) => !_ASK_FILLER_RE.test(x) && !W.test(x)), cb = ct.filter((x) => !_ASK_FILLER_RE.test(x) && !W.test(x));
+  if (!ca.length || !cb.length) return false;
+  const SA = new Set(ca), SB = new Set(cb), common = ca.filter((x) => SB.has(x)).length;
+  const diff = ca.filter((x) => !SB.has(x)).length + cb.filter((x) => !SA.has(x)).length;
+  if (!common || diff > 1) return false;
+  return common >= 2 || !_MONEY_STEM_RE.test(ca.find((x) => SB.has(x))); // con UNA sola palabra en común, que no sea de plata ("retiro" a secas)
 }
 // Un pedido de CBU suele ser de una o dos palabras ("cbu", "para cargar"): vale solo la MISMA frase ("para cargar" ≠ "ya cargué");
-// el monto no importa ("quiero cargar 5000" = "quiero cargar 10000").
-const _cbuPhrase = (t) => _norm(t).replace(/[^a-zñ ]/g, ' ').replace(/\s+/g, ' ').trim();
-/** 'same' = dicen lo mismo · 'conflict' = se contradicen (otro "no", otros números) · 'other' = otra redacción, no comparable */
+// sin saludos, cortesía ni monto ("hola quiero cargar 5 mil porfa" = "quiero cargar").
+const _cbuPhrase = (t) => _norm(t).replace(/\d+ ?(mil|lucas?|k)\b/g, ' ').replace(/[^a-zñ ]/g, ' ').replace(/\b(hola+|holis|buenas?|buen dia|buenos dias|tardes|noches|porfa\w*|por favor|gracias|che|amig\w+)\b/g, ' ').replace(/\s+/g, ' ').trim();
+const _POLAR = new Set(['siempre', 'nunca', 'jamas', 'tampoco', 'antes', 'despues', 'dia', 'dias', 'semana', 'semanas', 'mes', 'meses', 'minutos', 'horas', 'hora', 'manana', 'tarde', 'noche', 'hoy', 'si', 'ningun', 'ninguna', 'ninguno', 'sin', 'con', 'cuando', 'solo', 'solamente', 'otro', 'otra', 'cualquier', 'cualquiera', 'uno', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'mil', 'quinientos', 'cien', 'tiene', 'obligatorio', 'opcional', 'gratis', 'desde', 'hasta', 'mas', 'menos', 'activo', 'termines', 'celular', 'compu', 'computadora']);
+const _ansWords = (t) => new Set(_norm(_numFix(t)).replace(REASSURE_RE, ' ').replace(/[^a-z0-9ñ ]/g, ' ').split(/\s+/).filter(Boolean));
+const _hasNo = (W) => ['no', 'nunca', 'tampoco', 'jamas', 'ningun', 'ninguna', 'ninguno'].some((x) => W.has(x));
+// una palabra "polar" distinta de CADA lado (siempre / nunca, antes / después, día / semana, desde / hasta) cambia el sentido
+const _polarDiff = (Wa, Wb) => [...Wa].some((x) => !Wb.has(x) && _POLAR.has(x)) && [...Wb].some((x) => !Wa.has(x) && _POLAR.has(x));
+/** 'same' = dicen lo mismo · 'conflict' = se contradicen · 'other' = otra redacción, no comparable (ni suma ni resta) */
 function _answerRel(a, b) {
-  const ta = qTokens(a), tb = qTokens(b);
-  if (ta.includes('no') !== tb.includes('no') || _nums(a) !== _nums(b)) return 'conflict';
+  const _f = (x) => qTokens(_numFix(x)).filter((w) => !/^(pode|pued|podr)/.test(w));
+  const ta = _f(a), tb = _f(b), na = _nums(a), nb = _nums(b);
+  const sim = qSimilarity(ta, tb), Wa = _ansWords(a), Wb = _ansWords(b);
+  const polar = _polarDiff(Wa, Wb);
+  const contra = _hasNo(Wa) !== _hasNo(Wb) || polar || (na && nb && na !== nb);
+  if (contra) return (sim >= 0.5 || (na && nb && na !== nb)) ? 'conflict' : 'other'; // se contradicen solo si hablan de lo mismo
+  if (na !== nb) return 'other';                                                     // una trae un número y la otra no
   const A = new Set(ta), B = new Set(tb);
   if (ta.filter((x) => !B.has(x)).concat(tb.filter((x) => !A.has(x))).some((x) => _MONEY_STEM_RE.test(x))) return 'other';
-  return qSimilarity(ta, tb) >= 0.6 ? 'same' : 'other';
+  // respuestas cortas: más exigente, salvo que las dos traigan el MISMO número (ancla el sentido)
+  return sim >= ((na || (ta.length >= 6 && tb.length >= 6)) ? 0.6 : 0.75) ? 'same' : 'other';
 }
 function _sameAnswer(a, b) { return _answerRel(a, b) === 'same'; }
 function mastered(text, cases, kind, draft) {
   const cbu = kind === 'cbu', q = qTokens(text), ph = cbu ? _cbuPhrase(text) : '';
-  if (cbu ? !ph : q.length < 2) return null;
+  if (cbu ? !ph : !q.length) return null;
   let acc = 0, neg = 0, bad = 0, seen = 0; const users = new Set();
   for (const c of (cases || [])) { // vienen de la más nueva a la más vieja
     if (!c || !c.sugStatus) continue;
     if (cbu ? c.kind !== 'cbu' : !(c.kind === 'ai' || c.kind === 'learned')) continue;
-    if (cbu ? _cbuPhrase(c.question) !== ph : (!_sameAsk(q, _caseTok(c)) || _nums(text) !== _nums(c.question))) continue;
+    if (cbu ? _cbuPhrase(c.question) !== ph : (!_sameAsk(q, _caseTok(c)) || _nums(text) !== _nums(c.question) || _polarDiff(_ansWords(text), _ansWords(c.question)))) continue;
     if (c.sugStatus === 'solo') { if (c.afterKind === 'bad') bad++; continue; }            // las que contestó sola no suman: solo restan
     if (!['sent', 'edited', 'discarded', 'ignored', 'corrected'].includes(c.sugStatus)) continue;
     if (++seen > MASTER_WINDOW) break;
@@ -939,7 +1036,7 @@ function qCommon(a, b) { const B = new Set(b); let n = 0; for (const x of new Se
 // #260i DOS niveles. FUERTE = reclamo o plata sin duda ⇒ persona, sin IA. DUDOSO = puede ser un reclamo o una consulta
 // ("no puedo entrar", "cuánto tarda", "cómo reclamo el reembolso", "??") ⇒ lo decide la IA, que entiende errores de tipeo y
 // contexto; con un dudoso el bot no cierra el chat ni aprende solo. `isComplaint` = cualquiera de los dos (para los cinturones).
-const HARD_COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact)|no (lleg|acredit|aparec|impact)|todavia no|sigo esperando|estaf|\brob(ar|o|an|as|aron|aste|ando)\b|chorr|hace (una|dos|tres|\d+) (hora|min)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|me deben|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|cargan|acreditan)\s*\?*$|cuando (sale|llega|entra) (mi|el) (retiro|pago|premio)|cuando (sale|llega|entra) (mi|la) (plata|carga)|(no|todavia|cuando|ya) me pagan|^me pagan\s*\?*$|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron (la |el |mi )?(plata|saldo|\d)|^(y |hola |buenas )*(mi (carga|retiro|premio|bono|plata|pago)|(el|la) (carga|retiro|plata|pago))\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b/i;
+const HARD_COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact)|no (lleg|acredit|aparec|impact)|todavia no|sigo esperando|estaf|\brob(?!ot)\w*|chorr|\bladr|\bafan(a|o|e)\w*|\bchore\w*|\bcurr(a|o)\w*|\brater|hace (una|dos|tres|\d+) (hora|min)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|me deben|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|cargan|acreditan)\s*\?*$|cuando (sale|llega|entra) (mi|el) (retiro|pago|premio)|cuando (sale|llega|entra) (mi|la) (plata|carga)|(no|todavia|cuando|ya) me pagan|^me pagan\s*\?*$|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron (la |el |mi )?(plata|saldo|\d)|^(y |hola |buenas )*(mi (carga|retiro|premio|bono|plata|pago)|(el|la) (carga|retiro|plata|pago))\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b/i;
 const SOFT_COMPLAINT_RE = /cargame|carguenme|cargenme|no me (dej|permit|sal)|no (puedo|pude|funciona|anda|carga|entra)|reclam|bloque|demor|tarda|cuanto falta|me falta|error|problema|(sos|es) un bot|perdi (la|mi|plata|todo)|devolv|devuelv|^(hola|buenas|buen dia|y|che|ey|alguien|estan|hay alguien|responden|contestan)?\s*\?{2,}\s*$/i;
 const _cNorm = (text) => String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function isHardComplaint(text) { return HARD_COMPLAINT_RE.test(_cNorm(text)); }
@@ -974,6 +1071,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
+  _assertScan,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

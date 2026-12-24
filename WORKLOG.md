@@ -8370,3 +8370,15 @@ Owner: "sí, cerrá esos dos casos también".
   confirmar. Es el costo de no cargar doble.
 - Tests: comprobaciones sobre el código en `test-shared-ledger.js` (167 OK); la ruta y la carrera no se ejecutan en pruebas.
 
+## #260z10 — correcciones de la auditoría de cierre del #260z9 (2026-12-24)
+
+Sin errores de plata, crash ni estados colgados. Corregido:
+- `_containsAnswer` comparaba los números contra un conjunto ya filtrado por largo: una marcada "Estuvo mal" con un número de 1–2
+  cifras ("24 horas", "2 retiros", "10%") dejaba de bloquearse si la IA le agregaba un cierre. Ahora compara el conjunto completo.
+- `PAY_TALK_RE` otra vez angosto: "te mandé el pago", "transferí al alias de ustedes", "mandé al CBU que me pasaron" describen
+  una CARGA. Pregunta por un pago = "mi pago", "me hicieron el pago", "pagado", "a / en MI cbu / alias / Mercado Pago".
+- `talksOther` sin frenos de más: "son las 3", "más de 2 horas", "5000 más o menos", "más temprano", "falta acreditar mi carga".
+- Pendiente menor anotado: `_sbCasesLoad` puede perder una segunda invalidación hecha durante una lectura que ya había empezado
+  invalidada (hasta 3 min); un número ajeno en el cierre ("estamos 24/7") desbloquea una marcada.
+- Tests 374 OK. El auditor: PROPONER se puede desplegar; la carga manual (#262b) también.
+

@@ -336,16 +336,16 @@ function statesMoney(reply, clientText) { return _assertClauses(reply, clientTex
 const AMOUNT_WORD_RE = /\b\d+ ?k\b|\blucas?\b|\bmillon(es)?\b|\bpalos?\b|\b(un|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|quince|veinte|treinta|cuarenta|cincuenta|cien|doscient\w+|trescient\w+|quinient\w+) mil\b|\bmil pesos\b/;
 const CLAIMS = ['deposit', 'payout', 'both', 'future'];
 // (auditoría #260z5) ¿El cliente habla de OTRA transferencia / de más de una? Los MONTOS se sacan antes ("5.000" no es "cinco").
-const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|transfir|mand|carg|envi|deposit|pas)\w* (\w+ )?de nuevo|de nuevo (te )?(transfer|transfir|mand|carg|envi|deposit|pas)|otra vez|nuevamente|segund|\b(dos|2|tres|cuatro|[3-9])\b(?! ?(mil|k|lucas|horas?|hs|min\w*|dias?|de (la|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|pesos|hijos|anos))(?<!(hace|a las|el) \w+)|volvi a|\b(mand|transfer|transfir|carg|envi|deposit|pas|sum)\w* mas\b|\b(carga|transferencia|una|otra) de mas\b|(?<!hace )\bfaltan? (plata|fichas|saldo|acreditar|cargar)|\b(cargaron|acreditaron|entro|llego) la primera\b|\b(una|otra|carga|plata|fichas|transferencia) mas\b|\bmas (plata|fichas|cargas|transferencias)\b|\bdoble\b|\b(la|el|las|los|mi|mis) ultim[oa]s?\b|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|la primera (entro|si|ya)|la de (recien|ahora|hoy)|la que (hice|mande) ahora|x ?2\b|\b(me|te|les?) falta (la|el|una|otra)\b|\bfalta (una|otra)\b|\b(una|la|otra|transferencia|carga) nuev[oa]\b|\bnuev[oa] (transferencia|carga)\b|siguiente|\baparte\b|tambien (transfer|transfir|mand|carg)|la anterior|\by esta( otra| no| tampoco)\b|\by esta\s*\?*$/;
+const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|transfir|mand|carg|envi|deposit|pas)\w* (\w+ )?de nuevo|de nuevo (te )?(transfer|transfir|mand|carg|envi|deposit|pas)|otra vez|nuevamente|segund|\b(dos|2|tres|cuatro|[3-9])\b(?! ?(mil|k|lucas|horas?|hs|min\w*|dias?|de (la|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)|pesos|hijos|anos))(?<!(hace|a las|de las|son las|eran las|tipo las|desde las|el) \w+)|volvi a|\b(mand|transfer|transfir|carg|envi|deposit|pas|sum)\w* mas\b(?! (de|o menos|temprano|tarde|rapido|info))|\b(carga|transferencia|una|otra) de mas\b|(?<!hace )\bfaltan? (plata|fichas|saldo)|\b(cargaron|acreditaron|entro|llego) la primera\b|\b(una|otra|carga|plata|fichas|transferencia) mas\b|\bmas (plata|fichas|cargas|transferencias)\b|\bdoble\b|\b(la|el|las|los|mi|mis) ultim[oa]s?\b|de vuelta|devuelta|\brepet|\brecarg|par de|\bvari[ao]s\b|\bamb[ao]s\b|la primera (entro|si|ya)|la de (recien|ahora|hoy)|la que (hice|mande) ahora|x ?2\b|\b(me|te|les?) falta (la|el|una|otra)\b|\bfalta (una|otra)\b|\b(una|la|otra|transferencia|carga) nuev[oa]\b|\bnuev[oa] (transferencia|carga)\b|siguiente|\baparte\b|tambien (transfer|transfir|mand|carg)|la anterior|\by esta( otra| no| tampoco)\b|\by esta\s*\?*$/;
 function talksOther(clientText) {
   const h = _norm(clientText || '').replace(/\b\d{1,2}:\d{2}\b/g, ' ').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b/g, ' # ').replace(/\s+/g, ' ');
   // dos montos, o un monto "más / de nuevo": "mandé 5000 y después 5000", "mandé 5 mil más"
-  if (/# (mas|de nuevo|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
+  if (/# (mas(?! (o menos|temprano|tarde|iva|de))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
   return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }
 const GIFT_TALK_RE = /\bbonos?\b|bonus|premio|regal|ruleta|reembols|fueguito|sorte|referid|comision|cashback|\bpromo|reintegr|devoluc|\bgiros?\b|bonific|cupon|torneo|gratis/;
 const DEP_TALK_RE = /\bcarg|acredit|deposit|fichas?|comprobante|transfer|transfir/;
-const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|(?<!hice |realice |hice el |realice el )\b(el|mi|un) pago\b|\bpagad[oa]s?\b|\bya pago\b|\b(a|en|al) (mi |el )?(cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
+const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|\bmi pago\b|\bme hicieron (el|un) pago\b|\bpagad[oa]s?\b|\b(a|en) mi (cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
 // montos que nombra el CLIENTE ("10 mil", "10 lucas", "10k", "10.000", "10000")
 function _clientAmounts(ct) {
   const out = [];
@@ -1129,7 +1129,8 @@ function _containsAnswer(draft, marked) {
   const W = _ansWords(draft), M = [..._ansWords(marked)].filter((w) => w.length > 2);
   if (M.length < 4 || _hasNo(W) !== _hasNo(new Set(M))) return false;
   // la respuesta CORREGIDA (otro número, o una palabra que invierte el sentido) no es "la misma": no se bloquea
-  if (_polarDiff(W, _ansWords(marked)) || M.some((w) => /\d/.test(w) && !W.has(w)) || [...W].some((w) => /\d/.test(w) && !new Set(M).has(w))) return false;
+  const MW = _ansWords(marked); // el conjunto COMPLETO (los números de 1–2 cifras no pasan el filtro de largo de `M`)
+  if (_polarDiff(W, MW) || [...MW].some((w) => /\d/.test(w) && !W.has(w)) || [...W].some((w) => /\d/.test(w) && !MW.has(w))) return false;
   return M.filter((w) => W.has(w)).length / M.length >= 0.85;
 }
 const _isMark = (c) => !!c && c.sugStatus === 'corrected' && c.sugText === MARK_BAD && c.kind !== 'cbu';

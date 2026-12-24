@@ -9436,7 +9436,7 @@ async function _sbRun(userId, username, messageId) {
       sg.sugStatus = open ? 'open' : 'note';
       sg.sugDraft = text;
       sg.sugNote = [SB_SUG_NOTES[kind] ? SB_SUG_NOTES[kind] + (why ? ' — ' + why : '') : '', money ? 'Ojo: tiene un comprobante o un retiro pendiente.' : ''].filter(Boolean).join(' · ');
-      sg.sugClose = open && sugCloseOk === true && (kind === 'ai' || kind === 'learned') && !soft;
+      sg.sugClose = open && sugCloseOk === true && (kind === 'ai' || kind === 'learned' || kind === 'cbu') && !soft; // #260q: también al mandar el CBU (owner 24/12); se reabre solo cuando el cliente escribe o manda el comprobante
     }
     const upd = Object.assign({ kind }, set || {}, sg); delete upd.sugText;
     SupportBotLog.updateOne({ messageId }, { $set: upd })

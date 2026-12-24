@@ -18561,7 +18561,14 @@ async function sbSuggestSend() {
     if (_sbSug !== s) { if (_sbSug && _sbSug.id === s.id) sbSuggestHide(); return lost(); }
     if (s.kind === 'cbu') {
         sbSuggestHide();
-        Promise.resolve(sendCBU()).then((ok) => { if (ok !== true) { try { showToast('No se pudo enviar el CBU: usá el botón CBU.', 'error'); } catch (_) {} } }).catch(() => {});
+        Promise.resolve(sendCBU()).then((ok) => {
+            if (ok !== true) { try { showToast('No se pudo enviar el CBU: usá el botón CBU.', 'error'); } catch (_) {} return; }
+            // #260q: mandado el CBU, el chat se cierra solo (lo cierra ESTE agente: la nota dice su nombre). Si el cliente escribe antes, no.
+            if (s.close === true && selectedUserId === s.userId) {
+                clearTimeout(_sbSugCloseTimer);
+                _sbSugCloseTimer = setTimeout(() => { _sbSugCloseTimer = null; try { if (selectedUserId === s.userId && currentTab !== 'payments' && typeof closeChat === 'function') closeChat(); } catch (_) {} }, 2500);
+            }
+        }).catch(() => {});
         return;
     }
     elements.messageInput.value = s.text; _sbSugClaimed = true;

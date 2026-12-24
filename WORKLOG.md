@@ -7921,3 +7921,9 @@ sin plata en juego (en revisión, flujo que descuenta al confirmar y sin descuen
 resultado que el botón "Descartar" (`cancelled` / `dismissed`, sin devolución ni aviso al cliente) + nota interna en el chat.
 NO toca: retiros pagándose, fallados, en VERIFICANDO, con fichas ya descontadas o con un envío anotado (ahí puede haber plata:
 los resuelve una persona; el bot igual los ignora pasados los 3 días). Tests 187 OK. Sin auditoría independiente.
+
+## #260q — modo PROPONER: la sugerencia de CBU enviada también cierra el chat (2026-12-24)
+
+Pedido del owner. `sugClose` ahora vale también para `kind:'cbu'` (mismas condiciones: tilde "Cerrar el chat", chat abierto, nada
+pendiente para una persona). El panel, tras un `sendCBU()` exitoso, cierra a los 2,5 s con `closeChat()` del agente que confirmó
+(la nota "Chat cerrado por: <agente>" sale de ahí); si el cliente escribe antes o el agente cambia de chat, no cierra. SW v134.

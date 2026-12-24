@@ -1110,6 +1110,13 @@ function _answerRel(a, b) {
   return sim >= ((na || (ta.length >= 6 && tb.length >= 6)) ? 0.6 : 0.75) ? 'same' : 'other';
 }
 function _sameAnswer(a, b) { return _answerRel(a, b) === 'same'; }
+// #260z6 Marca MANUAL de un agente ("👎 Estuvo mal") sobre una respuesta que el bot mandó solo.
+const MARK_BAD = 'marcada como incorrecta';
+/** ¿Un agente marcó como incorrecta ESTA respuesta para ESTE tipo de pregunta? (sirve en modo responder y para las aprendidas) */
+function markedBad(text, cases, draft) {
+  const q = qTokens(text); if (!q.length || !draft) return false;
+  return (cases || []).some((c) => c && c.sugStatus === 'corrected' && c.sugText === MARK_BAD && c.kind !== 'cbu' && _sameAsk(q, _caseTok(c)) && _sameAnswer(draft, c.sugDraft));
+}
 function mastered(text, cases, kind, draft) {
   const cbu = kind === 'cbu', q = qTokens(text), ph = cbu ? _cbuPhrase(text) : '';
   if (cbu ? !ph : !q.length) return null;
@@ -1118,10 +1125,11 @@ function mastered(text, cases, kind, draft) {
     if (!c || !c.sugStatus) continue;
     if (cbu ? c.kind !== 'cbu' : !(c.kind === 'ai' || c.kind === 'learned')) continue;
     if (cbu ? _cbuPhrase(c.question) !== ph : (!_sameAsk(q, _caseTok(c)) || _nums(text) !== _nums(c.question) || _polarDiff(_ansWords(text), _ansWords(c.question)))) continue;
-    if (c.sugStatus === 'solo') { if (c.afterKind === 'bad') bad++; continue; }            // las que contestó sola no suman: solo restan
+    if (c.sugStatus === 'solo') { if (seen < MASTER_WINDOW && c.afterKind === 'bad') bad++; continue; }            // las que contestó sola no suman: solo restan
     if (!['sent', 'edited', 'discarded', 'ignored', 'corrected'].includes(c.sugStatus)) continue;
     // #260z6 una respuesta que salió sola y fue marcada / corregida: ESA misma respuesta no vuelve a salir sola (aunque ya haya quedado lejos)
-    if (c.sugStatus === 'corrected' && (cbu || _sameAnswer(draft, c.sugDraft))) return null;
+    // Solo la marca MANUAL: la corrección automática sigue contando dentro de la ventana, como antes (se cura sola).
+    if (c.sugStatus === 'corrected' && c.sugText === MARK_BAD && (cbu || _sameAnswer(draft, c.sugDraft))) return null;
     if (++seen > MASTER_WINDOW) continue;
     if (c.sugStatus !== 'sent') { neg++; continue; }
     if (!cbu) {
@@ -1192,6 +1200,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
+  MARK_BAD, markedBad,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

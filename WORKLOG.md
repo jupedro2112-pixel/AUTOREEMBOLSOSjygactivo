@@ -8263,3 +8263,15 @@ Pedido del owner: "las que conteste automático, que se pueda marcar si está ma
 - El owner preguntó por qué la tilde "conteste SOLA" apagada: era solo hasta cerrar las auditorías; la idea es prenderla.
 - Tests 354 OK.
 
+## #260z7 — correcciones de la auditoría del botón "Estuvo mal" (2026-12-24)
+
+- **Modo RESPONDER:** la marca ahora frena de verdad (`supportBot.markedBad`): una aprendida literal marcada no sale, y si la IA
+  va a dar la misma respuesta marcada, pasa a una persona sin escribirle al cliente.
+- El bloqueo "para siempre" vale SOLO para la marca manual (`sugText === MARK_BAD`); la corrección automática vuelve a contar
+  dentro de la ventana de 8 (se cura sola). Las "contestó sola" con mala reacción viejas ya no suman fuera de la ventana.
+- Las marcadas se traen todas en `_sbCases` (hasta 500, mientras vivan en el registro: 30 días), aunque queden fuera de las 1500.
+- La marca guarda `sugDraft` en la misma escritura; ya no pisa `agentName` / `agentAt`.
+- Panel: la barra "contestó sola" aparece EN VIVO (evento `sb_solo`); con la función apagada no consulta por cada chat. SW v144.
+- Sin "desmarcar" todavía (un clic equivocado bloquea esa respuesta hasta que la fila venza).
+- Tests 357 OK.
+

@@ -9479,7 +9479,11 @@ async function _sbCases() {
   if (Date.now() - _sbCasesCache.at < 3 * 60000) return _sbCasesCache.v;
   try {
     const v = await SupportBotLog.find({ createdAt: { $gte: new Date(Date.now() - 14 * 24 * 3600 * 1000) }, $or: [{ agentAnswer: { $ne: '' } }, { sugStatus: { $in: ['sent', 'edited', 'discarded', 'ignored', 'solo', 'corrected'] } }] })
-      .sort({ createdAt: -1 }).limit(1500).select('userId question agentAnswer sugDraft sugStatus afterKind kind').maxTimeMS(8000).lean();
+      .sort({ createdAt: -1 }).limit(1500).select('messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind').maxTimeMS(8000).lean();
+    // #260z6 las MARCADAS como incorrectas se traen todas (mientras existan en el registro), aunque hayan quedado fuera de las 1500
+    const seen = new Set((v || []).map((x) => x.messageId));
+    const mk = await SupportBotLog.find({ sugStatus: 'corrected', sugText: supportBot.MARK_BAD }).sort({ createdAt: -1 }).limit(500).select('messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind').maxTimeMS(8000).lean().catch(() => []);
+    for (const x of (mk || [])) if (!seen.has(x.messageId)) v.push(x);
     _sbCasesCache = { at: Date.now(), v: v || [] };
   } catch (e) { _sbCasesCache = { at: Date.now() - 2 * 60000, v: _sbCasesCache.v }; }
   return _sbCasesCache.v;
@@ -9641,7 +9645,8 @@ async function _sbRun(userId, username, messageId) {
     }
     const upd = Object.assign({ kind }, set || {}, sg); delete upd.sugText;
     SupportBotLog.updateOne({ messageId }, { $set: upd })
-      .then(() => { if (sg.sugStatus && sg.sugStatus !== 'solo') return _sbSuggestEmit(userId, username, messageId, kind, sg, lastText, msg.timestamp); }).catch(() => {});
+      .then(() => { if (sg.sugStatus && sg.sugStatus !== 'solo') return _sbSuggestEmit(userId, username, messageId, kind, sg, lastText, msg.timestamp); })
+      .then(() => { if (set && set.sent === true && ['ai', 'learned', 'cbu'].includes(kind)) { try { io.to(`chat_${userId}`).emit('sb_solo', { id: messageId, userId, cbu: kind === 'cbu', text: kind === 'cbu' ? '' : String(set.draft || '').slice(0, 600) }); } catch (_) {} } }).catch(() => {}); // #260z6: la barra "contestó sola" aparece en vivo
     _sbStat(Object.assign({ seen: 1 }, inc || {}));
     return kind;
   };
@@ -9734,7 +9739,8 @@ async function _sbRun(userId, username, messageId) {
   // 1) Lo aprendido y aprobado POR UNA PERSONA sale literal (sin IA). Lo aprobado solo es referencia para la IA (más abajo).
   const approved = await _sbLearnedApproved();
   // (auditoría #260z4) una aprendida que afirma o promete algo de plata NO sale literal (no pasa por el freno de plata de la IA)
-  const hit = assist ? null : supportBot.bestLearned(text, approved.filter((e) => e.auto !== true && e.sensitive !== true && !supportBot.statesMoney(e.answer, text) && !supportBot.replyPromises(e.answer) && !supportBot.statesMoney(e.answer, 'me cargaron?')));
+  const casesAll = await _sbCases(); // #260z6: una respuesta marcada "estuvo mal" por un agente no vuelve a salir sola (tampoco en modo responder)
+  const hit = assist ? null : supportBot.bestLearned(text, approved.filter((e) => e.auto !== true && e.sensitive !== true && !supportBot.markedBad(text, casesAll, e.answer) && !supportBot.statesMoney(e.answer, text) && !supportBot.replyPromises(e.answer) && !supportBot.statesMoney(e.answer, 'me cargaron?')));
   if (hit) {
     let sent = false;
     if (reply) sent = await _sbSend(userId, username, hit.entry.answer, cfg, msg, { kind: 'learned', close: cfg.closeOnReply });
@@ -9793,6 +9799,10 @@ async function _sbRun(userId, username, messageId) {
   }
   if (!r.reply) return end('skipped', { reason: 'nada para contestar (un "ok" / "gracias")' }, { skipped: 1 }); // #260f: no es un error
   let sent = false;
+  if (reply && supportBot.markedBad(text, casesAll, r.reply)) {
+    await _sbHandoff(userId, username, 'la IA iba a dar una respuesta que un agente marcó como incorrecta (aprende de tu respuesta)', cfg, msg, '', { silent: true });
+    return end('unknown', { draft: r.reply, reason: 'respuesta marcada como incorrecta por un agente' }, { unknown: 1, handoffs: 1 });
+  }
   if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx });
   else { const m = await soloCheck('ai', r.reply); if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); } }
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
@@ -10027,7 +10037,7 @@ app.get('/api/admin/support-bot/suggestion/:userId', authMiddleware, adminMiddle
   try {
     if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
     const userId = String(req.params.userId || '').slice(0, 80);
-    if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, on: false, suggestion: null });
+    if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, on: false, off: true, suggestion: null });
     // #260z6 (owner 24/12): la última respuesta que la IA mandó SOLA en este chat, para poder marcarla "estuvo mal"
     const sr = await SupportBotLog.findOne(Object.assign({ userId, createdAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } }, _sbSoloRowQ())).sort({ createdAt: -1 }).select('messageId kind draft sugDraft question').lean();
     const solo = sr ? { id: sr.messageId, userId, cbu: sr.kind === 'cbu', text: String(sr.sugDraft || sr.draft || '').slice(0, 600), question: String(sr.question || '').slice(0, 200) } : null;
@@ -10054,10 +10064,12 @@ app.post('/api/admin/support-bot/solo/:id/bad', authMiddleware, adminMiddleware,
     if (!SB_SUG_ROLES.includes(req.user.role)) return res.status(403).json({ error: 'No autorizado' });
     if (!(await featureFlags.isOn('supportBot'))) return res.json({ success: true, done: false });
     const by = String(req.user.username || '').slice(0, 60);
-    const row = await SupportBotLog.findOneAndUpdate(Object.assign({ messageId: String(req.params.id || '').slice(0, 80) }, _sbSoloRowQ()),
-      { $set: { sugStatus: 'corrected', sugBy: by, agentName: by, agentAt: new Date(), sugText: 'marcada como incorrecta' } }).select('messageId userId username kind draft sugDraft').lean();
+    const q0 = Object.assign({ messageId: String(req.params.id || '').slice(0, 80) }, _sbSoloRowQ());
+    const pre = await SupportBotLog.findOne(q0).select('kind draft sugDraft').lean();
+    if (!pre) return res.json({ success: true, done: false });
+    const row = await SupportBotLog.findOneAndUpdate(q0,
+      { $set: { sugStatus: 'corrected', sugBy: by, sugAt: new Date(), sugText: supportBot.MARK_BAD, sugDraft: pre.kind === 'cbu' ? '' : String(pre.sugDraft || pre.draft || '').slice(0, 1200) } }).select('messageId userId username kind draft sugDraft').lean();
     if (!row) return res.json({ success: true, done: false });
-    if (!row.sugDraft && row.draft) await SupportBotLog.updateOne({ messageId: row.messageId }, { $set: { sugDraft: String(row.draft).slice(0, 1200) } }).catch(() => {});
     _sbCasesCache = { at: 0, v: _sbCasesCache.v };
     const cut = String(row.sugDraft || row.draft || '').replace(/\d(?:[ .-]?\d){9,}/g, '[cuenta]').replace(/\s+/g, ' ').trim().slice(0, 300);
     await _emitAdminOnlyChatNote(row.userId, row.username, `👎 ${by} marcó como INCORRECTA la respuesta que la IA mandó sola${row.kind === 'cbu' ? ' (mandar los datos para cargar)' : ': «' + cut + '»'}. Ese tipo de pregunta vuelve a pedir confirmación.`).catch(() => {});

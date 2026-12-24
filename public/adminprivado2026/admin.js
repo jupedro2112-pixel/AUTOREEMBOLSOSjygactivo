@@ -1142,6 +1142,7 @@ function initSocket() {
     });
     socket.on('sb_suggestion', (d) => { try { sbSuggestShow(d); } catch (_) {} }); // #260k
     socket.on('sb_suggestion_done', (d) => { try { sbSuggestOnDone(d); } catch (_) {} }); // #260m
+    socket.on('sb_solo', (d) => { try { if (d && d.userId === selectedUserId) _sbSoloShow(d); } catch (_) {} }); // #260z6
     
     // MESSAGE SENT CONFIRMATION
     socket.on('message_sent', (data) => {
@@ -18516,10 +18517,11 @@ function sbSuggestShow(s) {
 async function sbSuggestLoad(userId) {
     sbSuggestHide(); _sbSoloShow(null);
     if (_sbSugCloseTimer) { clearTimeout(_sbSugCloseTimer); _sbSugCloseTimer = null; } // cambió de chat: no se cierra nada
-    if (!userId) return;
+    if (!userId || Date.now() < _sbSugOffUntil) return;
     try {
         const r = await fetch(`${API_URL}/api/admin/support-bot/suggestion/${encodeURIComponent(userId)}`, { headers: { 'Authorization': `Bearer ${currentToken}` } });
         const j = r.ok ? await r.json() : null;
+        if (j && j.off) { _sbSugOffUntil = Date.now() + 5 * 60 * 1000; return; } // función apagada: no vuelve a preguntar por 5 minutos
         if (j && j.solo && userId === selectedUserId) _sbSoloShow(j.solo);
         if (!j || !j.on) return;
         if (j.suggestion && userId === selectedUserId) sbSuggestShow(j.suggestion);
@@ -18534,7 +18536,7 @@ function _sbSoloShow(x) {
     b.style.display = _sbSolo ? '' : 'none';
 }
 async function _sbSoloMark(id) {
-    if (!id || !confirm('¿Marcar esta respuesta de la IA como INCORRECTA?\n\nQueda anotado: ese tipo de pregunta vuelve a pedirle confirmación a un agente y esa respuesta no vuelve a salir sola.')) return false;
+    if (!id || !confirm('¿Marcar esta respuesta de la IA como INCORRECTA?\n\nQueda anotado: esa respuesta no vuelve a salir sola para ese tipo de pregunta (la contesta un agente y la IA aprende de eso).')) return false;
     try {
         const r = await fetch(`${API_URL}/api/admin/support-bot/solo/${encodeURIComponent(id)}/bad`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentToken}` }, body: '{}' });
         const j = r.ok ? await r.json() : null;

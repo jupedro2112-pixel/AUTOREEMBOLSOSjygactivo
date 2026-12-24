@@ -407,7 +407,7 @@ const tick = () => new Promise((r) => setTimeout(r, 15));
     const au = srv.slice(srv.indexOf('async function hgcashAutoCarga('), srv.indexOf("_sh = await _sharedClaim(movement, user, assign ? 'asignada'"));
     const iMu = au.indexOf("select('manualChargeAt manualChargeAmount')");
     t('#262c TODA carga automática (no la asignada por un cajero) relee la marca pegada a la plataforma: con una manual en curso del mismo monto NO carga, queda para revisión vinculada al cliente, con nota interna', iMu > 0 && /if \(!assign\) \{\s*const mu = await User\.findOne/.test(au) && /\(known \? 10 : 3\) \* 60 \* 1000/.test(au) && /matchStatus: 'needs_review', claimingAt: null, matchedUserId: user\.id/.test(au.slice(iMu)) && /_emitAdminOnlyChatNote/.test(au.slice(iMu)) && /chargeError: `AMBIGUO: un cajero estaba cargando a mano/.test(au.slice(iMu)));
-    t('#262d la marca se borra cuando la carga manual quedó VINCULADA a su transferencia (elegida o encontrada): otra transferencia real del mismo monto se carga sola', /if \(_bankClaimed\) await _mkClear\(\);/.test(dep) && /if \(_cm && _cm\.movementId\) \{\s*await _mkClear\(\);/.test(dep));
+    t('#262d la marca se borra cuando la carga manual quedó VINCULADA a su transferencia (elegida o encontrada): otra transferencia real del mismo monto se carga sola', /if \(_bankClaimed\) await _mkClear\(\);/.test(dep) && /if \(_cm && _cm\.movementId\) \{\s*if \(_preWasClean\) await _mkClear\(\);/.test(dep) && /_preClaim\.target\.matchStatus === 'pending' && !_preClaim\.target\.chargeError/.test(dep) && /const _dn1 = _preClean\(\) \? null :/.test(dep));
   }
   console.log(`\n${ok} OK, ${fail} fallas`); process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

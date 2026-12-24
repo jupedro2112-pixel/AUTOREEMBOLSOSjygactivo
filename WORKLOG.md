@@ -8414,3 +8414,18 @@ primer filtro y se agrega un control que no depende de ellas.
 - Tests 379 OK. **Ningún control con IA está medido contra la IA real**: antes de prender la tilde o pasar a RESPONDER conviene
   mirar unos días el registro (`moneyBy`) en PROPONER.
 
+## #262e — la marca solo se suelta con una transferencia LIMPIA (auditoría del #262d) (2026-12-24)
+
+La auditoría EJECUTÓ la ruta y encontró que el #262d reabría una doble carga: si al cliente le había quedado una transferencia
+vieja del mismo monto en revisión (plata ya cargada), una carga manual sin transferencia elegida la reservaba "por monto", se
+borraba la marca por "vinculada", y la transferencia nueva se cargaba sola (2 cargas). Lo mismo salteaba el aviso "ya se cargó sola".
+- `_preClean()`: lo reservado cuenta solo si estaba `pending` y sin `chargeError`. La marca se borra al final SOLO en ese caso
+  (o con transferencia ELEGIDA por el cajero); si lo vinculado era una vieja en revisión / con error, o se encontró tarde, la
+  marca dura sus 3 min. El aviso "YA le cargó SOLO" solo se saltea con una reservada limpia.
+- Costo conocido: una segunda transferencia real del mismo monto dentro de 3 min, cuando la primera manual se vinculó a una vieja
+  en revisión, queda para revisión.
+- Para decidir con el owner (preexistentes): las transferencias frenadas que nadie cierra quedan como candidatas "por monto" sin
+  tope de antigüedad; en hgcash, un segundo aviso de la MISMA transferencia con otro id tras una carga manual vinculada puede
+  cargarse (la manual no deja `HgcashCharge`).
+- Tests `test-shared-ledger.js` 168 OK (de texto; los casos los ejecutó el auditor).
+

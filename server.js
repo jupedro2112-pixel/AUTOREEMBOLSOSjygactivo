@@ -14712,6 +14712,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   let _preClaim = null, _platSent = false, _credited = false, _depTxIdOut = null, _depUser = null, _shDep = null, _shNotThis = []; // _sh*: #251
   // #262c marca "carga manual EN CURSO" de esta carga (fecha exacta + usuario): se borra SOLO la propia y solo si la carga seguro no salió
   let _mk = null, _mkUid = null;
+  // #262e ¿lo que esta carga reservó era una transferencia LIMPIA (recién llegada, sin frenos)? Una vieja en revisión / con error
+  // no prueba nada: su plata pudo haberse cargado ya, y la transferencia de ESTA carga puede estar por llegar.
+  const _preClean = () => !!(_preClaim && _preClaim.target && _preClaim.target.matchStatus === 'pending' && !_preClaim.target.chargeError);
   const _mkClear = () => (_mk && _mkUid) ? User.updateOne({ id: _mkUid, manualChargeAt: _mk }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {}) : Promise.resolve();
   try {
     let { userId, username, amount, bonus = 0, description } = req.body; // `bonus` puede pisarse con el bono de LOTE automático (#149)
@@ -14839,7 +14842,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         }
         // #262c la automática YA TERMINÓ hace instantes (el cajero no llegó a ver la nota): mismo aviso interno, con forzar.
         const _dn = await BankMovement.find({ direction: 'Inbound', matchStatus: 'auto_charged', matchedUserId: user.id, chargedAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount chargedAt').limit(20).lean();
-        const _dn1 = _preClaim ? null : _dn.find((x) => _amountsEqual(x.amount, parseFloat(amount))); // si esta carga reservó OTRA transferencia del cliente, es otra plata: no avisa
+        const _dn1 = _preClean() ? null : _dn.find((x) => _amountsEqual(x.amount, parseFloat(amount))); // si esta carga reservó OTRA transferencia LIMPIA del cliente, es otra plata: no avisa (una vieja en revisión no cuenta, #262e)
         if (_dn1) {
           await _mkClear();
           if (_preClaim) { await _sharedRelease(_shDep).catch(() => {}); await _preRelease(); _preClaim = null; }
@@ -14849,6 +14852,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       } catch (e) { logger.warn(`[deposit] no pudo mirar las cargas automáticas en curso: ${e.message}`); }
     }
 
+    const _preWasClean = _preClean(); // se mira ANTES de acreditar (después `_preClaim.target` sigue siendo el documento previo, pero queda explícito)
     _platSent = true;
     const result = await plat.depositToUser(user.username, parseFloat(amount), description, user.jugayganaUserId || null);
 
@@ -15426,7 +15430,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
           }
           const _cm = await BankMovement.findOne({ transactionId: _depositTxId }).select('movementId').lean();
           if (_cm && _cm.movementId) {
-            await _mkClear(); // #262d: esta carga manual YA quedó vinculada a SU transferencia: otra transferencia real del mismo monto puede cargarse sola
+            if (_preWasClean) await _mkClear(); // #262d/#262e: vinculada a una transferencia LIMPIA ⇒ otra real del mismo monto puede cargarse sola. Si lo vinculado era una vieja en revisión (o se encontró tarde), la marca se queda sus 3 min.
             await Transaction.updateOne({ id: _depositTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
             if (_dcDepAcct) _dniCbuUsageTouch(); // #244: vinculada a un banco con API ⇒ deja de contar para el tope del especial
           }

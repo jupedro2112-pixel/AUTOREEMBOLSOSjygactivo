@@ -208,6 +208,7 @@ function moneyLines(m) {
   const L = [];
   for (const d of (m.deposits || [])) L.push(`- Carga de ${_pesos(d.amount)}: ACREDITADA ${agoText(d.min)}.`);
   for (const c of (m.receipts || [])) L.push(`- Comprobante${c.amount ? ' de ' + _pesos(c.amount) : ''} que mandó ${agoText(c.min)}: ESPERANDO acreditación (todavía no entró; lo revisa el equipo).`);
+  if (m.unmatched) L.push('- OJO: en la última hora mandó MÁS comprobantes que cargas se le acreditaron: puede haber una transferencia sin acreditar. Si reclama una carga, handoff.');
   if (m.imageWaiting) L.push('- Mandó una imagen hace poco y después de eso NO figura ninguna carga acreditada: si es un comprobante, todavía no entró.');
   for (const p of (m.payouts || [])) L.push(`- Retiro de ${_pesos(p.amount)} pedido ${agoText(p.min)}: ${PAYOUT_TXT[p.status] || 'en revisión'}${p.status === 'paid' && p.paidMin != null ? ' ' + agoText(p.paidMin) : ''}.`);
   return L;
@@ -215,15 +216,22 @@ function moneyLines(m) {
 // ¿La respuesta afirma que algo ya entró / ya se pagó? Solo vale si los datos lo respaldan: tiene que haber una carga acreditada
 // (o un retiro pagado) y todo monto que nombre tiene que ser uno de esos.
 const FUTURE_PROMISE_RE = /\b(ya|ahora|enseguida|hoy|ahi) te (lo |la |los )?(cargo|acredito|pago|transfiero|devuelvo|regalo|cargan|acreditan|pagan)\b|\bte (lo |la |los )(cargo|acredito|pago|transfiero|devuelvo|regalo) (ya|ahora|enseguida)|\bya te (entra|impacta)\b|\b(enseguida|hoy|ahora) te (lo |la )?(cargan|acreditan|pagan)|\ben (unos|un par de|\d+) ?(min\w*|horas?|hs)\b.{0,25}(te (lo|la|llega|entra)|lo tenes|la tenes)|\bte vamos a (pagar|cargar|acreditar|dar|regalar)/;
+// (auditoría #260t) ¿La respuesta AFIRMA algo sobre el estado de la plata ("ya figura acreditada", "entró", "ya salió", "pagado")?
+// Toda frase así pasa por `stateBacked`, no solo las que ya frenaba `replyPromises`.
+const STATES_MONEY_RE = /acreditad|cargad|pagad|transferid|depositad|\b(entro|impacto|salio|ingreso)\b|ya (la|lo|los) tenes|se (te )?(acredito|cargo|pago|transfirio)\b/;
+function statesMoney(reply) { return STATES_MONEY_RE.test(_norm(reply)); }
 function stateBacked(reply, user) {
   const m = user && user.money; if (!m) return false;
   const t = _norm(reply);
   if (FUTURE_PROMISE_RE.test(t)) return false;
   const paid = (m.payouts || []).filter((p) => p.status === 'paid'), deps = m.deposits || [];
-  const saysPaid = /pagad|se (te )?pago\b/.test(t), saysDep = /acreditad|cargad|\b(entro|impacto)\b|se (te )?(acredito|cargo)\b/.test(t);
+  const saysPaid = /pagad|transferid|\bsalio\b|se (te )?(pago|transfirio)\b/.test(t), saysDep = /acreditad|cargad|depositad|\b(entro|impacto|ingreso)\b|ya (la|lo|los) tenes|se (te )?(acredito|cargo)\b/.test(t);
   if ((saysPaid && !paid.length) || (saysDep && !deps.length) || (!saysPaid && !saysDep)) return false;
   const ok = new Set(deps.concat(paid).map((x) => Math.round(Number(x.amount) || 0)));
-  const nums = (String(reply).match(/\$\s?\d[\d.]*/g) || []).map((x) => Number(x.replace(/[^\d]/g, '')));
+  // todo monto que nombre (con o sin "$", "5 mil") tiene que ser el de una carga acreditada o un retiro pagado
+  const nums = [];
+  for (const x of (t.match(/\d+(?:[.,]\d+)? ?mil\b/g) || [])) nums.push(Math.round(parseFloat(x.replace(',', '.')) * 1000));
+  for (const x of (String(reply).replace(/\d+(?:[.,]\d+)? ?mil\b/gi, ' ').match(/\$\s?\d[\d.]*(?:,\d{1,2})?|\b\d{1,3}(?:\.\d{3})+\b|\b\d{4,}\b/g) || [])) nums.push(Number(x.replace(/,\d{1,2}$/, '').replace(/[^\d]/g, '')));
   return nums.every((n) => ok.has(n));
 }
 
@@ -324,19 +332,32 @@ const CBU_SHORT_WORDS = new Set('cbu cvu alias el la los un me por favor porfa p
 // reclamo). Vale también cuando es la IA la que pide mandarlo (`send_cbu`).
 function cbuBlocked(text) {
   const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
-  return CBU_BLOCK_RE.test(t) || isHardComplaint(text);
+  if (isHardComplaint(text) && !CBU_LOAD_INTENT_RE.test(t)) return true;
+  if (!CBU_BLOCK_RE.test(t)) return false;
+  // (auditoría) "quiero cargar y me dan el bono?" / "cargo 5000 con el regalo" SÍ piden los datos: solo frena el que pide que le
+  // carguen el regalo, o habla de un retiro / de su propia cuenta.
+  return !(CBU_LOAD_INTENT_RE.test(t) && !CBU_HARD_BLOCK_RE.test(t) && !/\b(cargame|carguenme|cargenme|acreditame|me (lo|la|los) (cargas|cargan|acreditas|acreditan))\b/.test(t));
 }
+const CBU_LOAD_INTENT_RE = /\b(quiero|kiero|quisiera|voy a|necesito|para) (cargar|depositar|hacer una carga|transferir)\b|\bcargo \d|\b(pasa|pasame|mandame|dame) (el |los )?(cbu|cvu|alias|datos)\b/;
+const CBU_HARD_BLOCK_RE = /retir|cobr|\bpag(an|uen|ame|aron)\b|premio|\bgan(e|o|aste)\b|me (toco|salio)|\b(mi|mis|te paso|este es|aca va)\b.{0,14}\b(cbu|cvu|alias)\b|\d{10,}/;
 // #260t Cuando es la IA la que pide mandar el CBU: lo que escribió el cliente tiene que hablar de cargar / transferir / la cuenta.
 // ("Por favor", "Mail mail", "dale" no piden nada: en el video el bot mandaba el CBU igual.)
-function cbuAskLike(text) { return /\b(cbu|cvu|alias|carg\w*|recarg\w*|deposit\w*|tra?n?sf\w*|datos|cuenta|fichas?)\b/.test(_norm(text)); }
+function cbuAskLike(text) { return /\b(cbu|cvu|alias|c[ra]{1,2}g\w*|recarg\w*|depo\w*|t[ra]{1,2}n?sf\w*|tansf\w*|datos?|cuenta|fichas?|plata|mand\w+|envi\w+|poner|pongo|meter|meto|pag\w+|jugar|mp|mercado|pasame\w*|pasalo|pasa)\b/.test(_norm(text)); }
 // ¿Por qué este mensaje NO puede marcarse "fuera de tema"? 'ack' = un gracias / ok (no se contesta nada); 'person' = lo ve una persona.
 const ACK_WORDS = new Set('gracias grasias muchas muchisimas mil ok oka okey okay okis dale listo bueno buenisimo perfecto genial joya barbaro excelente si sii bien todo de nada igualmente saludos chau abrazo bendiciones vale ya esta entendido'.split(' '));
 const MONEY_WORDS_RE = /carg|retir|bono|bonus|premio|regal|plata|saldo|fichas?|tra?n?sf|comprobante|\b(cbu|cvu|alias)\b|pag(o|a|ar|ame|aron|uen)\b|deposit|reembols|ruleta|fueguito|cuenta|usuario|clave|contrasen/;
-function ignoreNotAllowed(text) {
+const ANGRY_RE = /mierda|put[oa]s?\b|concha|cag[oa]\b|cagaron|porqueria|basura|chorr|ladron|estaf|verguenza|nunca mas|no (me )?sirve|pesim|desastre|malisim|asco|mentiros|trucho|trampa|perdi\b|perdiendo/;
+const _dedup = (w) => w.replace(/(.)\1+/g, '$1');
+const ACK_SET = new Set([...ACK_WORDS, 'genia', 'genio', 'capo', 'capa', 'crack', 'idolo', 'idola', 'amigo', 'amiga', 'gracia', 'graciass', 'reina', 'rey', 'querida', 'querido', 'lindo', 'linda', 'sos', 'un', 'una', 'te', 'agradezco', 'por', 'la', 'ayuda', 'atencion'].map(_dedup));
+function ignoreNotAllowed(text, agentName) {
   const t = _norm(text).replace(/[^a-z0-9ñ? ]/g, ' ').replace(/\s+/g, ' ').trim();
   const w = t.replace(/\?/g, ' ').split(' ').filter(Boolean);
-  if (w.length && w.length <= 6 && w.every((x) => ACK_WORDS.has(x))) return 'ack';
-  if (!w.length || w.length <= 4 || /\?/.test(t) || isComplaint(text) || MONEY_WORDS_RE.test(t)) return 'person';
+  const names = new Set(_norm(agentName).split(/\s+/).filter((x) => x.length > 1));
+  // un cliente enojado o que insulta nunca es "fuera de tema": lo ve una persona (aunque no nombre plata)
+  if (ANGRY_RE.test(t) || isComplaint(text)) return 'person';
+  if (w.length && w.length <= 7 && /graci|^ok+(a|ey|is)?$|^dale+$|^listo+$|perfecto|genial|joya|buenisimo/.test(t) && w.every((x) => ACK_SET.has(_dedup(x)) || names.has(x))) return 'ack';
+  if (w.length && w.length <= 6 && w.every((x) => ACK_SET.has(_dedup(x)))) return 'ack';
+  if (!w.length || w.length <= 4 || /\?/.test(t) || MONEY_WORDS_RE.test(t)) return 'person';
   return '';
 }
 // Más angosta que WANTS_CBU_NO_RE (esa es para el atajo sin IA): un "no", un monto o "mercado pago" no frenan un pedido normal.
@@ -426,7 +447,7 @@ async function generateReply(p) {
   const ctext = p.clientText != null ? String(p.clientText) : String(msgs[msgs.length - 1].content || '').replace(/\[cliente\]/g, ' ');
   let ack = false;
   if (ignore) {
-    const why = ignoreNotAllowed(ctext);
+    const why = ignoreNotAllowed(ctext, p.agentName);
     if (why === 'ack') { ignore = false; ack = true; }
     else if (why) { ignore = false; handoff = true; handoffReason0 = 'Mensaje corto o de un cliente molesto: lo sigue una persona (no es "fuera de tema").'; }
   }
@@ -437,7 +458,7 @@ async function generateReply(p) {
   // Cinturón: una respuesta con un link, un CBU o un teléfono no sale nunca ⇒ la sigue una persona.
   if (reply && !textIsSafe(reply)) { reply = ''; handoff = true; handoffReason = 'La respuesta de la IA traía un número largo o un link (no se envió).'; }
   // #260f: una respuesta que promete una carga / un pago o dice que "ya está" no sale ⇒ persona, con la frase fija.
-  if (reply && replyPromises(reply) && !stateBacked(reply, p.user)) { reply = ''; handoff = true; handoffReason = handoffReason || 'La respuesta de la IA prometía una carga o un pago (no se envió).'; }
+  if (reply && (replyPromises(reply) || statesMoney(reply)) && !stateBacked(reply, p.user)) { reply = ''; handoff = true; handoffReason = handoffReason || 'La respuesta de la IA prometía una carga o un pago (no se envió).'; }
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
@@ -537,10 +558,15 @@ async function judgeLearned(p) {
 const MANUAL_MAX_GENERAL = 70, MANUAL_MAX_SENS = 30, MANUAL_LINE_MAX = 280;
 // (auditoría #260s) Una línea que DICE una cuenta, un titular, una clave u otro canal no entra, aunque no lleve dos puntos ni números.
 // "Si pide otro CBU: el equipo le pasa otra cuenta" sí entra (habla de la cuenta, no la dice).
-const MANUAL_LINE_BAD_RE = /\b(titular|alias|cbu|cvu)\b\s*[:=]|\ba nombre de\b|\b(alias|cbu|cvu|titular)\b.{0,20}\b(es|son)\b|\b(clave|contrasen\w*|password|usuario)\b.{0,25}(\b(es|son)\b|[:=])|\b(instagram|insta|ig|facebook|face|tiktok|telegram|whats\w*|wasap\w*|wsp|wpp|mail|correo|gmail|hotmail)\b|mercado ?pago/i;
-// Sobre el texto ORIGINAL: la palabra de cuenta seguida de algo que parece un identificador (mayúsculas, dígitos) o un nombre propio.
-const MANUAL_LINE_ID_RE = /\b(alias|cbu|cvu)\b\s+(?:nuevo\s+|actual\s+|es\s+)*(?=[A-Za-z0-9._-]*[A-Z0-9])[A-Za-z0-9._-]{4,}|\btitular\b\s+(?:es\s+)?[A-ZÁÉÍÓÚÑ]/i;
-const _manualIdHit = (t) => { const m = String(t).match(new RegExp(MANUAL_LINE_ID_RE.source, 'g')) || []; return m.some((x) => /\b(alias|cbu|cvu)\b\s+(?:nuevo\s+|actual\s+|es\s+)*[A-Za-z0-9._-]*[A-Z0-9]/.test(x.replace(/^(alias|cbu|cvu)/i, (w) => w.toLowerCase())) || /titular\s+(?:es\s+)?[A-ZÁÉÍÓÚÑ]/.test(x.replace(/^titular/i, 'titular'))); };
+const MANUAL_LINE_BAD_RE = /\b(titular|alias|cbu|cvu)\b\s*[:=]|\ba nombre de\b|\b(alias|cbu|cvu|titular)\b.{0,20}\b(es|son)\b|\b(clave|contrasen\w*|password|usuario)\b.{0,25}(\b(es|son)\b|[:=])|\b(instagram|insta|ig|facebook|face|tiktok|telegram|whats\w*|wasap\w*|wsp|wpp|mail|correo|gmail|hotmail)\b|mercado ?pago|\bcuenta\b.{0,25}\b(es|son)\b|caja de ahorro/i;
+// Después de "alias / cbu / cvu / titular" solo puede venir una palabra común: cualquier otra cosa es un identificador o un nombre.
+const _MANUAL_AFTER_OK = new Set('porque para de del que y o u se le les lo no nuevo nueva actual vigente si cuando al a el la los las por en con otro otra distinto distinta diferente oficial correcto mismo misma tiene debe puede cambia cambio especial'.split(' '));
+const _manualIdHit = (t) => {
+  const n = _norm(t).replace(/[^a-z0-9ñ._ -]/g, ' ');
+  const re = /\b(alias|cbu|cvu|titular)\b\s+([^\s]+)/g; let m;
+  while ((m = re.exec(n))) { if (!_MANUAL_AFTER_OK.has(m[2].replace(/[.,;:]+$/, ''))) return true; }
+  return /\b(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{6,}\b/.test(n); // una mezcla de letras y números (un alias, una clave)
+};
 // Reclamos y plata: que una línea sea `sensitive` lo decide el CÓDIGO, no la IA (en modo responder esa parte no viaja).
 const MANUAL_SENS_RE = /reclam|no (le |te |me )?(entr|lleg|aparec|acredit|impact|pag|figur)|demor|rechaz|no (le |lo |la )?deja|bloque|estaf|devol|devuelv/;
 function manualIsSensitive(text) { return isComplaint(text) || MANUAL_SENS_RE.test(_norm(text)); }
@@ -556,7 +582,7 @@ function manualClean(lines, max) {
   return out;
 }
 // Entrada: una respuesta que nombra una cuenta (aunque sea sin el dato) llega tapada entera; la señal "le pasó una cuenta" se conserva.
-const MANUAL_ACCOUNT_RE = /\d(?:[ .-]?\d){9,}|\b(alias|titular|cbu|cvu|a nombre de)\b|mercado ?pago/i;
+const MANUAL_ACCOUNT_RE = /\d(?:[ .-]?\d){9,}|\b(alias|titular|cbu|cvu|a nombre de|caja de ahorro)\b|mercado ?pago|\b(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{6,}\b/i;
 // Lo que escribió un cliente (o propuso el bot) viaja en UNA línea con separadores: sin `|` ni nada que imite las etiquetas.
 const _manualIn = (t, n) => String(t || '').replace(/[<>|]/g, ' ').replace(/agente\s+contest\w*|asistente\s+habr\w*|\bcliente\s*:/gi, '…').replace(/\s+/g, ' ').trim().slice(0, n);
 /** Lo que dijo el agente, como lo ve la IA que arma el manual: una respuesta con una cuenta va tapada entera. */
@@ -619,9 +645,8 @@ function manualApply(items, ops, rows, now) {
   };
   const add = (it, e) => { it.clients = [...new Set(it.clients.concat([...e.c.keys()]))].slice(-40); it.agents = [...new Set(it.agents.concat([...e.a]))].slice(-10); it.recent = _pairs(it.recent.concat([...e.c.entries()]), 40); it.last = Math.max(it.last, e.last); if (!it.first) it.first = e.first; };
   for (const o of ((ops && ops.confirm) || [])) { const it = o && byId.get(String(o.id)); if (!it) continue; const e = ev(o.talks, it.text); if (e.c.size) add(it, e); }
-  // Una contradicción no necesita parecerse al dato (el agente dice OTRA cosa). Se ACUMULA entre pasadas, y un dato discutido pasa a
-  // ser temporal: si nadie lo vuelve a confirmar, vence en pocos días.
-  for (const o of ((ops && ops.contradict) || [])) { const it = o && byId.get(String(o.id)); if (!it) continue; const e = ev(o.talks, null); if (!e.c.size) continue; it.against = _pairs(it.against.concat([...e.c.entries()]), 20); it.temp = true; }
+  // Una contradicción no necesita parecerse al dato (el agente dice OTRA cosa). Se ACUMULA entre pasadas (7 días).
+  for (const o of ((ops && ops.contradict) || [])) { const it = o && byId.get(String(o.id)); if (!it) continue; const e = ev(o.talks, null); if (!e.c.size) continue; it.against = _pairs(it.against.concat([...e.c.entries()]), 20); }
   const lim = now - MANUAL_AGAINST_DAYS * _DAY;
   let out = list.filter((it) => {
     const ag = it.against.filter((x) => x[1] >= lim); if (ag.length < 2) return true;
@@ -788,6 +813,6 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, ignoreNotAllowed, moneyLines, agoText, stateBacked, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
+  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

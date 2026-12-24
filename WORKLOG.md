@@ -8008,3 +8008,25 @@ Owner: "sí, hacé lo pendiente: que el bot pueda ver si una carga entró o un r
   pagado: último día) y el pedido aclara que no confunda cargas y que no nombre cargas anteriores si el cliente no reclama por plata.
 - Tests 247 OK. Sin auditoría independiente del #260t / #260u.
 
+## #260v — auditoría independiente del #260t / #260u: 13 hallazgos corregidos (2026-12-24)
+
+Pedida por el owner. Lo grave y lo importante:
+1. **GRAVE:** el freno "solo afirma si los datos lo respaldan" se aplicaba solo a las frases que ya cazaba `replyPromises`; "ya figura
+   acreditada", "entró hace 10 minutos", "ya salió", "figura pagado" salían SIN ningún dato detrás (incluido el ejemplo del propio
+   pedido). Ahora toda frase que afirma algo de plata (`statesMoney`) pasa por `stateBacked`, que además compara montos con o sin
+   "$" y "5 mil". Sin dato ⇒ no sale ⇒ persona.
+2. Dos transferencias con dos comprobantes y una sola acreditada: el segundo quedaba invisible y el bot podía decir "ya entró".
+   Ahora, si en la última hora hay más comprobantes que cargas acreditadas (`money.unmatched`), no hay excepción ⇒ persona.
+3. Una devolución de retiro rechazado (`Transaction` deposit con `metadata.source:'payout_refund'`) figuraba como "carga
+   acreditada": excluida de las tres lecturas.
+4. La excepción de RESPONDER dejaba pasar reclamos de premio / fueguito / reembolso / ruleta (y con tilde no frenaba "gané",
+   "robó"): ahora normaliza, excluye todo eso + "la otra" / "menos" / "falta", y exige que reclame por ESO (carga fresca solo si
+   habla de una carga; retiro pagado solo si habla de un retiro). Ya no agrega la nota "puede ser un reclamo" (`stateEx`).
+- Además: cuentas con mayúsculas / minúsculas / letras+números ya no entran al manual; un retiro descartado (`paidVia:'dismissed'`)
+  no se informa como "rechazado"; `cbuAskLike` acepta pedidos mal escritos ("kiero cragar", "a donde te mando la plata",
+  "pasamelo"); el que QUIERE CARGAR y nombra un bono recibe el CBU (solo se frena el que pide que le carguen el regalo); un cliente
+  que insulta va siempre a una persona y "gracias genia" cuenta como un gracias; fuera de tema sin frase ⇒ nota a una persona (no
+  gasta IA en cada mensaje); una sola contradicción ya no vuelve temporal un dato.
+- Sin corregir (anotado): "sí por favor" como respuesta a un ofrecimiento del bot no manda el CBU (lo ve una persona).
+- Tests 260 OK. Estas correcciones NO tuvieron una segunda auditoría. Seguir en PROPONER.
+

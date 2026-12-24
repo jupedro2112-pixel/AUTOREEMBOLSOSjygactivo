@@ -1962,3 +1962,8 @@ recibe `clientText` (lo que escribió el cliente, junto) para `ignoreNotAllowed`
 **#260u.** No existe más el silencio del bot (`ChatStatus.sbMuteUntil` y `cfg.muteHours` quedan sin uso). `moneyFresh` = carga
 acreditada en los últimos 30 min o retiro pagado en el último día.
 
+**#260v.** `generateReply`: `(replyPromises(reply) || statesMoney(reply)) && !stateBacked(reply, user)` ⇒ la respuesta no sale
+(persona). `uf` suma `depFresh` / `payFresh` y `money.unmatched` (más comprobantes que cargas en la última hora). La excepción de
+`_sbRun` usa `stateEx` (no `soft`) y exige tema: `depFresh` + habla de carga, o `payFresh` + habla de retiro, sin palabras de
+premio / bono / "otra". Las lecturas de `Transaction` deposit del bot excluyen `metadata.source:'payout_refund'`.
+

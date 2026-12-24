@@ -179,8 +179,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
       findOneAndUpdate: (q, u) => chain(() => { const lim = q.$or[2].sbHandoffAt.$lt; if (S.cs.sbHandoffAt && S.cs.sbHandoffAt >= lim) return null; Object.assign(S.cs, u.$set); return S.cs; })
     },
     User: { findOne: () => chain(() => S.user) },
-    Transaction: { countDocuments: async () => 0, findOne: () => chain(() => null), find: () => chain(() => { if (S.moneyDown) throw new Error('db'); return S.deps || []; }), exists: async () => !!S.depAfter },
-    Comprobante: { countDocuments: async () => S.pendingReceipts || 0, find: () => chain(() => S.recs || []) },
+    Transaction: { countDocuments: async (q) => (q.timestamp ? (S.depHour != null ? S.depHour : (S.deps || []).length) : 0), findOne: () => chain(() => null), find: () => chain(() => { if (S.moneyDown) throw new Error('db'); return S.deps || []; }), exists: async () => !!S.depAfter },
+    Comprobante: { countDocuments: async (q) => (q.status === 'unique' ? (S.recHour || 0) : (S.pendingReceipts || 0)), find: () => chain(() => S.recs || []) },
     PendingPayout: { find: (q) => { if (!q.status) return chain(() => S.pays || []); S.cleanQ = q; return chain(() => S.oldPayouts || []); }, updateOne: async (q, u) => { (S.cleaned = S.cleaned || []).push({ q, u }); return { modifiedCount: 1 }; }, findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout || !!(S.payout && ['pending_review', 'paying', 'failed'].includes(S.payout.status)) },
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
@@ -323,7 +323,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   res = await run({ ai: { ok: true, reply: 'Por acá te ayudo con tu cuenta 🙌', ignore: true, handoff: false } });
   t('fuera de tema ⇒ como mucho una frase de cierre; NO silencia, sin nota, chat abierto', res === 'ignore' && toClient().length === 1 && !S.cs.sbMuteUntil && S.notes.length === 0 && S.cs.status === 'open', { res, cs: S.cs });
   res = await run({ prevIgnore: true, ai: { ok: true, reply: '', ignore: true, handoff: false } });
-  t('aunque escriba fuera de tema muchas veces (spam), tampoco se lo silencia', res === 'ignore' && !S.cs.sbMuteUntil && S.notes.length === 0 && S.cs.status === 'open' && !/sbMuteUntil: new Date/.test(fnSrc));
+  t('aunque escriba fuera de tema muchas veces (spam), tampoco se lo silencia: lo ve una persona (nota interna), chat abierto', res === 'ignore' && !S.cs.sbMuteUntil && !toClient().length && S.notes.length === 1 && S.cs.status === 'open' && !/sbMuteUntil: new Date/.test(fnSrc));
 
   res = await run({ learned: [{ id: 'L1', question: 'como hago para cargar', variants: [], answer: 'Tocá CBU, transferí y mandá el comprobante.' }] });
   t('respuesta aprendida y aprobada ⇒ contesta SIN IA y cuenta el uso', res === 'learned' && S.aiCalls === 0 && toClient()[0].content.startsWith('Tocá CBU') && S.learnUpd.u.$inc.uses === 1 && S.stats.learned === 1);
@@ -572,7 +572,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   let it0 = [mItem('p1', 'Promo: 100% extra en la primera carga de cada cliente', { recent: [['a', NOW - 5 * DAY], ['b', NOW - 5 * DAY], ['c', NOW - 5 * DAY]] })];
   ap = sb.manualApply(it0, { contradict: [{ id: 'p1', talks: [1] }] }, R(1), NOW - 2 * DAY);
   const ap2 = sb.manualApply(ap.items, { contradict: [{ id: 'p1', talks: [2] }] }, R(2), NOW - DAY);
-  t('auditoría: las contradicciones se ACUMULAN entre pasadas (1 + 1 en días distintos lo tumban) y un dato discutido pasa a temporal', ap.items.length === 1 && ap.items[0].temp === true && ap2.items.length === 0 && ap2.dropped === 1, { ap, ap2 });
+  t('auditoría: las contradicciones se ACUMULAN entre pasadas (1 + 1 en días distintos lo tumban); una sola no lo cambia', ap.items.length === 1 && ap.items[0].temp === false && ap2.items.length === 0 && ap2.dropped === 1, { ap, ap2 });
   t('auditoría: que una línea sea de reclamos lo decide el código, no la IA', sb.manualItems([mItem('q1', 'Si dice que no le entró la carga: pedirle el comprobante completo', { kind: 'general' })])[0].kind === 'sensitive' && sb.manualItems([mItem('q2', 'Dato: el retiro mínimo es de $4.999', { kind: 'general' })])[0].kind === 'general');
   man({ pairs: mkPairs(300), bm: { ok: false, error: 'IA 529', transient: true } }); S.manual = Object.assign({}, keep, { ranAt: 0, fails: 2, cursor: keep.cursor - 5000 }); res = await api._sbManualRun(false);
   t('auditoría: un error pasajero de la IA (red, saturación) NO cuenta para saltear la tanda', S.manual.cursor === keep.cursor - 5000 && S.manual.fails === 2, { c: S.manual.cursor, f: S.manual.fails });
@@ -621,6 +621,47 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260t RESPONDER: el mismo reclamo sin nada acreditado ⇒ a una persona, sin IA (como siempre)', res === 'complaint' && S.aiCalls === 0);
   res = await run({ msg: mkMsg('me estafaron no me llego la carga'), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 10 * 60000) }] });
   t('#260t RESPONDER: un reclamo fuerte (estafa, premio, pide una persona) va a una persona aunque haya una carga reciente', res === 'complaint' && S.aiCalls === 0);
+
+  // auditoría del #260t / #260u
+  console.log('7) correcciones de la auditoría del #260t');
+  const noMoney = { money: { deposits: [], receipts: [], payouts: [] } };
+  const leak = [];
+  for (const fr of ['Tu carga de $8.000 ya figura acreditada.', 'Tu carga de $5.000 ya figura acreditada, entró hace 10 minutos.', 'Tu carga ya impactó, fijate el saldo.', 'Tu carga de $8.000 entró hace 10 minutos.', 'Tu retiro de $20.000 ya figura pagado.', 'Tu retiro ya fue transferido a tu cuenta.', 'El retiro ya salió, fijate en tu banco.', 'Ya lo tenés acreditado en tu saldo.', 'Todavía no figura acreditada.']) {
+    for (const u of [noMoney, { money: null }, {}]) { const o = await genR({ reply: fr }, u, 'y mi carga?'); if (!(o.ok && o.handoff && !o.reply)) leak.push(fr); }
+  }
+  t('auditoría GRAVE: sin el dato en la app, NINGUNA frase de "ya entró / ya salió / pagado" le llega al cliente', leak.length === 0, leak);
+  let hA = await genR({ reply: 'Tu carga de $8.000 ya figura acreditada.' }, { money: mnyT }, 'y mi carga?');
+  let hB = await genR({ reply: 'Tu carga de 8000 ya entró.' }, { money: mnyT }, 'y mi carga?');
+  const gC = await genR({ reply: 'Tu carga de 5 mil ya entró, fijate.' }, { money: mnyT }, 'y mi carga?');
+  const gD = await genR({ reply: 'Tu carga de $ 5.000,00 ya figura acreditada.' }, { money: mnyT }, 'y mi carga?');
+  t('auditoría: con una carga real de $5.000, nombrar OTRO monto (con o sin $) no sale; el monto correcto en cualquier formato sí', hA.handoff && !hA.reply && hB.handoff && !hB.reply && !gC.handoff && !!gC.reply && !gD.handoff && !!gD.reply, { hA, hB, gC, gD });
+  hA = await genR({ reply: 'Mandame la captura completa del comprobante y lo vemos 🙌' }, noMoney, 'como cargo?');
+  t('auditoría: una respuesta común (sin afirmar nada de plata) sigue saliendo', hA.ok && !hA.handoff && !!hA.reply);
+  res = await run({ msg: mkMsg('no me llego la carga'), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 10 * 60000) }], recHour: 2, depHour: 1 });
+  t('auditoría: mandó 2 comprobantes y se acreditó 1 ⇒ la acreditada puede no ser la que reclama ⇒ persona, sin IA', res === 'complaint' && S.aiCalls === 0, { res });
+  const exB = [];
+  for (const fr of ['gané y no me pagaron', 'me robó la plata la carga', 'no me acreditaron el fueguito', 'no me llegó el reembolso', 'me tocó el 20% y no me lo cargaron', 'me salió el 10 de la ruleta y no me lo acreditaron', 'salí sorteado y no me pagan', 'me cargaron menos', 'no me llegó la otra carga', 'no me acreditaron los 5000 del fueguito']) {
+    res = await run({ msg: mkMsg(fr), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 10 * 60000) }], pays: [{ amount: 9000, status: 'paid', createdAt: new Date(Date.now() - 2 * 3600000), paidAt: new Date(Date.now() - 3600000) }] });
+    if (!(res === 'complaint' && S.aiCalls === 0)) exB.push(fr + ' → ' + res);
+  }
+  t('auditoría: premio / fueguito / reembolso / ruleta / "la otra" / "menos" van a una persona aunque haya una carga recién acreditada', exB.length === 0, exB);
+  res = await run({ msg: mkMsg('no me llego la carga'), pays: [{ amount: 9000, status: 'paid', createdAt: new Date(Date.now() - 20 * 3600000), paidAt: new Date(Date.now() - 19 * 3600000) }] });
+  t('auditoría: reclama una CARGA y lo único reciente es un RETIRO pagado ⇒ persona (no se mezclan)', res === 'complaint' && S.aiCalls === 0, { res });
+  res = await run({ msg: mkMsg('no me llego la carga'), deps: [{ amount: 5000, timestamp: new Date(Date.now() - 10 * 60000) }] });
+  t('auditoría: la excepción no le agrega a la IA la nota de "puede ser un reclamo, pasalo"', res === 'ai' && !/puede ser un reclamo/.test(S.aiArgs.user.platformNote || ''));
+  t('auditoría: el estado de la plata saca las devoluciones de retiro y los retiros descartados', /'metadata\.source': \{ \$ne: 'payout_refund' \}/.test(fnSrc) && /paidVia !== 'dismissed'/.test(fnSrc));
+  res = await run({ msg: mkMsg('hola como va'), pays: [{ amount: 100, status: 'cancelled', paidVia: 'dismissed', createdAt: new Date() }, { amount: 200, status: 'cancelled', createdAt: new Date() }] });
+  t('auditoría: un retiro descartado no se le informa a la IA como "rechazado"', S.aiArgs.user.money.payouts.length === 1 && S.aiArgs.user.money.payouts[0].amount === 200);
+  t('auditoría: cuentas con mayúsculas / minúsculas / mezcla de letras y números no entran al manual', sb.manualClean(['El Alias PEPITOMP sigue vigente para cargar', 'ALIAS PEPITOMP vigente para todas las cargas', 'Cbu nuevo SALAVIP1 para todas las cargas', 'El Titular Juan Perez recibe las cargas', 'El alias pepitomp sigue vigente para cargar', 'La cuenta para cargar es vipcargas2026', 'La cuenta es de Maria Gomez del banco Galicia'], 70).length === 0
+    && /^\(le pasó/.test(sb.manualAgentText('transferi a vipcargas2026 y mandame el comprobante')) && sb.manualClean(['Si pide otro CBU porque no le deja transferir: el equipo le pasa otra cuenta', 'Dato: la carga mínima es de $1.500 y el retiro mínimo de $4.999'], 70).length === 2);
+  const askBad = ['a donde te mando la plata', 'pasame los dato', 'quiero poner plata', 'quiero meter 5000', 'kiero cragar', 'tansferir', 'mandame para depocitar', 'donde envio', 'como pago', 'pago por mercado pago?', 'dale pasamelo', 'pasamelo de nuevo'].filter((x) => !sb.cbuAskLike(x));
+  t('auditoría: pedidos de carga mal escritos o dichos de otra forma SÍ cuentan como pedir los datos', askBad.length === 0 && !sb.cbuAskLike('Por favor') && !sb.cbuAskLike('Mail mail'), askBad);
+  const blkBad = ['quiero cargar y me dan el bono?', 'cargo 5000 con el regalo', 'hay bono hoy? quiero cargar', 'quiero cargar para jugar a la ruleta', 'pasame el cbu para cargar'].filter((x) => sb.cbuBlocked(x));
+  const blkOk = ['Tengo un regalo de 10.000 me lo cargas', 'cargame el bono', 'quiero retirar pasame el cbu', 'quiero cargar mi cbu es 0000003100012345678901'].filter((x) => !sb.cbuBlocked(x));
+  t('auditoría: el que QUIERE CARGAR y nombra un bono recibe los datos; el que pide que le carguen el regalo, no', blkBad.length === 0 && blkOk.length === 0, { blkBad, blkOk });
+  const ang = ['sos una mierda de pagina la concha de tu madre', 'son unos hijos de puta todos ustedes', 'me cago en esta app de mierda', 'nunca mas juego aca son una porqueria esto', 'gracias pero no me sirve'].filter((x) => sb.ignoreNotAllowed(x) !== 'person');
+  const acks = ['gracias genia', 'muchas gracias sofi', 'graciass', 'okk', 'Gracias', 'dale gracias'].filter((x) => sb.ignoreNotAllowed(x, 'Sofi') !== 'ack');
+  t('auditoría: un cliente que insulta o está enojado SIEMPRE va a una persona; un "gracias genia" no molesta a nadie', ang.length === 0 && acks.length === 0, { ang, acks });
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

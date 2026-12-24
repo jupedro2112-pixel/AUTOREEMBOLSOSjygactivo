@@ -9196,7 +9196,7 @@ async function _sbUserFacts(userId, now) {
   const day = 24 * 3600 * 1000;
   // #260o "Tiene algo pendiente" = solo lo que TODAVÍA espera: un comprobante o una imagen POSTERIOR a su última carga acreditada
   // (uno ya cargado no cuenta) y un retiro sin terminar de los últimos 3 días (los viejos que nadie cerró no cuentan).
-  const lastDep = await Transaction.findOne({ userId, type: 'deposit' }).sort({ timestamp: -1 }).select('timestamp').lean();
+  const lastDep = await Transaction.findOne({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' } }).sort({ timestamp: -1 }).select('timestamp').lean();
   const lastDepTs = lastDep && lastDep.timestamp ? new Date(lastDep.timestamp).getTime() || 0 : 0;
   const [deposits, recentImage0, pendingReceipts, payout, botReplies, anyOpenPayout] = await Promise.all([
     Transaction.countDocuments({ userId, type: 'deposit' }),
@@ -9221,22 +9221,28 @@ async function _sbUserFacts(userId, now) {
   let money = null;
   try {
     const mins = (d) => Math.max(0, Math.round((now - (new Date(d).getTime() || now)) / 60000));
-    const [deps, recs, pays] = await Promise.all([
-      Transaction.find({ userId, type: 'deposit', timestamp: { $gte: new Date(now - 3 * day) } }).sort({ timestamp: -1 }).limit(3).select('amount timestamp').lean(),
+    const [deps, recs, pays, recHour, depHour] = await Promise.all([
+      Transaction.find({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(now - 3 * day) } }).sort({ timestamp: -1 }).limit(3).select('amount timestamp').lean(), // una devolución de retiro rechazado NO es una carga
       Comprobante.find({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Math.max(now - day, lastDepTs + 1)) } }).sort({ createdAt: -1 }).limit(3).select('amount createdAt').lean(),
-      PendingPayout.find({ userId, createdAt: { $gte: new Date(now - 7 * day) } }).sort({ createdAt: -1 }).limit(3).select('status amount createdAt paidAt hgSendUnknown').lean()
+      PendingPayout.find({ userId, createdAt: { $gte: new Date(now - 7 * day) } }).sort({ createdAt: -1 }).limit(3).select('status amount createdAt paidAt hgSendUnknown paidVia').lean(),
+      // (auditoría) ¿mandó MÁS comprobantes que cargas se le acreditaron en la última hora? Entonces puede haber una sin acreditar
+      // (dos transferencias seguidas): la acreditada puede no ser la que reclama.
+      Comprobante.countDocuments({ userId, isComprobante: true, status: 'unique', createdAt: { $gte: new Date(now - 3600 * 1000) } }),
+      Transaction.countDocuments({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(now - 3600 * 1000) } })
     ]);
     money = {
       deposits: (deps || []).filter((d) => Number(d.amount) > 0).map((d) => ({ amount: Number(d.amount), min: mins(d.timestamp) })),
       receipts: (recs || []).map((c) => ({ amount: Number(c.amount) || 0, min: mins(c.createdAt) })),
       // un envío sin respuesta clara del banco (#221) nunca se informa como pagado ni como rechazado
-      payouts: (pays || []).map((p) => ({ amount: Number(p.amount) || 0, min: mins(p.createdAt), status: p.hgSendUnknown === true && p.status !== 'paid' ? 'paying' : p.status, paidMin: p.status === 'paid' && p.paidAt ? mins(p.paidAt) : null })),
-      imageWaiting: !!recentImage
+      payouts: (pays || []).filter((p) => p.paidVia !== 'dismissed').map((p) => ({ amount: Number(p.amount) || 0, min: mins(p.createdAt), status: p.hgSendUnknown === true && p.status !== 'paid' ? 'paying' : p.status, paidMin: p.status === 'paid' && p.paidAt ? mins(p.paidAt) : null })),
+      imageWaiting: !!recentImage, unmatched: (Number(recHour) || 0) > (Number(depHour) || 0)
     };
   } catch (e) { money = null; logger.warn(`[support-bot] no pudo leer el estado de la plata: ${e.message}`); }
   // ¿Hay algo que YA terminó y es reciente? (una carga acreditada en los últimos 30 MINUTOS o un retiro pagado en el último día).
   // 30 min y no más: una carga de hace horas puede ser una ANTERIOR a la que reclama (transfirió de nuevo) — eso lo mira una persona.
-  const moneyFresh = !!money && (money.deposits.some((d) => d.min <= 30) || money.payouts.some((p) => p.status === 'paid' && p.paidMin != null && p.paidMin <= 1440));
+  const depFresh = !!money && !money.unmatched && money.deposits.some((d) => d.min <= 30);
+  const payFresh = !!money && money.payouts.some((p) => p.status === 'paid' && p.paidMin != null && p.paidMin <= 1440);
+  const moneyFresh = depFresh || payFresh;
   const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
   let platformNote = '';
   if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
@@ -9247,7 +9253,7 @@ async function _sbUserFacts(userId, now) {
     phoneVerified: u.phoneVerified === true, blocked: u.isBlocked === true, platformNote,
     recentImage: !!recentImage, pendingReceipts, botReplies,
     payout: payout ? `${payoutTxt[payout.status] || payout.status}, de $${Math.round(Number(payout.amount) || 0).toLocaleString('es-AR')}` : '',
-    payoutOpen: !!anyOpenPayout, money, moneyFresh
+    payoutOpen: !!anyOpenPayout, money, moneyFresh, depFresh, payFresh
   };
 }
 // La charla de las últimas 24 h como la ve el cliente (sin notas internas). Lo del bot va como "assistant"; el resto, marcado.
@@ -9572,7 +9578,7 @@ async function _sbRun(userId, username, messageId) {
 
   let cs0 = null;
   if (reply) {
-    const cs = cs0 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt sbMuteUntil').lean();
+    const cs = cs0 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
     if (!cs || cs.status !== 'open') return end('skipped', { reason: 'el chat no está en Abiertos' }, { skipped: 1 });
     // (owner 24/12: "que no silencie a nadie aunque spamee; hay que entender el enojo de la gente si pierde") — ya no existe el silencio:
     // `sbMuteUntil` no se escribe ni se mira (los que estaban silenciados vuelven a ser atendidos).
@@ -9607,7 +9613,15 @@ async function _sbRun(userId, username, messageId) {
   // #260t En RESPONDER, SOLO cuando reclama por plata ("no me llegó la carga", "¿me pagaron?") y hay una carga recién ACREDITADA o un retiro recién PAGADO (y nada
   // pendiente: lo pendiente ya salió más arriba) lo contesta la IA con ese dato. Cualquier otro reclamo sigue yendo a una persona.
   // El chat NO se cierra solo (`soft`), así un agente lo ve igual.
-  if (reply && complaint && !uf.blocked && uf.moneyFresh && !_all.some((c) => /estaf|robar|robo|chorr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgane\b|premio|bono|regal/i.test(String(c)))) { complaint = false; soft = true; }
+  // (auditoría) Tiene que reclamar por ESO: una carga recién acreditada solo sirve si habla de una carga; un retiro pagado, si habla
+  // de un retiro. Premios, bonos, fueguito, ruleta, reembolsos, "la otra", "me cargaron menos", estafa o "quiero una persona" ⇒ persona.
+  let stateEx = false;
+  if (reply && complaint && !uf.blocked && uf.moneyFresh) {
+    const tn = _all.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const bad = /estaf|rob[oae]|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta/.test(tn);
+    const aboutPay = /retir|\bpag|cobr/.test(tn), aboutDep = /carg|tra?n?sf|comprobante|deposit|acredit|fichas?|saldo/.test(tn);
+    if (!bad && ((uf.depFresh && aboutDep && !aboutPay) || (uf.payFresh && aboutPay && !aboutDep))) { complaint = false; stateEx = true; }
+  }
   const assist = cfg.mode === 'suggest' && complaint && !uf.blocked;
   const endAssist = (draft, why) => end('complaint', { reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, { complaints: 1, handoffs: 1 });
   if ((uf.blocked || complaint) && !assist) {
@@ -9675,12 +9689,13 @@ async function _sbRun(userId, username, messageId) {
     if (reply) {
       // Fuera de tema: como mucho una frase de cierre. NUNCA se silencia a nadie (owner 24/12) y el chat queda abierto.
       if (r.reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ignore', close: false });
+      else await _sbHandoff(userId, username, 'mensajes fuera de tema o repetidos: miralo vos', cfg, msg, '', { silent: true }); // (auditoría) lo ve una persona; no se lo deja sin atender
     }
     return end('ignore', { draft: r.reply, sent }, Object.assign({ ignored: 1 }, sent ? { sent: 1 } : {}));
   }
   if (!r.reply) return end('skipped', { reason: 'nada para contestar (un "ok" / "gracias")' }, { skipped: 1 }); // #260f: no es un error
   let sent = false;
-  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft });
+  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx });
   return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}));
 }
 
@@ -9692,7 +9707,7 @@ async function _sbPendingForHuman(userId, now, cs) {
   const humanTs = lastHuman ? new Date(lastHuman.timestamp).getTime() : 0;
   if (cs && cs.sbHandoffAt && new Date(cs.sbHandoffAt).getTime() > Math.max(humanTs, now - 24 * 3600 * 1000)) return 'pasó a una persona y todavía nadie lo atendió';
   const img = await Message.findOne({ senderId: userId, type: 'image', timestamp: { $gt: new Date(Math.max(humanTs, day.getTime())) } }).sort({ timestamp: -1 }).select('timestamp').lean();
-  if (img && !(await Transaction.exists({ userId, type: 'deposit', timestamp: { $gte: new Date(new Date(img.timestamp).getTime() - 10 * 60 * 1000) } }))) return 'mandó una imagen que nadie atendió todavía';
+  if (img && !(await Transaction.exists({ userId, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(new Date(img.timestamp).getTime() - 10 * 60 * 1000) } }))) return 'mandó una imagen que nadie atendió todavía';
   return '';
 }
 

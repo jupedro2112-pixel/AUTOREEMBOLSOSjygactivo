@@ -21,6 +21,8 @@ const schema = new mongoose.Schema({
   sugBy: { type: String, default: '' },
   sugAt: { type: Date, default: null },
   sugText: { type: String, default: '' },             // lo que mandó el agente cuando la editó
+  clientAfter: { type: String, default: '' },        // #260x lo primero que escribió el cliente DESPUÉS de la respuesta (aceptada / editada / del agente)
+  afterKind: { type: String, default: '' },          // '' | ok (conforme) | bad (reclamó / repitió / no entendió) | other
   learnedAt: { type: Date, default: null },           // #260d: el par pregunta–respuesta ya se mandó a aprender (una sola vez)
   createdAt: { type: Date, default: Date.now }
 });

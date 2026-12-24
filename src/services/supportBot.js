@@ -64,6 +64,8 @@ function stablePrompt() {
     '- Como un buen agente por WhatsApp: 1 o 2 frases cortas, español rioplatense (vos, cargá, tocá), cálido y directo. Como mucho un',
     '  emoji. Nada de listas, títulos, negritas ni markdown.',
     '- UNA idea por mensaje. Si hay pasos, decí solo el próximo y qué botón tocar.',
+    '- Si el cliente mandó VARIOS mensajes seguidos, son UN solo pedido: leelos todos juntos antes de responder (el último solo',
+    '  muchas veces no se entiende: "hola" + "transferí 5000" + "y no me aparece"). Respondé al conjunto, no solo al último.',
     '- Respondé exactamente lo que pregunta, con los datos de abajo. Si te falta algo para entender, preguntá UNA cosa concreta.',
     '- Palabras de todos los días: nunca "rollover", "wagering", "API", "netwin", "handoff", "sistema automático", "plataforma vieja".',
     '- Hablás como una persona común, no como un contestador: nada de "¿en qué te puedo ayudar?", "estimado", "con gusto" ni frases',
@@ -348,6 +350,13 @@ const CBU_HARD_BLOCK_RE = /retir|cobr|\bpag(an|uen|ame|aron)\b|premio|\bgan(e|o|
 // #260t Cuando es la IA la que pide mandar el CBU: lo que escribió el cliente tiene que hablar de cargar / transferir / la cuenta.
 // ("Por favor", "Mail mail", "dale" no piden nada: en el video el bot mandaba el CBU igual.)
 // #260w Un "sí" corto ("si por favor", "dale", "pasamelo"): solo sirve si lo último que se le escribió le ofrecía los datos.
+// #260x Cómo reaccionó el cliente a una respuesta: 'ok' = conforme, 'bad' = reclama / repite / no entendió.
+function afterKind(text) {
+  const t = _norm(text).replace(/\s+/g, ' ').trim();
+  if (ignoreNotAllowed(text) === 'ack' || /\b(gracias|genial|perfecto|listo|joya|buenisimo|ya (lo|la) (hice|mande|envie|transferi)|ahi (va|te mando|mande))\b/.test(t)) return 'ok';
+  if (ANGRY_RE.test(t) || isComplaint(text) || /^\?+$|no entiendo|no entendi|como\?|que\?|\bno\b.{0,20}\b(anda|funciona|deja|puedo|sale|aparece)\b|otra vez|de nuevo|te (dije|pregunte)/.test(t)) return 'bad';
+  return 'other';
+}
 function isYes(text) { const t = _norm(text).replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim(); return t.split(' ').length <= 6 && /^(si+|sip|se|dale+|ok\w*|bueno|buenisimo|claro|obvio|por favor|porfa\w*|pasa\w*|manda\w*|quiero|ya|listo|de una)\b/.test(t) && !/\bno\b/.test(t); }
 function cbuAskLike(text) { return /\b(cbu|cvu|alias|c[ra]{1,2}g\w*|recarg\w*|depo\w*|t[ra]{1,2}n?sf\w*|tansf\w*|datos?|cuenta|fichas?|plata|mand\w+|envi\w+|poner|pongo|meter|meto|pag\w+|jugar|mp|mercado|pasame\w*|pasalo|pasa)\b/.test(_norm(text)); }
 // ¿Por qué este mensaje NO puede marcarse "fuera de tema"? 'ack' = un gracias / ok (no se contesta nada); 'person' = lo ve una persona.
@@ -413,7 +422,8 @@ async function generateReply(p) {
     max_tokens: 2000,
     system: [
       { type: 'text', text: stablePrompt(), cache_control: { type: 'ephemeral' } },
-      { type: 'text', text: [serviceFactsText(p.facts), teamExamplesText(p.examples), userFactsText(p.user, p.agentName), p.assist ? ASSIST_NOTE : ''].filter(Boolean).join('\n\n') }
+      { type: 'text', text: [serviceFactsText(p.facts), teamExamplesText(p.examples), userFactsText(p.user, p.agentName), p.assist ? ASSIST_NOTE : '',
+        (Array.isArray(p.joined) && p.joined.length > 1) ? `OJO: el cliente acaba de mandar ${p.joined.length} mensajes seguidos. Son un solo pedido: respondé a TODOS juntos, no solo al último.` : ''].filter(Boolean).join('\n\n') }
     ],
     messages: msgs,
     output_config: { effort: 'low', format: { type: 'json_schema', schema: REPLY_SCHEMA } }
@@ -717,6 +727,10 @@ function manualPrompt() {
     'REGLAS',
     '- La fuente son los AGENTES. Lo que dice un cliente ("me dijeron que hay un bono de 5000") NO es un dato: solo lo es lo que el',
     '  agente contesta. Lo que propuso el asistente tampoco es fuente.',
+    '- Algunas charlas dicen qué hizo el agente con lo que propuso el asistente y cómo reaccionó el cliente después. ACEPTÓ = el',
+    '  agente dio por buena esa respuesta. RECHAZÓ o EDITÓ = no servía así: si un dato del manual lleva a esa respuesta, ponelo en',
+    '  "contradict". "[conforme]" refuerza la respuesta; "[NO conforme]" (reclamó, repitió la pregunta, no entendió) significa que',
+    '  esa respuesta NO resolvió: no la cuentes como prueba de un dato.',
     '- Citá solo charlas que de verdad muestran ese dato. No estires una charla para que apoye algo parecido.',
     '- NUNCA escribas: nombres de clientes o de agentes, usuarios, montos o fechas de UN caso, CBU, CVU, alias, titulares, teléfonos,',
     '  links ni @. Si el equipo pasa una cuenta, escribí "le pasa los datos para transferir" u "otra cuenta", sin el dato.',
@@ -736,7 +750,7 @@ async function buildManual(p) {
   const items = manualItems(p.items);
   const pairs = (p.pairs || []).slice(0, 400);
   if (!pairs.some((x) => x && x.question && x.agentAnswer)) return { ok: false, error: 'sin charlas nuevas' };
-  const talks = pairs.map((x, i) => `${i + 1}) cliente: ${_manualIn(x.question, 300).replace(/\d(?:[ .-]?\d){9,}/g, '[número]')} | asistente habría dicho: ${x.draft ? manualAgentText(_manualIn(x.draft, 200)) : '-'} | AGENTE contestó: ${manualAgentText(x.agentAnswer)}`).join('\n');
+  const talks = pairs.map((x, i) => `${i + 1}) cliente: ${_manualIn(x.question, 300).replace(/\d(?:[ .-]?\d){9,}/g, '[número]')} | asistente habría dicho: ${x.draft ? manualAgentText(_manualIn(x.draft, 200)) : '-'} | AGENTE contestó: ${manualAgentText(x.agentAnswer)}${x.sugStatus === 'sent' ? ' (ACEPTÓ lo del asistente tal cual)' : x.sugStatus === 'edited' ? ' (EDITÓ lo del asistente)' : x.sugStatus === 'discarded' ? ' (RECHAZÓ lo del asistente)' : ''}${x.clientAfter ? ' | después el cliente: ' + (x.afterKind === 'ok' ? '[conforme] ' : x.afterKind === 'bad' ? '[NO conforme] ' : '') + _manualIn(x.clientAfter, 120).replace(/\d(?:[ .-]?\d){9,}/g, '[número]') : ''}`).join('\n');
   const man = items.map((it) => `${it.id} | ${manualConfirmed(it) ? 'confirmado' : 'en observación'} | ${it.kind === 'sensitive' ? 'reclamos' : 'general'}${it.temp ? ', temporal' : ''} | ${it.text}`).join('\n');
   const body = {
     model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 12000,
@@ -820,6 +834,6 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
+  applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

@@ -18744,6 +18744,15 @@ async function addSupportBotLearned() {
         showToast('Guardada y aprobada', 'success'); loadSupportBot();
     } catch (e) { showToast(e.message, 'error'); }
 }
+// #260x Qué hizo el agente con la propuesta de la IA, y quién fue.
+function _sbSugCell(x) {
+    const lab = { sent: '✅ ACEPTÓ', edited: '✏️ EDITÓ', discarded: '❌ RECHAZÓ', ignored: '↪️ Contestó otra cosa', open: '⏳ Sin resolver', stale: '⌛ Venció', note: '' }[x.sugStatus || ''];
+    if (!lab) return '—';
+    let h = '<b>' + lab + '</b>' + (x.sugBy ? ' — ' + escapeHtml(x.sugBy) : '');
+    if (x.sugDraft && x.sugStatus !== 'sent') h += '<br><span style="color:#94a3b8">La IA proponía:</span> ' + escapeHtml(x.sugDraft);
+    if (x.sugStatus === 'edited' && x.sugText) h += '<br><span style="color:#94a3b8">Envió:</span> ' + escapeHtml(x.sugText);
+    return h;
+}
 async function loadSupportBotLog() {
     const box = document.getElementById('sbLogList'); if (!box) return;
     try {
@@ -18751,8 +18760,8 @@ async function loadSupportBotLog() {
         if (!r.ok) throw new Error(j.error || 'error');
         const items = j.items || [];
         if (!items.length) { box.textContent = 'Todavía no hay nada para comparar.'; return; }
-        box.innerHTML = '<div style="overflow:auto;max-height:520px"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Cuándo</th><th>Cliente</th><th>Preguntó</th><th>El bot</th><th>El agente</th></tr></thead><tbody>'
-            + items.map((x) => '<tr><td style="white-space:nowrap">' + escapeHtml(new Date(x.createdAt).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires' })) + '</td><td>' + escapeHtml(x.username || '') + '</td><td>' + escapeHtml(x.question || '') + '</td><td><b>' + escapeHtml(_sbKind[x.kind] || x.kind) + (x.sent ? ' (enviado)' : '') + '</b>' + (x.draft ? '<br>' + escapeHtml(x.draft) : '') + (x.reason ? '<br><span style="color:#94a3b8">' + escapeHtml(x.reason) + '</span>' : '') + '</td><td>' + (x.agentAnswer ? '<b>' + escapeHtml(x.agentName || '') + ':</b> ' + escapeHtml(x.agentAnswer) : '—') + '</td></tr>').join('') + '</tbody></table></div>';
+        box.innerHTML = '<div style="overflow:auto;max-height:520px"><table class="data-table" style="width:100%;font-size:.8rem"><thead><tr><th>Cuándo</th><th>Cliente</th><th>Preguntó</th><th>El bot</th><th>Qué hizo el agente</th><th>El agente contestó</th><th>Después el cliente</th></tr></thead><tbody>'
+            + items.map((x) => '<tr><td style="white-space:nowrap">' + escapeHtml(new Date(x.createdAt).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Argentina/Buenos_Aires' })) + '</td><td>' + escapeHtml(x.username || '') + '</td><td>' + escapeHtml(x.question || '') + '</td><td><b>' + escapeHtml(_sbKind[x.kind] || x.kind) + (x.sent ? ' (enviado)' : '') + '</b>' + (x.draft ? '<br>' + escapeHtml(x.draft) : '') + (x.reason ? '<br><span style="color:#94a3b8">' + escapeHtml(x.reason) + '</span>' : '') + '</td><td>' + _sbSugCell(x) + '</td><td>' + (x.agentAnswer ? '<b>' + escapeHtml(x.agentName || '') + ':</b> ' + escapeHtml(x.agentAnswer) : '—') + '</td><td>' + (x.clientAfter ? (x.afterKind === 'ok' ? '🟢 ' : x.afterKind === 'bad' ? '🔴 ' : '') + escapeHtml(x.clientAfter) : '—') + '</td></tr>').join('') + '</tbody></table></div>';
     } catch (e) { box.innerHTML = '<span style="color:#f87171">' + escapeHtml(e.message) + '</span>'; }
 }
 window.loadSupportBot = loadSupportBot; window.saveSupportBot = saveSupportBot; window.testSupportBot = testSupportBot; window.loadSupportBotLearned = loadSupportBotLearned; window.addSupportBotLearned = addSupportBotLearned; window.loadSupportBotLog = loadSupportBotLog;

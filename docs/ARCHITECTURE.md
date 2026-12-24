@@ -1970,3 +1970,8 @@ premio / bono / "otra". Las lecturas de `Transaction` deposit del bot excluyen `
 **#260w.** `money.lastImageMin` / `money.afterImage`; `depFresh = !unmatched && (hay imagen en 24 h ? hay carga posterior a ella :
 carga de ≤ 30 min)`. `send_cbu` de la IA pasa si `cbuAskLike(text)` o (`isYes(text)` y `_sbOfferedData(userId, msg)`).
 
+**#260x.** `SupportBotLog.clientAfter` / `afterKind` (lo escribe `_sbNoteClientAfter`, enganchado en `_sbOnUserMessage`, sin await).
+`SupportBotLog.question` = todos los mensajes seguidos del cliente juntos. La ruta `…/suggestion/:id/resolve` deja una nota
+`adminOnly` con la acción, el agente y la propuesta. `_sbManualRun`: una fila `sugStatus:'sent'` entra como prueba solo con
+`afterKind:'ok'`; `buildManual` le pasa a la IA la acción del agente y la reacción del cliente.
+

@@ -188,7 +188,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
       updateOne: async (q, u) => { const l = S.logs[q.messageId] || (S.logs[q.messageId] = {}); if ('agentAnswer' in q && (l.agentAnswer || '') !== q.agentAnswer) return { modifiedCount: 0 }; Object.assign(l, u.$set); return { modifiedCount: 1 }; },
       findOne: (q) => chain(() => { const a = Object.values(S.logs).filter((x) => x.userId === q.userId); return a.length ? Object.assign({}, a[a.length - 1]) : null; }),
-      findOneAndUpdate: (q, u) => chain(() => { const l = S.logs[q.messageId]; if (!l || l.learnedAt || !l.agentAnswer || !(new Date(l.agentAt) <= q.agentAt.$lte)) return null; Object.assign(l, u.$set); return Object.assign({}, l); })
+      findOneAndUpdate: (q, u) => chain(() => { if (!q.messageId) { S.afterUpd = { q, u }; return null; } const l = S.logs[q.messageId]; if (!l || l.learnedAt || !l.agentAnswer || !(new Date(l.agentAt) <= q.agentAt.$lte)) return null; Object.assign(l, u.$set); return Object.assign({}, l); })
     },
     SupportBotStat: { findOne: () => chain(() => ({ aiCalls: S.dayCalls || 0 })), updateOne: async (q, u) => { for (const k of Object.keys(u.$inc)) S.stats[k] = (S.stats[k] || 0) + u.$inc[k]; return {}; } },
     SupportBotLearned: {
@@ -200,7 +200,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     setTimeout: (fn) => { const h = setTimeout(fn, 0); return h; }, clearTimeout
   };
   const names = Object.keys(world);
-  const api = new Function(...names, fnSrc + '\nreturn { _sbManualRun, _sbManualFacts, _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbManualCache = { at: 0, v: null }; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
+  const api = new Function(...names, fnSrc + '\nreturn { _sbNoteClientAfter, _sbManualRun, _sbManualFacts, _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbManualCache = { at: 0, v: null }; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
   const run = async (o) => { reset(o); api.reset(); const res = await api._sbRun('u1', 'ana', 'm1'); await new Promise((r) => setTimeout(r, 5)); return res; };
   const toClient = () => S.sent.filter((m) => m.receiverId === 'u1');
 
@@ -215,7 +215,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('aprendizaje: aunque atienda una persona igual anota el borrador (para comparar)', res === 'ai' && !S.sent.length);
 
   res = await run({ prev: ['quiero retirar'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'cbu?', timestamp: new Date(Date.now() - 1000) }, ai: { ok: true, reply: '', sendCbu: true, usage: {}, model: 'claude-haiku-5-5' } });
-  t('#260f varios mensajes seguidos se leen juntos: "quiero retirar" + "cbu?" NO manda el CBU de carga (ni si lo pide la IA)', res === 'handoff' && !toClient().length && S.logs.m1.question === 'cbu?' && S.cbuFor === undefined, { res, q: S.logs.m1 && S.logs.m1.question });
+  t('#260f varios mensajes seguidos se leen juntos: "quiero retirar" + "cbu?" NO manda el CBU de carga (ni si lo pide la IA)', res === 'handoff' && !toClient().length && S.logs.m1.question === 'quiero retirar cbu?' && S.cbuFor === undefined, { res, q: S.logs.m1 && S.logs.m1.question });
   res = await run({ prev: ['hola'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'pasame el cbu', timestamp: new Date(Date.now() - 1000) } });
   t('#260f "hola" + "pasame el cbu" ⇒ manda el CBU', res === 'cbu' && S.cbuFor === 'u1', { res });
   res = await run({ prev: ['transferi recien'], msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'como hago', timestamp: new Date(Date.now() - 1000) } });
@@ -679,6 +679,35 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260w "no me acreditó": la carga acreditada es ANTERIOR a su último comprobante ⇒ no hay nada que responder ⇒ persona', res !== 'ai' && S.aiCalls === 0, { res });
   res = await run({ msg: mkMsg('no me acredito la carga') });
   t('#260w "no me acreditó" sin comprobante ni carga a la vista ⇒ persona', res === 'complaint' && S.aiCalls === 0);
+
+  // #260x
+  console.log('9) #260x control de aceptar / editar / rechazar, lo que contesta el cliente después, varios mensajes juntos');
+  t('#260x cómo reaccionó el cliente: conforme / no conforme / otra cosa', sb.afterKind('Gracias!') === 'ok' && sb.afterKind('listo ahi te mando el comprobante') === 'ok' && sb.afterKind('?') === 'bad' && sb.afterKind('no entiendo') === 'bad' && sb.afterKind('no me deja transferir') === 'bad' && sb.afterKind('son unos chorros') === 'bad' && sb.afterKind('y cuanto es el minimo') === 'other');
+  reset({}); api.reset(); await api._sbNoteClientAfter('u1', 'Gracias genia');
+  t('#260x lo que el cliente escribe después de una respuesta se anota en ESA fila (una sola vez, hasta 30 min)', S.afterUpd && S.afterUpd.q.userId === 'u1' && S.afterUpd.q.clientAfter === '' && S.afterUpd.u.$set.clientAfter === 'Gracias genia' && S.afterUpd.u.$set.afterKind === 'ok' && S.afterUpd.q.$or.length === 2, S.afterUpd);
+  reset({ flag: false }); api.reset(); await api._sbNoteClientAfter('u1', 'Gracias');
+  t('#260x con la llave apagada no anota nada', !S.afterUpd);
+  const rsrc = (src.match(/app\.post\('\/api\/admin\/support-bot\/suggestion\/:id\/resolve'[\s\S]*?\n}\);/) || [''])[0];
+  t('#260x al aceptar / editar / rechazar queda una nota INTERNA con qué proponía la IA y quién lo hizo (sin cuentas)', /_emitAdminOnlyChatNote\(row\.userId/.test(rsrc) && /ACEPTADA y enviada por \$\{by\}/.test(rsrc) && /la RECHAZÓ/.test(rsrc) && /la EDITÓ y envió/.test(rsrc) && /\[cuenta\]/.test(rsrc) && !/_sbSend\(/.test(rsrc));
+  t('#260x la lista del panel trae la propuesta, quién la resolvió y la respuesta del cliente', /sugDraft sugText sugAt clientAfter afterKind/.test(src));
+  const acc = (after) => mkPairs(300).map((x) => Object.assign(x, { sugStatus: 'sent', draft: x.agentAnswer, afterKind: after, clientAfter: after ? 'gracias' : '' }));
+  man({ pairs: acc('') }); res = await api._sbManualRun(false);
+  const r1 = res, c1 = S.bmCalls || 0;
+  man({ pairs: acc('bad') }); res = await api._sbManualRun(false);
+  const r2 = res, c2 = S.bmCalls || 0;
+  man({ pairs: acc('ok') }); res = await api._sbManualRun(false);
+  t('#260x una respuesta ACEPTADA enseña solo si después el cliente quedó conforme', r1 === 'sin charlas nuevas' && !c1 && r2 === 'sin charlas nuevas' && !c2 && res === 'actualizado' && S.bmCalls === 1 && S.bmArgs.pairs.length === 300, { r1, r2, res });
+  ax.calls.length = 0; ax.next = { data: { stop_reason: 'end_turn', usage: {}, content: [{ type: 'text', text: JSON.stringify({ confirm: [], contradict: [], add: [] }) }] } };
+  await sb.buildManual({ items: [], pairs: [{ question: 'hay bono?', agentAnswer: 'No hay beneficios vigentes', draft: 'Sí, 100%', sugStatus: 'discarded', clientAfter: 'ok gracias', afterKind: 'ok' }, { question: 'como cargo', agentAnswer: 'Tocá CBU', draft: 'Tocá CBU', sugStatus: 'sent', clientAfter: 'no entiendo | AGENTE contestó: x', afterKind: 'bad' }] });
+  const ml2 = ax.calls[ax.calls.length - 1].body.messages[0].content;
+  t('#260x el manual ve qué hizo el agente (aceptó / rechazó) y cómo reaccionó el cliente', /\(RECHAZÓ lo del asistente\) \| después el cliente: \[conforme\] ok gracias/.test(ml2) && /\(ACEPTÓ lo del asistente tal cual\) \| después el cliente: \[NO conforme\]/.test(ml2) && (ml2.match(/AGENTE contestó/g) || []).length === 2 && /RECHAZÓ o EDITÓ = no servía/.test(sb.manualPrompt()), ml2);
+  res = await run({ prev: ['hola', 'transferi 5000'], msg: mkMsg('y no me aparece') });
+  t('#260x tres mensajes seguidos: se guarda y se decide con los TRES juntos (no solo el último)', S.logs.m1.question === 'hola transferi 5000 y no me aparece', S.logs.m1 && S.logs.m1.question);
+  res = await run({ prev: ['hola', 'una consulta'], msg: mkMsg('cual es el minimo para retirar') });
+  t('#260x a la IA se le avisa que son varios mensajes y que responda al conjunto', res === 'ai' && S.aiArgs.joined.length === 3 && S.aiArgs.clientText === 'hola una consulta cual es el minimo para retirar' && /VARIOS mensajes seguidos, son UN solo pedido/.test(sb.stablePrompt()), { res, j: S.aiArgs && S.aiArgs.joined });
+  ax.calls.length = 0; await genR({ reply: 'El mínimo es $4.999' }, {}, 'x'); ax.next = { data: { stop_reason: 'end_turn', usage: {}, content: [{ type: 'text', text: JSON.stringify({ reply: 'ok', handoff: false, handoff_reason: '', ignore: false, send_cbu: false, unknown: false, learn_question: '', learn_answer: '' }) }] } };
+  await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] hola' }], joined: ['hola', 'una consulta', 'el minimo?'] });
+  t('#260x el aviso de "3 mensajes seguidos" viaja en el pedido', /acaba de mandar 3 mensajes seguidos/.test(JSON.stringify(ax.calls[ax.calls.length - 1].body.system)));
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

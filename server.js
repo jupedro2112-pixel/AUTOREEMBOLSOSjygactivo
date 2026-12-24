@@ -9419,13 +9419,14 @@ async function _sbManualRun(force) {
   try {
     const m2 = await read();
     if (m2.ranAt !== m.ranAt || m2.cursor !== m.cursor) return 'lo armó otra instancia';
-    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus').lean();
+    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus clientAfter afterKind').lean();
     if (!rows.length) return 'sin charlas nuevas';
     const cursor = new Date(rows[rows.length - 1].agentAt).getTime() || now;
     const base = { items: m.items, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: '', fails: 0 };
     // Lo que el agente mandó TAL CUAL como lo sugirió el bot no es una respuesta de agente (regla del #260k): no prueba nada.
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    const own = rows.filter((x) => x.sugStatus !== 'sent' && !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft))));
+    // #260x una sugerencia ACEPTADA solo prueba algo si después el cliente quedó conforme (`afterKind:'ok'`): la dio por buena un agente y sirvió.
+    const own = rows.filter((x) => (x.sugStatus === 'sent' ? x.afterKind === 'ok' : (x.sugStatus === 'edited' || !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft))))));
     if (!own.length) { await _sbManualSave( Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
     const r = await supportBot.buildManual({ items: m.items, pairs: own, model: cfg.model });
     if (r.usage) _sbCost(r);
@@ -9454,11 +9455,21 @@ async function _sbManualRun(force) {
 }
 
 // Punto de enganche: mensaje de TEXTO de un cliente (REST y socket). SIN await. No hace nada con la llave apagada.
+// #260x Qué contestó el cliente DESPUÉS de una respuesta (aceptada, editada o del agente; hasta 30 min): se anota en esa fila, una
+// sola vez. Es la señal de si la respuesta sirvió: 'ok' (un gracias / ok / manda el comprobante), 'bad' (reclama, repite, "?").
+async function _sbNoteClientAfter(userId, text) {
+  if (!(await featureFlags.isOn('supportBot'))) return;
+  const since = new Date(Date.now() - 30 * 60000);
+  const kind = supportBot.afterKind(text);
+  await SupportBotLog.findOneAndUpdate({ userId, clientAfter: '', createdAt: { $gte: new Date(Date.now() - 6 * 3600000) }, $or: [{ sugAt: { $gte: since }, sugStatus: { $in: ['sent', 'edited'] } }, { agentAt: { $gte: since }, agentAnswer: { $ne: '' } }] },
+    { $set: { clientAfter: String(text).slice(0, 300), afterKind: kind } }, { sort: { createdAt: -1 } });
+}
 function _sbOnUserMessage(userId, username, content, type, messageId) {
   try {
     if (type !== 'text' || !userId || !messageId) return;
     const t = String(content || '').trim();
     if (!t || t.startsWith('/') || _isAutoClientMessage(t)) return;
+    _sbNoteClientAfter(userId, t).catch(() => {}); // #260x sin await
     const prev = _sbTimers.get(userId); if (prev) clearTimeout(prev);
     const h = setTimeout(() => {
       _sbTimers.delete(userId);
@@ -9546,17 +9557,17 @@ async function _sbRun(userId, username, messageId) {
   try {
     const ts = new Date(msg.timestamp).getTime();
     const lastIn = await Message.findOne({ receiverId: userId, adminOnly: { $ne: true }, timestamp: { $lt: msg.timestamp } }).sort({ timestamp: -1 }).select('timestamp').lean();
-    const from = new Date(Math.max(ts - 5 * 60000, lastIn ? (new Date(lastIn.timestamp).getTime() || 0) : 0));
-    const prev = await Message.find({ senderId: userId, senderRole: 'user', type: 'text', timestamp: { $gt: from, $lt: msg.timestamp } }).sort({ timestamp: -1 }).limit(5).select('content').lean();
+    const from = new Date(Math.max(ts - 15 * 60000, lastIn ? (new Date(lastIn.timestamp).getTime() || 0) : 0)); // #260x: 15 min (antes 5)
+    const prev = await Message.find({ senderId: userId, senderRole: 'user', type: 'text', timestamp: { $gt: from, $lt: msg.timestamp } }).sort({ timestamp: -1 }).limit(8).select('content').lean();
     parts = prev.reverse().map((m) => String(m.content || '').trim()).filter((c) => c && c[0] !== '/' && !_isAutoClientMessage(c));
-    if (parts.length) text = parts.concat(text).join(' ').replace(/\s+/g, ' ').slice(-600); // si no entra, se pierde lo más viejo
+    if (parts.length) text = parts.concat(text).join(' ').replace(/\s+/g, ' ').slice(-800); // si no entra, se pierde lo más viejo
   } catch (_) {}
   // Reclamo: alcanza con que lo sea CUALQUIERA de los mensajes (las reglas de "frase entera" no ven el conjunto).
   const _all = [text, lastText].concat(parts);
   let complaint = _all.some((c) => supportBot.isHardComplaint(c));
   let soft = !complaint && _all.some((c) => supportBot.isComplaint(c)); // #260i dudoso: decide la IA y el bot no cierra el chat
   // Turno entre instancias: una sola fila por mensaje.
-  try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: lastText.slice(0, 600) }); /* se aprende del ÚLTIMO mensaje; el conjunto es para decidir */ }
+  try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: text.slice(0, 600) }); /* #260x: TODO lo que escribió junto (antes solo el último mensaje, y no se entendía) */ }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
   const end = (kind, set, inc) => {
     // #260k / #260l PROPONER: al agente se le muestra lo que el bot mandaría (una respuesta o el CBU) o, si no sugiere nada, POR QUÉ
@@ -9662,7 +9673,7 @@ async function _sbRun(userId, username, messageId) {
   // los ejemplos de reclamos (`sensitive`) solo se usan cuando el bot le propone a un agente
   const examples = supportBot.pickExamples(text, approved.filter((e) => assist ? true : e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
-  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text }); // #260r + su manual
+  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null }); // #260r + su manual
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
@@ -9969,10 +9980,21 @@ app.post('/api/admin/support-bot/suggestion/:id/resolve', authMiddleware, adminM
       }
     }
     const row = await SupportBotLog.findOneAndUpdate({ messageId: _sid, sugStatus: 'open' },
-      { $set: { sugStatus: action, sugBy: String(req.user.username || '').slice(0, 60), sugAt: new Date(), sugText: action === 'edited' ? String((req.body || {}).text || '').slice(0, 1200) : '' } }).select('messageId userId').lean();
+      { $set: { sugStatus: action, sugBy: String(req.user.username || '').slice(0, 60), sugAt: new Date(), sugText: action === 'edited' ? String((req.body || {}).text || '').slice(0, 1200) : '' } }).select('messageId userId username sugDraft kind').lean();
     const done = !!row;
     if (done) {
       _sbStat({ [SB_SUG_ACTIONS[action]]: 1 });
+      // #260x (owner 24/12: "que ponga interno que fue respondido por la IA y quién apretó aceptar… y lo mismo si se rechaza, que
+      // muestre qué respuesta daba"). Nota INTERNA en el chat: el cliente no la ve; a él le figura el agente que la envió.
+      try {
+        const by = String(req.user.username || '').slice(0, 60), cut = (x) => String(x || '').replace(/\d(?:[ .-]?\d){9,}/g, '[cuenta]').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const prop = row.kind === 'cbu' ? 'mandar el CBU oficial' : ('«' + cut(row.sugDraft) + '»');
+        const note = action === 'sent' ? `🤖 Respuesta de la IA, ACEPTADA y enviada por ${by}: ${prop}`
+          : action === 'edited' ? `🤖 La IA proponía ${prop}. ${by} la EDITÓ y envió: «${cut((req.body || {}).text)}»`
+          : action === 'discarded' ? `🤖 La IA proponía ${prop}. ${by} la RECHAZÓ.`
+          : `🤖 La IA proponía ${prop}. ${by} no la usó y contestó otra cosa.`;
+        _emitAdminOnlyChatNote(row.userId, row.username || '', note).catch(() => {});
+      } catch (_) {}
       try { io.to(`chat_${row.userId}`).emit('sb_suggestion_done', { id: row.messageId, userId: row.userId, by: String(req.user.username || '') }); } catch (_) {}
     }
     res.json({ success: true, done });
@@ -9982,7 +10004,7 @@ app.post('/api/admin/support-bot/suggestion/:id/resolve', authMiddleware, adminM
 app.get('/api/admin/support-bot/log', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {
   try {
     const q = req.query.only === 'agent' ? { agentAnswer: { $ne: '' } } : {};
-    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('username mode question kind draft reason sent agentAnswer agentName createdAt sugStatus sugBy').lean();
+    const items = await SupportBotLog.find(q).sort({ createdAt: -1 }).limit(150).select('username mode question kind draft reason sent agentAnswer agentName createdAt sugStatus sugBy sugDraft sugText sugAt clientAfter afterKind').lean();
     res.json({ success: true, items });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });

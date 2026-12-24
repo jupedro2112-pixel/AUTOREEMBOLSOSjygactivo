@@ -8044,3 +8044,23 @@ Pedida por el owner. Lo grave y lo importante:
 - Siguen valiendo los frenos del #260v (dos comprobantes y una sola carga, premios / "la otra", monto que coincida).
 - Tests 267 OK. Sin auditoría independiente de este cambio. Seguir en PROPONER.
 
+## #260x — control de aceptar / editar / rechazar, aprender de la reacción del cliente, varios mensajes juntos (2026-12-24)
+
+Owner: "si un agente pone aceptar, que ponga que fue respondido por la IA todo interno y quién apretó aceptar; el cliente ve que
+respondió la persona. Lo mismo si se rechaza: que muestre qué respuesta daba, que quede en la lista… y que después aprenda con lo
+que le responde el cliente. Y a veces de 3 cosas que dijo el cliente juntas toma sola la última y no entiende nada."
+- **Nota interna** al resolver una sugerencia (`/suggestion/:id/resolve`): "🤖 Respuesta de la IA, ACEPTADA y enviada por X: «…»" /
+  "La IA proponía «…». X la EDITÓ y envió «…»" / "X la RECHAZÓ" / "X no la usó y contestó otra cosa". `adminOnly` (el cliente no la
+  ve; a él el mensaje le figura del agente, como ya era: sale por el camino normal del agente). Los números largos van como `[cuenta]`.
+- **Lista del panel** (Comparación): columnas nuevas "Qué hizo el agente" (aceptó / editó / rechazó, quién, qué proponía la IA, qué
+  envió) y "Después el cliente" (🟢 conforme / 🔴 no conforme). SW v139.
+- **Aprende de la reacción:** `_sbNoteClientAfter` anota en la fila (`clientAfter`, `afterKind` ok / bad / other, una vez, hasta
+  30 min) lo primero que escribe el cliente después de la respuesta. El manual lo lee: una respuesta ACEPTADA cuenta como prueba
+  SOLO si el cliente quedó conforme (antes una aceptada nunca enseñaba); un RECHAZO / EDICIÓN le indica a la IA del manual que
+  contradiga el dato que llevó a esa respuesta; "[NO conforme]" = esa respuesta no resolvió, no es prueba.
+  **Cambia la regla del #260k** ("lo enviado tal cual no se aprende"): ahora sí, con esa condición, por pedido del owner.
+- **Varios mensajes juntos:** la fila guarda TODO lo que escribió junto (antes solo el último: de ahí aprendía y eso veía el
+  manual); la ventana para juntar pasa de 5 a 15 min y de 5 a 8 mensajes; el pedido le dice a la IA que son un solo pedido y se le
+  avisa cuántos mandó (`joined`).
+- Tests 277 OK. Sin auditoría independiente de #260w / #260x. Seguir en PROPONER.
+

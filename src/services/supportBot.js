@@ -237,8 +237,15 @@ function autoBeltOk(q, a, opts) {
 // de que no quiere cargar, o si está pasando SUS datos.
 const WANTS_CBU_ASK_RE = /\b(pasa|pasame|pasen|pasas|mandame|manda|mandas|dame|das|decime|necesito|quiero|cual es|me falta) (el |los |la |tu |un |su )?(cbu|cvu|alias|datos (para|de) (transferir|cargar|depositar))\b|datos (para|de) (transferir|cargar|depositar)|a (que|donde|cual) (cuenta |cbu |alias )?(transfiero|deposito|mando|envio|cargo)|(donde|como) (transfiero|deposito)|quiero (cargar|depositar|hacer una carga)\b/;
 const WANTS_CBU_NO_RE = /retir|cobr|\bpag(o|an|uen|ar|ame|aron)\b|premio|gan(e|an|o)\b|equivoq|otro (cbu|alias|usuario)|cambi|\bno\b|whats|wsp|usuario|\b(mio|mia|tengo|va|van|equivocad\w*|mal)\b|\b(mi|mis|tu|este es|aca va|te paso|te mando|les paso|puse|anote)\b.{0,14}\b(cbu|cvu|alias)\b|\d{6,}/;
+// #260o "cargame" a secas: sin nada pendiente es pedir los datos para cargar; con un comprobante esperando es "acreditame" (lo
+// decide `_sbRun`, que sabe si hay algo pendiente).
+function isLoadAsk(text) {
+  const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(hola |buenas |buen dia |buenas tardes |buenas noches )*(cargame|carguenme|cargenme|me cargas|me cargan)( por favor| porfa)?$/.test(t);
+}
 function wantsCbu(text) {
   const t = _norm(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (isLoadAsk(text)) return true;
   if (!t || t.length > 120 || WANTS_CBU_NO_RE.test(t) || isComplaint(text)) return false;
   if (WANTS_CBU_ASK_RE.test(t)) return true;
   // #260h "para cargar", "kiero cargar", "me cargas" (frase entera, con o sin saludo): es pedir los datos.
@@ -452,8 +459,8 @@ function qCommon(a, b) { const B = new Set(b); let n = 0; for (const x of new Se
 // #260i DOS niveles. FUERTE = reclamo o plata sin duda ⇒ persona, sin IA. DUDOSO = puede ser un reclamo o una consulta
 // ("no puedo entrar", "cuánto tarda", "cómo reclamo el reembolso", "??") ⇒ lo decide la IA, que entiende errores de tipeo y
 // contexto; con un dudoso el bot no cierra el chat ni aprende solo. `isComplaint` = cualquiera de los dos (para los cinturones).
-const HARD_COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact)|no (lleg|acredit|aparec|impact)|todavia no|sigo esperando|estaf|robar|robo|chorr|hace (una|dos|tres|\d+) (hora|min)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|cargame|carguenme|me deben|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|cargan|acreditan)\s*\?*$|cuando (sale|llega|entra) (mi|el) (retiro|pago|premio)|cuando (sale|llega|entra) (mi|la) (plata|carga)|(no|todavia|cuando|ya) me pagan|^me pagan\s*\?*$|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron (la |el |mi )?(plata|saldo|\d)|^(y |hola |buenas )*(mi (carga|retiro|premio|bono|plata|pago)|(el|la) (carga|retiro|plata|pago))\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b/i;
-const SOFT_COMPLAINT_RE = /no me (dej|permit|sal)|no (puedo|pude|funciona|anda|carga|entra)|reclam|bloque|demor|tarda|cuanto falta|me falta|error|problema|(sos|es) un bot|perdi (la|mi|plata|todo)|devolv|devuelv|^(hola|buenas|buen dia|y|che|ey|alguien|estan|hay alguien|responden|contestan)?\s*\?{2,}\s*$/i;
+const HARD_COMPLAINT_RE = /no me (lleg|acredit|pag|carg|aparec|figur|entr|impact)|no (lleg|acredit|aparec|impact)|todavia no|sigo esperando|estaf|robar|robo|chorr|hace (una|dos|tres|\d+) (hora|min)|denunc|abogad|defensa del consumidor|nadie (me )?(responde|contesta)|ya (te |les |le )?(cargue|transferi|mande|envie|pague|deposite|hice)|donde esta (mi|la) |cuando me (pag|carg|acredit|lleg)|pagame|paguenme|me deben|hablar con (alguien|una persona|un humano|un agente|un operador|soporte)|persona real|\bgane\b|me (gane|toco|corresponde)|(me )?(salio|sali|dieron) (el |la |un |una )?(premio|bono|bonus|regalo|sortead|\d)|\d ?%|\d+ ?(por ?ciento|x ?ciento)|\d+ de la ruleta|(premio|bono|bonus|regalo)\b.{0,30}(no me|cuando|donde|falta|acredit|cargaron)|no se (me )?(acredit|carg|lleg|impact|pag)|nunca (me |se )?(lleg|acredit|carg|pag|entr|impact)|\by nada\b|no m (lleg|acredit|pag|carg|dej)|cuando (pagan|cargan|acreditan)\s*\?*$|cuando (sale|llega|entra) (mi|el) (retiro|pago|premio)|cuando (sale|llega|entra) (mi|la) (plata|carga)|(no|todavia|cuando|ya) me pagan|^me pagan\s*\?*$|me (cargaron|acreditaron|pagaron|llego|entro) (menos|de mas|mal|otro)|me sacaron (la |el |mi )?(plata|saldo|\d)|^(y |hola |buenas )*(mi (carga|retiro|premio|bono|plata|pago)|(el|la) (carga|retiro|plata|pago))\s*\?*$|quiero mi (premio|bono|plata|pago|retiro)|sortead|^(listo |ahi |ya |hola |buenas )*(transferi|deposite|pague|envie|cargue)\b/i;
+const SOFT_COMPLAINT_RE = /cargame|carguenme|cargenme|no me (dej|permit|sal)|no (puedo|pude|funciona|anda|carga|entra)|reclam|bloque|demor|tarda|cuanto falta|me falta|error|problema|(sos|es) un bot|perdi (la|mi|plata|todo)|devolv|devuelv|^(hola|buenas|buen dia|y|che|ey|alguien|estan|hay alguien|responden|contestan)?\s*\?{2,}\s*$/i;
 const _cNorm = (text) => String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function isHardComplaint(text) { return HARD_COMPLAINT_RE.test(_cNorm(text)); }
 function isComplaint(text) { const t = _cNorm(text); return HARD_COMPLAINT_RE.test(t) || SOFT_COMPLAINT_RE.test(t); }
@@ -487,6 +494,6 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  applyConfig, isAvailable, generateReply, judgeLearned, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
+  applyConfig, isAvailable, generateReply, judgeLearned, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

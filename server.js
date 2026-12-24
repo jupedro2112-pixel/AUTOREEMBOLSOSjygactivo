@@ -9169,16 +9169,27 @@ async function _sbUserFacts(userId, now) {
   const u = await User.findOne({ id: userId }).select('id username createdAt isBlocked phoneVerified platform platformMigrating platformMigratedAt').lean();
   if (!u) return null;
   const day = 24 * 3600 * 1000;
-  const [deposits, lastDep, recentImage, pendingReceipts, payout, botReplies, anyOpenPayout] = await Promise.all([
+  // #260o "Tiene algo pendiente" = solo lo que TODAVÍA espera: un comprobante o una imagen POSTERIOR a su última carga acreditada
+  // (uno ya cargado no cuenta) y un retiro sin terminar de los últimos 3 días (los viejos que nadie cerró no cuentan).
+  const lastDep = await Transaction.findOne({ userId, type: 'deposit' }).sort({ timestamp: -1 }).select('timestamp').lean();
+  const lastDepTs = lastDep && lastDep.timestamp ? new Date(lastDep.timestamp).getTime() || 0 : 0;
+  const [deposits, recentImage0, pendingReceipts, payout, botReplies, anyOpenPayout] = await Promise.all([
     Transaction.countDocuments({ userId, type: 'deposit' }),
-    Transaction.findOne({ userId, type: 'deposit' }).sort({ timestamp: -1 }).select('timestamp').lean(),
     Message.exists({ senderId: userId, type: 'image', timestamp: { $gte: new Date(now - SB_IMAGE_QUIET_MS) } }),
-    Comprobante.countDocuments({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(now - day) } }),
+    Comprobante.countDocuments({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Math.max(now - day, lastDepTs + 1)) } }),
     PendingPayout.findOne({ userId, createdAt: { $gte: new Date(now - 2 * day) } }).sort({ createdAt: -1 }).select('status amount createdAt').lean(),
     Message.countDocuments({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': { $ne: 'cbu' }, timestamp: { $gte: new Date(now - 2 * 3600 * 1000) } }), // #260f: el CBU no gasta el tope de respuestas
-    // #260f: CUALQUIER retiro sin terminar (no solo el último): en revisión / pagándose sin límite de tiempo, fallado hasta 14 días.
-    PendingPayout.exists({ userId, $or: [{ status: { $in: ['pending_review', 'paying'] } }, { status: 'failed', createdAt: { $gte: new Date(now - 14 * day) } }] })
+    // #260f / #260o: CUALQUIER retiro sin terminar (no solo el último) de los últimos 3 días.
+    PendingPayout.exists({ userId, status: { $in: ['pending_review', 'paying', 'failed'] }, createdAt: { $gte: new Date(now - 3 * day) } })
   ]);
+  // Una imagen reciente no cuenta si DESPUÉS de mandarla ya se le acreditó una carga (ese comprobante ya entró).
+  let recentImage = !!recentImage0;
+  if (recentImage && lastDepTs && now - lastDepTs < SB_IMAGE_QUIET_MS) {
+    try {
+      const img = await Message.findOne({ senderId: userId, type: 'image', timestamp: { $gte: new Date(now - SB_IMAGE_QUIET_MS) } }).sort({ timestamp: -1 }).select('timestamp').lean();
+      if (img && new Date(img.timestamp).getTime() < lastDepTs) recentImage = false;
+    } catch (_) {}
+  }
   const payoutTxt = { pending_review: 'pedido y en revisión', paying: 'en proceso de pago', paid: 'pagado', failed: 'con un problema que revisa el equipo', cancelled: 'rechazado por el equipo' };
   let platformNote = '';
   if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
@@ -9189,7 +9200,7 @@ async function _sbUserFacts(userId, now) {
     phoneVerified: u.phoneVerified === true, blocked: u.isBlocked === true, platformNote,
     recentImage: !!recentImage, pendingReceipts, botReplies,
     payout: payout ? `${payoutTxt[payout.status] || payout.status}, de $${Math.round(Number(payout.amount) || 0).toLocaleString('es-AR')}` : '',
-    payoutOpen: !!anyOpenPayout || !!(payout && ['pending_review', 'paying', 'failed'].includes(payout.status))
+    payoutOpen: !!anyOpenPayout
   };
 }
 // La charla de las últimas 24 h como la ve el cliente (sin notas internas). Lo del bot va como "assistant"; el resto, marcado.
@@ -9380,8 +9391,8 @@ async function _sbRun(userId, username, messageId) {
   } catch (_) {}
   // Reclamo: alcanza con que lo sea CUALQUIERA de los mensajes (las reglas de "frase entera" no ven el conjunto).
   const _all = [text, lastText].concat(parts);
-  const complaint = _all.some((c) => supportBot.isHardComplaint(c));
-  const soft = !complaint && _all.some((c) => supportBot.isComplaint(c)); // #260i dudoso: decide la IA y el bot no cierra el chat
+  let complaint = _all.some((c) => supportBot.isHardComplaint(c));
+  let soft = !complaint && _all.some((c) => supportBot.isComplaint(c)); // #260i dudoso: decide la IA y el bot no cierra el chat
   // Turno entre instancias: una sola fila por mensaje.
   try { await SupportBotLog.create({ messageId, userId, username, mode: cfg.mode, question: lastText.slice(0, 600) }); /* se aprende del ÚLTIMO mensaje; el conjunto es para decidir */ }
   catch (e) { if (e && e.code === 11000) return 'lo tomó otra instancia'; throw e; }
@@ -9422,6 +9433,11 @@ async function _sbRun(userId, username, messageId) {
   }
   const uf = await _sbUserFacts(userId, now);
   if (!uf) return end('skipped', { reason: 'sin usuario' }, { skipped: 1 });
+  // #260o (owner, 24/12): si pide los datos para cargar se le mandan SIEMPRE, tenga o no algo pendiente ("todo lo que el cliente
+  // pida se envía"). `wantsCbu` ya descarta el que habla de un retiro, de su propia cuenta o reclama. El chat queda abierto.
+  // "cargame" a secas con un comprobante esperando = "acreditame" ⇒ persona. Sin nada pendiente = pide los datos (CBU).
+  if (supportBot.isLoadAsk(text)) { if (uf.recentImage || uf.pendingReceipts > 0) { complaint = true; soft = false; } else if (!complaint) soft = false; }
+  if (reply && !uf.blocked && !complaint && supportBot.wantsCbu(text)) return _sbCbu(userId, username, cfg, msg, reply, end);
   if (reply) {
     // (A2) Con algo de PLATA pendiente el bot no se mete ni cierra el chat: lo tiene que ver una persona.
     if (uf.recentImage) return end('skipped', { reason: 'mandó una imagen hace poco (comprobante)' }, { skipped: 1 });

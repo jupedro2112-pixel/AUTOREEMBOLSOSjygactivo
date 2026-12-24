@@ -7901,3 +7901,14 @@ todo cliente activo tiene algo pendiente. Ahora en Proponer se sugiere igual (de
 comprobante o un retiro pendiente" y sin cierre automático. En Responder el freno sigue como estaba (el bot no se mete) — OJO:
 con esos números, en Responder el bot se quedaría callado en la mayoría de los chats; hay que afinar ese freno (ventanas de
 `pendingReceipts` 24 h y `anyOpenPayout` sin límite) ANTES de pasar a Responder. Dato del video: enviadas tal cual 55–56%.
+
+## #260o — "tiene algo pendiente" solo si de verdad espera; el CBU se manda siempre que lo piden (2026-12-24)
+
+Captura del owner: cliente con comprobante cargado solo a las 01:14 que a las 01:21 escribe "Cargame" ⇒ el bot decía "tiene un
+comprobante o un retiro pendiente". Estaba mal: contaba la imagen de los últimos 30 min aunque ya se hubiera acreditado.
+- `_sbUserFacts`: una imagen / un comprobante solo cuentan si son POSTERIORES a la última carga acreditada; retiro sin terminar =
+  solo de los últimos 3 días (antes: en revisión sin límite, fallado 14 días).
+- Owner: "si tiene un retiro pendiente, ¿por qué pediría CBU?" ⇒ en RESPONDER el pedido de CBU (`wantsCbu`) va ANTES de los frenos
+  de plata pendiente: se manda siempre (no si reclama, habla de un retiro o de su cuenta). Cambia la regla anterior del gotcha.
+- "Cargame" a secas (`isLoadAsk`): sin nada pendiente = pide el CBU; con un comprobante esperando = quiere que se lo acrediten ⇒ persona.
+Tests 184 OK. Sin auditoría independiente.

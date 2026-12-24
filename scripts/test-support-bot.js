@@ -175,7 +175,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     User: { findOne: () => chain(() => S.user) },
     Transaction: { countDocuments: async () => 0, findOne: () => chain(() => null), exists: async () => !!S.depAfter },
     Comprobante: { countDocuments: async () => S.pendingReceipts || 0 },
-    PendingPayout: { findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout },
+    PendingPayout: { findOne: () => chain(() => S.payout || null), exists: async () => !!S.anyOpenPayout || !!(S.payout && ['pending_review', 'paying', 'failed'].includes(S.payout.status)) },
     Command: { find: () => chain(() => [{ name: '/hola', response: 'Hola! Para cargar tocá el botón CBU del chat.' }, { name: '/cbu', response: 'CBU 0000003100012345678901 alias sala.mp' }, { name: '/sys_x', response: 'Mensaje automático del sistema, largo.' }]) },
     SupportBotLog: {
       create: async (d) => { if (S.dupLog) { const e = new Error('dup'); e.code = 11000; throw e; } S.logs[d.messageId] = Object.assign({ agentAnswer: '' }, d); return d; },
@@ -239,6 +239,13 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   res = await run({ cfg: { mode: 'learn' } });
   t('#260k APRENDIZAJE no sugiere nada', res === 'ai' && !sugEv().length && !S.logs.m1.sugStatus);
   t('#260k rutas de sugerencia: roles permitidos por lista y solo anotan', (src.slice(g, z).match(/if \(!SB_SUG_ROLES\.includes\(req\.user\.role\)\) return res\.status\(403\)/g) || []).length === 2 && /sugStatus: 'open' \},\s*\{ \$set: \{ sugStatus: action/.test(src.slice(g, z)) && api._sbNormCfg({ mode: 'suggest' }).mode === 'suggest' && api._sbNormCfg({ mode: 'x' }).mode === 'learn');
+  res = await run({ anyOpenPayout: true, pendingReceipts: 1, recentImage: true, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'quiero cargar', timestamp: new Date(Date.now() - 1000) } });
+  t('#260o RESPONDER: si pide cargar se le manda el CBU aunque tenga algo pendiente (y el chat queda abierto)', res === 'cbu' && S.cbuFor === 'u1' && S.cs.status === 'open', { res });
+  t('#260o "tiene algo pendiente" mira solo lo posterior a la última carga y retiros de 3 días', /createdAt: \{ \$gte: new Date\(Math\.max\(now - day, lastDepTs \+ 1\)\) \}/.test(fnSrc) && /createdAt: \{ \$gte: new Date\(now - 3 \* day\) \}/.test(fnSrc) && /getTime\(\) < lastDepTs\) recentImage = false/.test(fnSrc));
+  res = await run({ msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'Cargame', timestamp: new Date(Date.now() - 1000) } });
+  t('#260o "Cargame" sin nada pendiente ⇒ manda el CBU', res === 'cbu' && S.cbuFor === 'u1', { res });
+  res = await run({ pendingReceipts: 1, msg: { id: 'm1', senderId: 'u1', type: 'text', content: 'Cargame', timestamp: new Date(Date.now() - 1000) } });
+  t('#260o "Cargame" con un comprobante esperando ⇒ persona (quiere que se lo acrediten)', res === 'skipped' && S.cbuFor === undefined && S.aiCalls === 0 && !toClient().length, { res });
   res = await run({ anyOpenPayout: true });
   t('#260f con cualquier retiro sin terminar (no solo el último) no contesta', res === 'skipped' && !toClient().length, { res });
   res = await run({ ai: { ok: true, reply: '', handoff: false, ignore: false, usage: {}, model: 'claude-haiku-5-5' } });

@@ -320,7 +320,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   si no sabe (`unknown`) no le escribe al cliente; lo aprendido se usa
   solo `approved` (lo aprueba una persona, o la revisión automática `_sbAutoReview` si el owner prendió la tilde `autoApprove`, #260c:
   solo respuestas de AGENTES, nunca lo que propone la IA, y siempre pasando `judgeLearned` + `learnIsSafe`); si le preguntan en serio si es un bot, no lo niega; con un comprobante esperando, un retiro sin terminar o un pase sin
-  atender no contesta ni cierra el chat (`_sbPendingForHuman`). Toda ruta / evento nuevo que le entregue mensajes al CLIENTE pasa por
+  atender no contesta ni cierra el chat (`_sbPendingForHuman`) — salvo el pedido de CBU, que se manda siempre (owner 24/12, #260o); "pendiente" = posterior a la última carga acreditada. Toda ruta / evento nuevo que le entregue mensajes al CLIENTE pasa por
   `_sbPublicMsg` (no le viaja la marca del bot). Un mensaje nuevo de "persona del equipo" que no sea de un rol del
   panel tiene que entrar en `_sbHumanQuery`, o el bot contesta encima. No renombrar `// ===== #260 SOPORTE CON IA` / su `fin`. Es un PILOTO
   en esta app: no replicar sin que el owner lo pida. Test: `node scripts/test-support-bot.js`.

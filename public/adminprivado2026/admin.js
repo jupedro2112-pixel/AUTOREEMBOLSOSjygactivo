@@ -5156,7 +5156,7 @@ function setButtonLoading(button, isLoading, loadingText = 'Cargando...') {
     if (!button) return;
     
     if (isLoading) {
-        button.dataset.originalText = button.innerHTML;
+        if (!button.disabled) button.dataset.originalText = button.innerHTML; // ya estaba "cargando" (reintento forzado): no pisar el texto original
         button.innerHTML = `<span class="icon icon-sync" style="animation: spin 1s linear infinite;"></span> ${loadingText}`;
         button.disabled = true;
         button.style.opacity = '0.7';

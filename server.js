@@ -14807,18 +14807,21 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     }
 
     // #252: "carga en curso" — la Transaction recién se crea al final (bonos, saldo, mensajes): la carga sin comprobante mira esta marca.
-    if (await featureFlags.isOn('knownSender').catch(() => false)) await User.updateOne({ id: user.id }, { $set: { manualChargeAt: new Date(), manualChargeAmount: parseFloat(amount) } }).catch(() => {});
+    const _mk = new Date(); let _mkSet = false;
+    if (await featureFlags.isOn('knownSender').catch(() => false)) { await User.updateOne({ id: user.id }, { $set: { manualChargeAt: _mk, manualChargeAmount: parseFloat(amount) } }).catch(() => {}); _mkSet = true; }
 
     // #262 (owner 24/12) AVISO INTERNO al cajero: si el sistema está cargando SOLO, en este mismo momento, una transferencia de este
     // cliente por el mismo monto (reclamada, todavía sin terminar), una carga a mano ahora serían DOS cargas. Se frena con un aviso
     // que ve solo el cajero (el cliente no recibe nada) y él puede forzar si es otra plata. Va pegado a la plataforma y DESPUÉS de
     // la marca `manualChargeAt` (la carga sola a un conocido lee esa marca después de reclamar: cada lado escribe y después lee).
-    if (!_bankMovementId && !_preClaim && !(req.body && req.body.autoForce === true)) {
+    // Corre también si la manual reservó OTRA transferencia (una vieja del mismo monto): la que está en vuelo es otra.
+    if (!_bankMovementId && !(req.body && req.body.autoForce === true)) {
       try {
-        const _fl = await BankMovement.find({ direction: 'Inbound', matchStatus: 'claiming', matchedUserId: user.id, claimingAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount').limit(20).lean();
+        const _fl = await BankMovement.find({ direction: 'Inbound', matchStatus: 'claiming', matchedUserId: user.id, movementId: { $ne: _preClaim ? _preClaim.target.movementId : '' }, claimingAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount').limit(20).lean();
         if (_fl.some((x) => _amountsEqual(x.amount, parseFloat(amount)))) {
-          await User.updateOne({ id: user.id }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {});
-          return res.status(409).json({ error: `El sistema está cargando SOLO, en este momento, una transferencia de $${Number(amount).toLocaleString('es-AR')} de este cliente. Esperá unos segundos y mirá el chat: si cargás ahora pueden entrar las dos. No se cargó.`, code: 'AUTO_IN_FLIGHT', canForce: true });
+          if (_mkSet) await User.updateOne({ id: user.id, manualChargeAt: _mk }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {}); // solo la marca propia
+          if (_preClaim) { await _sharedRelease(_shDep).catch(() => {}); await _preRelease(); _preClaim = null; } // lo que esta carga había reservado vuelve como estaba (no se cargó nada)
+          return res.status(409).json({ error: `Ya hay una carga EN CURSO de $${Number(amount).toLocaleString('es-AR')} para este cliente (el sistema la está cargando sola, o la está cargando otro cajero). Esperá unos segundos y mirá el chat: si cargás ahora pueden entrar las dos. No se cargó.`, code: 'AUTO_IN_FLIGHT', canForce: true });
         }
       } catch (e) { logger.warn(`[deposit] no pudo mirar las cargas automáticas en curso: ${e.message}`); }
     }

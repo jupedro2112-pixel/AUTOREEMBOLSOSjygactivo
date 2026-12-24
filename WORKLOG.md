@@ -8339,3 +8339,17 @@ Sin hallazgos de plata mal dicha ni de carga doble; 4 retrocesos del #260z8 corr
 - Observación de la auditoría para decidir con el owner (preexistente): en modo "Cargar de verdad" (sin foto), tras un rechazo de
   la plataforma se reintenta sola a los ~30 s mientras al cajero le llega "cargá MANUAL". El aviso #262 cubre el caso en vuelo.
 
+## #262b — ajustes de la auditoría del aviso de carga manual (2026-12-24)
+
+Sin hallazgos graves (el 409 no deja nada reservado; al cliente no le llega nada). Ajustes:
+- El chequeo corre también cuando la manual reservó OTRA transferencia (una vieja del mismo monto); en ese 409 se suelta lo
+  reservado (`_sharedRelease` + `_preRelease`).
+- La marca `manualChargeAt` se borra solo si es la propia (`_mk`).
+- Texto: "Ya hay una carga EN CURSO… (el sistema la está cargando sola, o la está cargando otro cajero)" — también salta por otra
+  carga manual simultánea (doble clic / dos cajeros), que antes pasaba.
+- Panel: el botón ya no queda con el giro "Procesando…" tras forzar. SW v147.
+- **Fuera de alcance, para decidir con el owner:** (1) si la automática reclama DESPUÉS del chequeo (la manual ya está en la
+  plataforma) siguen pudiendo entrar las dos — arreglo: escribir `manualChargeAt` siempre y que TODA carga automática la relea
+  antes de enviar (cambia la automática); (2) carga manual segundos DESPUÉS de que la automática terminó: sin aviso; (3) una
+  transferencia `needs_review` "AMBIGUO" la consume una carga manual sin pedir confirmación (preexistente).
+

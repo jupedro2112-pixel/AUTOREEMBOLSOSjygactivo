@@ -840,10 +840,44 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('auditoría: preguntas distintas con una palabra cambiada de cada lado no son "la misma"', diffQ.length === 0, diffQ);
   const cbQ = cs(6, { question: 'quiero cargar', kind: 'cbu', sugDraft: '', agentAnswer: '' });
   t('auditoría: el pedido de CBU dominado no depende del saludo, la cortesía ni el monto', ['hola quiero cargar', 'quiero cargar porfa', 'quiero cargar 5 mil', 'Quiero cargar!!'].every((x) => !!sb.mastered(x, cbQ, 'cbu', '')) && !sb.mastered('no quiero cargar', cbQ, 'cbu', '') && !sb.mastered('ya cargue', cbQ, 'cbu', ''));
-  t('auditoría: "robandome / me robaban / ladrones" siguen siendo reclamo; "comprobante" y "probar" no', ['estan robandome', 'me robaban', 'son unos ladrones', 'me afanaron'].every((x) => sb.isHardComplaint(x)) && !sb.isHardComplaint('ok voy a probar') && !/\brob\(\?!ot\)/.test('x') && /\\brob\(\?!ot\)\\w\*\|chorr\|ladr/.test(fnSrc));
+  t('auditoría: "robandome / me robaban / ladrones" siguen siendo reclamo; "comprobante" y "probar" no', ['estan robandome', 'me robaban', 'son unos ladrones', 'me afanaron'].every((x) => sb.isHardComplaint(x)) && !sb.isHardComplaint('ok voy a probar') && ['hola soy roberto quiero cargar', 'transferencia de Roberto Gomez', 'a nombre de robledo', 'mande el comprobante'].every((x) => !sb.isHardComplaint(x)) && /const bad = \/estaf\|\\brob\(o\|a\|ar\|/.test(fnSrc));
   reset({}); api.reset(); S.logs.m0 = { messageId: 'm0', userId: 'u1', question: 'quiero cargar', sugStatus: 'solo', sent: true, createdAt: new Date(Date.now() - 5 * 60000), sugAt: new Date(Date.now() - 5 * 60000), agentAnswer: '' };
   await api._sbOnAgentMessage('u1', 'caro', '¿Pudiste cargar?', 'text');
   t('auditoría: una pregunta de seguimiento del agente no es una corrección de la respuesta sola', S.logs.m0.sugStatus === 'solo', S.logs.m0);
+
+  // cuarta auditoría (#260z4)
+  console.log('14) correcciones de la auditoría del #260z3: el estado de la plata lo escribe el código');
+  const U5 = (o) => ({ money: Object.assign({ deposits: [{ amount: 5000, min: 200 }], payouts: [] }, o) });
+  const old5 = [['Sí, ya entró.', 'te hice otra carga recien', 'deposit'], ['Sí, ya la tenés acreditada.', 'hice una transferencia fijate', 'deposit'], ['Ya está acreditada, mucha suerte.', 'ahi te mande 5 mil', 'none'], ['Quedate tranquilo que está todo bien.', 'te transferi', 'deposit'], ['Todo perfecto con la última transferencia que mandaste.', 'te mande un comprobante, esta?', 'deposit']].filter(([r0, c0, k0]) => sb.stateBacked(r0, U5(), c0, k0));
+  t('auditoría GRAVE: una carga VIEJA (200 min, sin comprobante nuevo) NO respalda un "ya entró" sobre lo que el cliente dice haber mandado recién', old5.length === 0, old5);
+  const otra5 = [['Tu carga ya entró.', 'te hice otra carga recien'], ['Tu carga ya entró.', 'no me acreditaron el segundo comprobante'], ['Tu carga ya entró.', 'transferi de nuevo']].filter(([r0, c0]) => sb.stateBacked(r0, U5({ deposits: [{ amount: 5000, min: 5 }] }), c0, 'deposit'));
+  t('auditoría GRAVE: si el cliente habla de "otra / de nuevo / la segunda", ni una carga de hace 5 minutos respalda', otra5.length === 0, otra5);
+  t('auditoría: con comprobante en la charla respalda solo la carga POSTERIOR a ese comprobante', !sb.stateBacked('Tu carga ya entró.', U5({ deposits: [{ amount: 5000, min: 5 }], lastImageMin: 3 }), 'no me acredito', 'deposit') && sb.stateBacked('Tu carga ya entró.', U5({ deposits: [{ amount: 5000, min: 2 }], lastImageMin: 3, afterImage: { amount: 5000, min: 2 } }), 'no me acredito', 'deposit'));
+  t('auditoría: "el envío a tu CBU está perfecto" con solo una carga real no sale (habla de un pago)', !sb.stateBacked('El envío a tu CBU está perfecto.', U5({ deposits: [{ amount: 5000, min: 5 }] }), 'llego?', 'deposit'));
+  ax.next = aiResp({ reply: 'Sí genio!! ya te impactó todo, andá a jugar tranqui que son $5.000 y te regalo suerte', money_claim: 'deposit', send_cbu: false, unknown: false });
+  let g4 = await sb.generateReply({ facts: {}, user: { money: { deposits: [{ amount: 5000, min: 4 }], payouts: [] } }, history: [{ role: 'user', text: '[cliente] no me acredito la carga' }] });
+  ax.next = aiResp({ reply: 'Tu carga de $5.000 ya figura acreditada.', money_claim: 'deposit', send_cbu: false, unknown: false });
+  const g4b = await sb.generateReply({ facts: {}, user: { money: { deposits: [{ amount: 5000, min: 4 }], payouts: [] } }, history: [{ role: 'user', text: '[cliente] no me acredito la carga' }] });
+  t('#260z4 con el dato real, lo que le llega al cliente es la frase que arma el CÓDIGO (monto y tiempo de la base), no el texto libre de la IA', g4b.ok && !g4b.handoff && g4b.reply === 'Tu carga de $5.000 ya está acreditada, entró hace 4 minutos. Fijate el saldo y cualquier cosa avisame.' && g4.ok && (g4.handoff || g4.reply === g4b.reply), [g4, g4b]);
+  ax.next = aiResp({ reply: 'Las cargas se acreditan en minutos una vez que mandás el comprobante.', money_claim: 'future', send_cbu: false, unknown: false });
+  g4 = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] cuanto tarda una carga' }] });
+  t('auditoría: una regla general marcada "future" por la IA NO se frena (solo frena si el texto promete de verdad)', g4.ok && !g4.handoff && /se acreditan en minutos/.test(g4.reply), g4);
+  // segundo control: la respuesta "inocente" pasa las dos primeras capas, y el control aparte la frena
+  const seq = [aiResp({ reply: 'Todo en orden, ya podés jugar tranquilo.', money_claim: 'none', send_cbu: false, unknown: false }), { data: { content: [{ type: 'text', text: JSON.stringify({ claim: 'deposit' }) }], usage: { input_tokens: 10, output_tokens: 2 } } }];
+  let c0 = ax.calls.length;
+  Object.defineProperty(ax, 'next', { configurable: true, get: () => seq[Math.min(Math.max(ax.calls.length - c0 - 1, 0), seq.length - 1)] });
+  g4 = await sb.generateReply({ facts: {}, user: {}, judgeMoney: true, history: [{ role: 'user', text: '[cliente] me cargaron?' }] });
+  const judged = ax.calls.length - c0 === 2 && g4.ok && g4.handoff === true && g4.reply === '' && g4.moneyBy === 'control';
+  c0 = ax.calls.length; g4 = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] me cargaron?' }] });
+  const jn = ax.calls.length - c0;
+  Object.defineProperty(ax, 'next', { configurable: true, writable: true, value: null });
+  t('#260z4 segundo control aparte: cuando la respuesta puede salir sola y el cliente pregunta por su plata, un "todo en orden, ya podés jugar" NO sale; sin esa condición no se gasta la segunda consulta', judged && jn === 1, { judged, jn, g4 });
+  t('auditoría: una corrección CORTA del agente a una respuesta sola sí cuenta ("No, es $3000"); "¿pudiste cargar?" no', /\\d\|\\bno\\b\|perd\[oó\]n/.test(fnSrc));
+  reset({}); api.reset(); S.logs.m0 = { messageId: 'm0', userId: 'u1', question: 'cual es el minimo', sugStatus: 'solo', sent: true, createdAt: new Date(Date.now() - 60000), sugAt: new Date(Date.now() - 60000), agentAnswer: '' };
+  await api._sbOnAgentMessage('u1', 'caro', 'No, es $3000', 'text');
+  t('auditoría: …probado: "No, es $3000" deja la fila como corregida', S.logs.m0.sugStatus === 'corrected', S.logs.m0);
+  t('auditoría: paráfrasis no son "conflicto" ("las 24 horas" / "Sí, las 24 hs"); los antónimos sí', sb.mastered('que horario de atencion tienen', base('que horario de atencion tienen', 'Atendemos las 24 horas, todos los días.'), 'ai', 'Sí, atendemos las 24 hs, todos los días.') && !sb.mastered('pregunta de prueba larga', base('pregunta de prueba larga', 'Podés retirar con bono'), 'ai', 'Podés retirar sin bono'));
+  t('auditoría: una aceptada con el cliente que reaccionó sin quedar conforme ("pasame con un humano") no suma para "dominado"', sb.afterKind('pasame con un humano') === 'bad' && sb.afterKind('gracias 👎') === 'bad' && !sb.mastered('cual es el minimo para retirar', cs(6, { afterKind: 'other' }), 'ai', 'El retiro mínimo es de $4.999'));
 
   // enganche: el mensaje del cliente
   reset(); api.reset(); let ran = 0; const realRun = api._sbRun;

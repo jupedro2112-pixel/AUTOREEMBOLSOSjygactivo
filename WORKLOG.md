@@ -8179,3 +8179,23 @@ manda uno viejo, cargarle igual la transferencia que ya está reconocida como su
   comprobante que no se pudo leer o no era el de esta transferencia".
 - Tests: `node scripts/test-shared-ledger.js` 151 OK (18 nuevos). SW v142.
 
+## #260z4 — el estado de la plata lo escribe el CÓDIGO + segundo control (auditoría del #260z3) (2026-12-24)
+
+La auditoría del #260z3 volvió a medir 35–48% de fugas del detector de texto con frases nuevas y concluyó que detectar frases no
+generaliza. Además encontró dos fugas graves en `stateBacked`: una carga vieja (hasta 6 h) respaldaba un "ya entró" sobre una
+transferencia NUEVA, y con `money_claim:'deposit'` salía cualquier texto. Cambios:
+- **`moneyBacking(user, clientText)`**: lo único que respalda es la carga POSTERIOR al último comprobante (o, sin comprobante en la
+  charla, de ≤ 30 min) y un retiro pagado; nada si el cliente habla de "otra / de nuevo / la segunda" o hay `unmatched`.
+- **`moneyTemplate`**: si la respuesta afirma algo de plata y está respaldado, al cliente le llega la frase que arma el CÓDIGO con
+  el monto y el tiempo de la base ("Tu carga de $X ya está acreditada, entró hace N minutos…"), no el texto libre de la IA.
+- **`judgeMoney`** (segundo control, otra consulta corta a la IA con solo el mensaje del cliente y la respuesta): corre cuando la
+  respuesta puede salir sin que la mire una persona (`judgeMoney:true` = modo RESPONDER, o PROPONER con la tilde de contestar sola)
+  y el cliente venía hablando de su plata o la respuesta trae "ya / listo / hecho / saldo". Si dice que afirma algo y no hay dato,
+  no sale. Cualquier falla del control cuenta como "afirma" (lado seguro). `r.moneyBy` dice qué capa frenó (ia / texto / control).
+- `money_claim:'future'` ya no frena por sí solo (frenaba "las cargas se acreditan en minutos"): solo si el texto promete.
+- Menores: corrección corta del agente a una respuesta sola ("No, es $3000") cuenta; `_polarDiff` por pares antónimos reales (las
+  paráfrasis ya no dan conflicto); una aceptada con reacción no conforme no suma para "dominado"; `rob…` ya no toma "Roberto";
+  `keepOpen` solo por sugerencias sin atender de la última media hora; menos frenos de más (sorteos, "semana pasada", "los que
+  cargaron").
+- Tests 343 OK. **Nada de esto se probó contra la IA real.**
+

@@ -1998,3 +1998,7 @@ transferencia reconocida queda `noReceipt.mode:'espera'` hasta que ese cliente m
 `_knownFromWait` revisa todo de nuevo y carga por `_knownFire` → `hgcashAutoCarga({ known: { receipt:true } })`. Campos nuevos:
 `Comprobante.looksReceipt`, `Comprobante.knownUsedFor`; `BankMovement.noReceipt.{mode:'espera'|'evaluando', via, trigger, retry}`.
 
+**#260z4.** Freno de plata de `generateReply`: `flagged` = `money_claim` (deposit / payout / both) ∨ `replyPromises` ∨ `statesMoney`
+∨ `judgeMoney` (solo con `p.judgeMoney` y contexto de plata). Con `flagged`: `backedInfo` (usa `moneyBacking`) ⇒ `reply =
+moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.
+

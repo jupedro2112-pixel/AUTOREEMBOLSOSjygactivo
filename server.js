@@ -9524,7 +9524,7 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
     // Tampoco es corrección un "¿pudiste cargar?" o un "dale, suerte" del agente (una pregunta de seguimiento o un saludo corto).
     if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
-      && !/\?\s*$/.test(a.trim()) && a.trim().split(/\s+/).length > 3
+      && (/\d|\bno\b|perd[oó]n|disculp|error|\bmal\b|equivoc/i.test(a) || (!/\?\s*$/.test(a.trim()) && supportBot.ignoreNotAllowed(a) !== 'ack' && a.trim().split(/\s+/).length > 3))
       && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
       _sbCasesCache = { at: 0, v: _sbCasesCache.v };
@@ -9681,7 +9681,7 @@ async function _sbRun(userId, username, messageId) {
   let stateEx = false;
   if (reply && complaint && !uf.blocked && uf.moneyFresh) {
     const tn = _all.join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const bad = /estaf|\brob(?!ot)\w*|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta/.test(tn);
+    const bad = /estaf|\brob(o|a|ar|an|as|aron|ando\w*|aban|e|en|aste|arme|arte)\b|\bme rob\w+|chorr|ladr|denunc|abogad|defensa del consumidor|persona real|hablar con|\bgan(e|o|amos)\b|premio|bonos?\b|bonus|regal|fueguito|ruleta|reembols|benefici|sorte|me (toco|salio|corresponde)|\d ?%|por ?ciento|\bmenos\b|de mas\b|me sacaron|\botr[oa]s?\b|\bdos\b|\b2\b|segund|falta/.test(tn);
     const aboutPay = /retir|\bpag|cobr/.test(tn), aboutDep = /carg|tra?n?sf|comprobante|deposit|acredit|fichas?|saldo/.test(tn);
     if (!bad && ((uf.depFresh && aboutDep && !aboutPay) || (uf.payFresh && aboutPay && !aboutDep))) { complaint = false; stateEx = true; }
   }
@@ -9703,7 +9703,7 @@ async function _sbRun(userId, username, messageId) {
       if (await Message.exists({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': { $ne: 'cbu' }, timestamp: { $gte: new Date(now - 10 * 60000) } })) return null;
       // …ni si quedó una pregunta anterior suya esperando a un agente (una sugerencia abierta o vencida).
       m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))))
-        || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - cfg.pauseHours * 3600 * 1000) }, sugStatus: { $in: ['open', 'stale'] } }));
+        || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - 30 * 60000) }, sugStatus: { $in: ['open', 'stale'] }, agentAnswer: '' })); // solo lo de la última media hora
       return m;
     } catch (_) { return null; }
   };
@@ -9739,7 +9739,8 @@ async function _sbRun(userId, username, messageId) {
   const examples = supportBot.pickExamples(text, approved.filter((e) => assist ? true : e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
   if (cfg.mode === 'suggest') { try { const seenQ = new Set(examples.map((e) => String(e.question))); for (const c of supportBot.caseExamples(text, await _sbCases(), 6)) if (!seenQ.has(c.question) && examples.length < 14) examples.push(c); } catch (_) {} } // #260y memoria de casos
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
-  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null }); // #260r + su manual
+  const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null,
+    judgeMoney: cfg.mode === 'reply' || (cfg.mode === 'suggest' && cfg.autoSolo === true && !assist) }); // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {

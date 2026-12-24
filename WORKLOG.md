@@ -8353,3 +8353,20 @@ Sin hallazgos graves (el 409 no deja nada reservado; al cliente no le llega nada
   antes de enviar (cambia la automática); (2) carga manual segundos DESPUÉS de que la automática terminó: sin aviso; (3) una
   transferencia `needs_review` "AMBIGUO" la consume una carga manual sin pedir confirmación (preexistente).
 
+## #262c — los dos casos que faltaban del aviso de carga manual (2026-12-24)
+
+Owner: "sí, cerrá esos dos casos también".
+1. **La automática arranca DESPUÉS de que el cajero mandó la suya.** La marca `User.manualChargeAt` / `manualChargeAmount` ahora
+   se escribe SIEMPRE en `POST /api/admin/deposit` (antes solo con la llave de carga a conocidos) y `hgcashAutoCarga` la relee
+   pegada a la plataforma en TODA carga automática (`!assign`): con una manual del mismo monto en los últimos 3 min (10 para la
+   carga a conocidos, como antes) NO carga — el movimiento queda `needs_review` con el cliente vinculado y una nota interna; la
+   carga manual, al terminar, lo consume (`hgcashConsumeOnManualDeposit`). Si la manual no entró, se asigna desde la bandeja.
+   La marca se borra (solo la propia, `_mkClear`) si la manual seguro no salió (409, rechazo limpio, excepción antes de enviar).
+2. **La automática YA terminó.** La carga manual contesta el mismo 409 con forzar si hay un movimiento `auto_charged` de ese
+   cliente y monto en los últimos 10 min ("el sistema YA le cargó SOLO $X hace N min").
+- Todo interno: respuesta al panel y notas `adminOnly`. SW del panel v148.
+- Efecto a saber: dos transferencias REALES del mismo monto seguidas (una la carga el cajero, la otra llega en esos 3 min) ⇒ la
+  segunda queda para revisión en vez de cargarse sola; y una carga manual legítima del mismo monto tras una automática pide
+  confirmar. Es el costo de no cargar doble.
+- Tests: comprobaciones sobre el código en `test-shared-ledger.js` (167 OK); la ruta y la carrera no se ejecutan en pruebas.
+

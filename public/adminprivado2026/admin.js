@@ -3423,7 +3423,7 @@ async function handleDeposit(sharedForce, autoForce) {
         const data = await response.json();
         
         if (data.code === 'SHARED_TAKEN' && data.canForce && sharedForce !== true && confirm('🔗 ' + data.error + '\n\n¿Verificaste que es OTRA transferencia y la querés cargar igual?')) return await handleDeposit(true, autoForce === true);
-        if (data.code === 'AUTO_IN_FLIGHT' && data.canForce && autoForce !== true) { if (confirm('⏳ ' + data.error + '\n\nAceptar = cargar IGUAL (solo si estás seguro de que es OTRA plata).\nCancelar = esperar (recomendado).')) return await handleDeposit(sharedForce === true, true); showToast('No se cargó: esperá unos segundos y fijate si entró sola.', 'info'); return; }
+        if (data.code === 'AUTO_IN_FLIGHT' && data.canForce && autoForce !== true) { if (confirm('⏳ ' + data.error + '\n\nAceptar = cargar IGUAL (solo si estás seguro de que es OTRA plata).\nCancelar = esperar (recomendado).')) return await handleDeposit(sharedForce === true, true); showToast('No se cargó. Mirá el chat y el saldo del cliente antes de volver a cargar.', 'info'); return; }
         if (!response.ok) {
             throw new Error(data.error || 'Error al realizar depósito');
         }

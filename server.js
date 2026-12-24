@@ -3550,11 +3550,20 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     const _genGo = !!(_genDec && _genDec.apply);
 
     // #252: ¿un cajero empezó a cargarla a mano recién? La marca se relee acá, pegada a la plataforma.
-    if (known) {
+    // #262c (owner 24/12): lo mismo para TODA carga automática (no la asignada por un cajero): si un cajero está cargando a
+    // mano ese mismo monto AHORA (marca de los últimos 3 min), no se carga sola — serían dos cargas. Queda para revisión con el
+    // cliente ya vinculado: la carga manual, al terminar, la consume (`hgcashConsumeOnManualDeposit`). Nota interna, nada al cliente.
+    if (!assign) {
       const mu = await User.findOne({ id: user.id }).select('manualChargeAt manualChargeAmount').lean();
-      if (mu && mu.manualChargeAt && Date.now() - new Date(mu.manualChargeAt).getTime() < 10 * 60 * 1000 && _amountsEqual(mu.manualChargeAmount, amount)) {
+      const _mAge = mu && mu.manualChargeAt ? Date.now() - new Date(mu.manualChargeAt).getTime() : Infinity;
+      if (_mAge < (known ? 10 : 3) * 60 * 1000 && _amountsEqual(mu.manualChargeAmount, amount)) {
         if (chargeLocked) { try { await HgcashCharge.deleteOne({ chargeKey }); } catch (_) {} }
-        await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending', claimingAt: null } });
+        if (known) { await BankMovement.updateOne({ movementId: movement.movementId }, { $set: { matchStatus: 'pending', claimingAt: null } }); return { ok: false, reason: 'manual_in_progress' }; }
+        await BankMovement.updateOne({ movementId: movement.movementId },
+          { $set: { matchStatus: 'needs_review', claimingAt: null, matchedUserId: user.id, matchedUsername: user.username, matchedComprobanteId: compId, chargeError: `un cajero está cargando a mano $${Number(amount)} a este cliente en este momento` } });
+        if (compId) await Comprobante.updateOne({ id: compId }, { $set: { bankMatchStatus: 'needs_review', matchedMovementId: movement.movementId } });
+        await _emitAdminOnlyChatNote(user.id, user.username, `🏦 ⏳ Llegó la transferencia de $${Number(amount).toLocaleString('es-AR')} mientras un cajero la estaba cargando A MANO: NO se cargó sola (serían dos cargas). Si la carga manual entró, queda vinculada sola; si no entró, asignala desde la bandeja.`).catch(() => {});
+        _emitHgcashUpdate('manual en curso', movement.movementId);
         return { ok: false, reason: 'manual_in_progress' };
       }
     }
@@ -14700,6 +14709,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
   // #246b: transferencia reservada ANTES de acreditar sin que el agente la eligiera (por monto / titular). `_platSent` = ya se
   // llamó a la plataforma; `_credited` = la plataforma confirmó. Fuera del try: el catch decide qué hacer con la reserva.
   let _preClaim = null, _platSent = false, _credited = false, _depTxIdOut = null, _depUser = null, _shDep = null, _shNotThis = []; // _sh*: #251
+  // #262c marca "carga manual EN CURSO" de esta carga (fecha exacta + usuario): se borra SOLO la propia y solo si la carga seguro no salió
+  let _mk = null, _mkUid = null;
+  const _mkClear = () => (_mk && _mkUid) ? User.updateOne({ id: _mkUid, manualChargeAt: _mk }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {}) : Promise.resolve();
   try {
     let { userId, username, amount, bonus = 0, description } = req.body; // `bonus` puede pisarse con el bono de LOTE automático (#149)
     let _loteClaim = null; // #149: % de lote aplicado solo en esta carga (null = no hubo)
@@ -14807,8 +14819,9 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     }
 
     // #252: "carga en curso" — la Transaction recién se crea al final (bonos, saldo, mensajes): la carga sin comprobante mira esta marca.
-    const _mk = new Date(); let _mkSet = false;
-    if (await featureFlags.isOn('knownSender').catch(() => false)) { await User.updateOne({ id: user.id }, { $set: { manualChargeAt: _mk, manualChargeAmount: parseFloat(amount) } }).catch(() => {}); _mkSet = true; }
+    // #262c (owner 24/12): la marca se escribe SIEMPRE (antes solo con la carga a conocidos): toda carga automática la relee pegada a la plataforma.
+    _mk = new Date(); _mkUid = user.id;
+    await User.updateOne({ id: user.id }, { $set: { manualChargeAt: _mk, manualChargeAmount: parseFloat(amount) } }).catch(() => { _mk = null; });
 
     // #262 (owner 24/12) AVISO INTERNO al cajero: si el sistema está cargando SOLO, en este mismo momento, una transferencia de este
     // cliente por el mismo monto (reclamada, todavía sin terminar), una carga a mano ahora serían DOS cargas. Se frena con un aviso
@@ -14819,9 +14832,18 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       try {
         const _fl = await BankMovement.find({ direction: 'Inbound', matchStatus: 'claiming', matchedUserId: user.id, movementId: { $ne: _preClaim ? _preClaim.target.movementId : '' }, claimingAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount').limit(20).lean();
         if (_fl.some((x) => _amountsEqual(x.amount, parseFloat(amount)))) {
-          if (_mkSet) await User.updateOne({ id: user.id, manualChargeAt: _mk }, { $unset: { manualChargeAt: 1, manualChargeAmount: 1 } }).catch(() => {}); // solo la marca propia
+          await _mkClear(); // solo la marca propia
           if (_preClaim) { await _sharedRelease(_shDep).catch(() => {}); await _preRelease(); _preClaim = null; } // lo que esta carga había reservado vuelve como estaba (no se cargó nada)
           return res.status(409).json({ error: `Ya hay una carga EN CURSO de $${Number(amount).toLocaleString('es-AR')} para este cliente (el sistema la está cargando sola, o la está cargando otro cajero). Esperá unos segundos y mirá el chat: si cargás ahora pueden entrar las dos. No se cargó.`, code: 'AUTO_IN_FLIGHT', canForce: true });
+        }
+        // #262c la automática YA TERMINÓ hace instantes (el cajero no llegó a ver la nota): mismo aviso interno, con forzar.
+        const _dn = await BankMovement.find({ direction: 'Inbound', matchStatus: 'auto_charged', matchedUserId: user.id, chargedAt: { $gte: new Date(Date.now() - 10 * 60 * 1000) } }).select('movementId amount chargedAt').limit(20).lean();
+        const _dn1 = _dn.find((x) => _amountsEqual(x.amount, parseFloat(amount)));
+        if (_dn1) {
+          await _mkClear();
+          if (_preClaim) { await _sharedRelease(_shDep).catch(() => {}); await _preRelease(); _preClaim = null; }
+          const _ago = Math.max(1, Math.round((Date.now() - new Date(_dn1.chargedAt).getTime()) / 60000));
+          return res.status(409).json({ error: `A este cliente el sistema YA le cargó SOLO $${Number(amount).toLocaleString('es-AR')} hace ${_ago} min. Mirá el chat y el saldo: si cargás ahora puede quedar cargado dos veces. No se cargó.`, code: 'AUTO_IN_FLIGHT', canForce: true });
         }
       } catch (e) { logger.warn(`[deposit] no pudo mirar las cargas automáticas en curso: ${e.message}`); }
     }
@@ -15476,6 +15498,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
         bonusError: bonusRequested && !bonusActuallyApplied ? jugaygana.errToString(bonusJgResult?.error || 'sin respuesta') : null
       });
     } else {
+      await _mkClear(); // #262c: rechazo limpio, la carga manual NO entró: la automática puede seguir
       await _sharedRelease(_shDep); // #251: antes de devolverla a la bandeja
       await _bankRelease(); // #155: la transferencia vuelve a la bandeja
       await _preRelease(); // #246b: la reservada antes de acreditar vuelve a su estado (la carga NO entró)
@@ -15489,6 +15512,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // aviso del banco la acreditaría otra vez).
     const _notSent = !_platSent || (error && error.platformNotSent === true);
     if (_notSent) await _sharedRelease(_shDep); // #251
+    if (_notSent) await _mkClear(); // #262c
     const _reviewNote = { chargeError: _credited
       ? 'carga manual ACREDITADA pero falló un paso posterior: NO volver a cargar sin mirar el saldo'
       : 'carga manual con error: verificar en la plataforma si entró antes de volver a cargar' };

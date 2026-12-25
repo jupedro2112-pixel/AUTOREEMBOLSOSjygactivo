@@ -340,9 +340,11 @@ const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|
 function talksOther(clientText) {
   const h = _norm(clientText || '').replace(/\b\d{1,2}:\d{2}\b/g, ' ').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b/g, ' # ').replace(/\s+/g, ' ');
   // dos montos, o un monto "más / de nuevo": "mandé 5000 y después 5000", "mandé 5 mil más"
-  // dos montos con un "más" en el medio ("5000 hoy más 5000 ayer", "5000 a la mañana, más tarde mandé 5000"), sin contar los "más" de duración / espera
-  const h2 = h.replace(/\bmas de (\d+|una|un|media)\b|\bmas o menos\b|\b(no|sin|nada)( \w+){0,2} mas\b|\besperar mas\b/g, ' ');
-  if (/#[^#]*\bmas\b[^#]*#/.test(h2) || /\bfalta\w* (acreditar|cargar) # que (mande|hice|transferi|pase) (despues|recien|ahora|hoy)\b/.test(h)) return true;
+  // #260z14 DOS montos en lo que escribió = no se puede saber de cuál transferencia habla ⇒ persona. Regla simple a propósito
+  // (las listas de "más / después" entre los montos no convergían; montos DISTINTOS ya los frena `_clientAmounts`). No cuenta el
+  // monto que solo REPITE el ya nombrado: "los 5000", "esos 5000", "mis 5000", "eran / son 5000".
+  if ((h.replace(/\b(los|esos|estos|mis|eran|son) #/g, ' ').match(/#/g) || []).length >= 2) return true;
+  if (/\bfalta\w* (que me )?(acredit|carg)\w* (\w+ ){0,2}#[^#]*\b(despues|recien|ahora|hace)\b/.test(h)) return true;
   if (/\bfaltan (acreditar|cargar) (las|\d|#)|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda)\b|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
   return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }

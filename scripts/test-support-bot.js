@@ -931,6 +931,10 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260z10 el cliente que DESCRIBE su carga ("te mandé el pago", "transferí al alias de ustedes") no se toma como pregunta por un retiro', d10.length === 0, d10);
   const f10 = ['son las 3 y no entro mi carga', 'a eso de las 3 mande 4000', 'pasaron mas de 2 horas y no entro', 'mande 5000 mas o menos', 'mande mas temprano', 'falta acreditar mi carga'].filter((c) => sb.talksOther(c));
   t('#260z10 no frenan: "son las 3", "más de 2 horas", "5000 más o menos", "falta acreditar mi carga"', f10.length === 0, f10);
+  // duodécima auditoría (#260z14)
+  const o14 = ['mande 5000 hace mas de una hora y recien 5000', 'mande 5000 mas o menos a las 3 y a las 5 mande 5000', 'mande 5000, despues mande 5000', 'primero 5000 y ahora 5000', '5000 ayer, 5000 hoy', 'mande 5000 y mi hermano 5000', 'transferi 5000 a la mañana y 5000 a la tarde', 'falta acreditar 5000 que te mande recien', 'falta acreditar 5000 que envie despues', 'falta acreditar los 5000 que mande despues'].filter((c) => !sb.talksOther(c) || sb.stateBacked('Listo, ya entró.', M5(), c, 'deposit'));
+  const n14 = ['transferi 5000 y no entro', 'mande 5000 hace mas de una hora, los 5000 no entraron', 'mande 5000, esos 5000 no aparecen', 'te mande 5000, eran 5000 justos', 'falta acreditar 5000', 'me cargaron?'].filter((c) => sb.talksOther(c));
+  t('#260z14 DOS montos en el mensaje ⇒ persona (con o sin "más / después"); repetir el mismo ("los 5000", "esos 5000") o nombrar uno solo no frena', o14.length === 0 && n14.length === 0, [o14, n14]);
   // undécima auditoría (#260z13)
   const mk12 = (q, d) => [{ userId: 'm', kind: 'ai', question: q, sugStatus: 'corrected', sugText: sb.MARK_BAD, sugDraft: d }];
   const P13 = { money: { deposits: [], payouts: [{ amount: 8000, status: 'paid', min: 30, paidMin: 10 }] } };

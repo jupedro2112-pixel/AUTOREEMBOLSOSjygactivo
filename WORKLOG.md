@@ -8473,3 +8473,15 @@ La auditoría aprobó el #262f (carga manual: todos los casos ejecutados dan bie
   filtro. La garantía real es: en PROPONER sin la tilde todo lo ve un agente; con la tilde / en RESPONDER, `judgeTopic`. Antes de
   prender la tilde hay que medir `judgeTopic` y `judgeMoney` con la IA real mirando el registro unos días.
 
+## #260z14 — dos montos en el mensaje ⇒ persona (auditoría del #260z13) (2026-12-25)
+
+El owner desplegó `e076a4f` (PROPONER, tilde `autoSolo` APAGADA). La auditoría del #260z13 no encontró nada nuevo del lado
+inseguro y propuso cerrar el agujero de "dos transferencias del mismo monto" con una regla en vez de más frases:
+- `talksOther`: si el cliente nombra DOS montos ⇒ true (persona). No cuenta el que solo repite el ya nombrado ("los 5000",
+  "esos 5000", "mis 5000", "eran / son 5000"). Reemplaza la lista de "más" entre montos.
+- "falta acreditar 5000 que te mandé recién / que envié después / hace un rato" ⇒ true (patrón general, no una redacción exacta).
+- Tests 388 OK.
+- **Para prender la tilde falta:** medir `judgeTopic` / `judgeMoney` con la IA real sobre el registro (casos de prueba: "ya me
+  hicieron la transferencia?", "ya está en mi cuenta?", "ya me llegó?" con solo una carga real — hoy dependen de `judgeTopic`),
+  y confirmar que "y?" / "??" dan "unsure".
+

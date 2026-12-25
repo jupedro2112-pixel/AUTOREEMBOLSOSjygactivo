@@ -8608,3 +8608,15 @@ por el owner ("hacelo"):
 - `docs/ARCHITECTURE.md` corregido (el manual: `sent` vale salvo `bad`).
 - Tests 404 OK.
 
+
+**Cierre del #260z21 (auditoría independiente, 2026-12-25):** se puede desplegar en PROPONER con la tilde apagada; nada nuevo le
+llega al cliente y el borrador del agente es el mismo. **ESTADO: el owner despliega `478ed06` y lo deja unos días aprendiendo.**
+Pendientes para ANTES de prender la tilde (ninguno afecta hoy; no tocar código hasta mirar el medidor del panel):
+- B1 `server.js` regla del "no…": "no nada, gracias" / "No, nada 👍" (con coma o emoji) cuentan como que estuvo mal. Arreglo:
+  `nada( mas)?[\s,.!]*(gracias|todo bien)?[^a-z0-9]*$`.
+- B2 `topicExamples` `_qk`: preguntas sin palabras útiles ("y?") dan clave vacía; los montos chocan. No comparar con clave vacía.
+- B3 `_sbManualRun`: excluir por `moneyDato` solo cuando `sugStatus === 'sent'`.
+- Observación: en reclamos el agente suele escribir por su cuenta (`ignored` = "no"); si el medidor muestra muchos, que `ignored`
+  en una fila `complaint` no cuente.
+- Trabas anotadas en #260z20 (reclamo fuerte / agente en 15 min / seguimiento del agente tras una respuesta sola).
+- Medir con la IA real: mirar "🎯 Respuestas de plata" del panel tras unos días.

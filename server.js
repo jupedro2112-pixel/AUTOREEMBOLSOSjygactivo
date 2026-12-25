@@ -9726,10 +9726,14 @@ async function _sbRun(userId, username, messageId) {
   const assist = cfg.mode === 'suggest' && complaint && !uf.blocked;
   // #260y ¿Puede contestar SOLA aunque esté en PROPONER? Solo con la tilde del owner, si los agentes ya aceptaron tal cual este
   // tipo de pregunta (`mastered`), sin reclamo ni plata pendiente, con el chat en Abiertos y sin un agente atendiéndolo.
-  const soloCheck = async (kind, draft) => {
+  // #260z17 `alt`: la frase de plata del CÓDIGO no puede "dominarse" por respuesta igual (monto y tiempo cambian siempre): sale sola
+  // si el control de tema dijo "yes" Y ya demostró contra los agentes que acierta (`topicTrusted`). Con `alt` no frena la foto
+  // reciente (el dato exige una carga acreditada DESPUÉS de esa foto), sí un retiro abierto o un comprobante sin resolver.
+  const soloCheck = async (kind, draft, alt) => {
     try {
-      if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || assist || soft || complaint || uf.blocked || sugMoney) return null;
-      const m = supportBot.mastered(text, await _sbCases(), kind, draft); if (!m) return null;
+      if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || assist || soft || complaint || uf.blocked || (alt ? (uf.payoutOpen || uf.pendingReceipts > 0) : sugMoney)) return null;
+      const _cs = await _sbCases();
+      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt) : null); if (!m) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
@@ -9742,10 +9746,13 @@ async function _sbRun(userId, username, messageId) {
       // …ni si quedó una pregunta anterior suya esperando a un agente (una sugerencia abierta o vencida).
       m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))))
         || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - 30 * 60000) }, sugStatus: { $in: ['open', 'stale'] }, agentAnswer: '' })); // solo lo de la última media hora
+      if (m.topic) m.keepOpen = true; // una respuesta de plata sola nunca cierra el chat
       return m;
     } catch (_) { return null; }
   };
-  const soloNote = (m, what) => _emitAdminOnlyChatNote(userId, username, `🤖 La IA contestó SOLA (${what}): este tipo de pregunta ya la domina — los agentes aceptaron ${m.accepted} respuestas iguales sin cambiarlas.`).catch(() => {});
+  const soloNote = (m, what) => _emitAdminOnlyChatNote(userId, username, m.topic
+    ? `🤖 La IA contestó SOLA con un dato real de plata (${what}): el control acertó las últimas ${m.accepted} veces contra los agentes. Si estuvo mal, marcala con 👎.`
+    : `🤖 La IA contestó SOLA (${what}): este tipo de pregunta ya la domina — los agentes aceptaron ${m.accepted} respuestas iguales sin cambiarlas.`).catch(() => {});
   const endAssist = (draft, why) => end('complaint', { reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, { complaints: 1, handoffs: 1 });
   if ((uf.blocked || complaint) && !assist) {
     const reason = uf.blocked ? 'cuenta bloqueada' : 'reclamo / plata';
@@ -9831,7 +9838,9 @@ async function _sbRun(userId, username, messageId) {
   }
   if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx });
   else {
-    let m = await soloCheck('ai', r.reply);
+    // #260z17 frase de plata del código + dato real + el control dijo "yes" ⇒ puede salir sola si el control ya se ganó la confianza
+    const _alt = (r.moneyDato && r.topic === 'yes' && (r.moneyBy === 'ia' || r.moneyBy === 'texto')) ? supportBot.topicTrusted(casesAll) : null;
+    let m = await soloCheck('ai', r.reply, _alt);
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
@@ -9958,7 +9967,7 @@ app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asyn
         watching: m.items.filter((x) => !supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).sort((a, b) => b.clients.length - a.clients.length || b.last - a.last).slice(0, 60).map((x) => ({ text: x.text, n: x.clients.length, temp: x.temp })),
         temp: m.items.filter((x) => x.temp && supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).map((x) => x.text),
         updatedAt: m.updatedAt, ranAt: m.ranAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: m.lastError }; } catch (_) {}
-    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual, topic: await _sbCases().then((c) => supportBot.topicScore(c)).catch(() => null) });
+    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual, topic: await _sbCases().then((c) => Object.assign(supportBot.topicScore(c), { trusted: !!supportBot.topicTrusted(c), need: supportBot.TOPIC_MIN, needClients: supportBot.TOPIC_MIN_CLIENTS })).catch(() => null) });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
 app.post('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {

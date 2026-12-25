@@ -532,6 +532,24 @@ function topicScore(cases) {
   }
   return r;
 }
+// #260z17 (owner 25/12: "una IA que no necesite de nadie… y a futuro que no tenga que aceptar porque van a estar todas bien").
+// ¿El control de tema YA demostró contra los agentes que acierta? De las últimas TOPIC_WINDOW veces que dijo "yes" (y un agente
+// decidió): al menos TOPIC_MIN aceptadas tal cual, de TOPIC_MIN_CLIENTS clientes distintos, y NINGUNA que el agente no haya
+// mandado así. Un solo error dentro de la ventana le quita la confianza hasta que salga de la ventana.
+const TOPIC_WINDOW = 30, TOPIC_MIN = 15, TOPIC_MIN_CLIENTS = 5;
+function topicTrusted(cases) {
+  let seen = 0, ok = 0; const users = new Set();
+  for (const c of (cases || [])) { // de la más nueva a la más vieja
+    if (!c || c.topicSame !== 'yes') continue;
+    // una respuesta de plata que salió SOLA y el cliente reclamó, o que un agente marcó mal: confianza perdida
+    if (c.moneyDato && c.sugStatus === 'solo' && c.afterKind === 'bad' && seen < TOPIC_WINDOW) return null;
+    const v = topicVerdict(c); if (!v) continue;
+    if (++seen > TOPIC_WINDOW) break;
+    if (v === 'no') return null;
+    ok++; users.add(String(c.userId));
+  }
+  return (ok >= TOPIC_MIN && users.size >= TOPIC_MIN_CLIENTS) ? { accepted: ok, topic: true } : null;
+}
 async function judgeTopic(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
   const parts = [datoText(p.info)];
@@ -1332,7 +1350,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  MARK_BAD, markedBad, talksOther, judgeTopic, datoText, topicVerdict, topicExamples, topicScore,
+  MARK_BAD, markedBad, talksOther, judgeTopic, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

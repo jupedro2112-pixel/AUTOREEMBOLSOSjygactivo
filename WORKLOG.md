@@ -8521,3 +8521,21 @@ lo que mostraron las rondas z8–z15. Decisión: **no se agregan más frases** a
   el owner: dejar que salga sola cuando el control lleve N aciertos seguidos contra agentes (es aflojar la regla #260y: lo decide él).
 - SW del panel v149. Tests 394 OK.
 
+## #260z17 — la respuesta de plata sale SOLA cuando el control ya se ganó la confianza (2026-12-25)
+
+Owner: "¿por qué lo tengo que decir yo? ya te expliqué bien qué es lo que quiero: una IA que no necesite de nadie más que de los
+agentes para aprender sola, que sugiera respuestas para ir aprendiendo y a futuro que no tenga que aceptar porque van a estar todas
+bien". ⇒ Autorización explícita para que la frase de plata también salga sola (antes no podía: `mastered` pide la MISMA respuesta
+y en estas el monto y el tiempo cambian siempre).
+- `supportBot.topicTrusted(casos)`: de las últimas 30 veces que el control de tema dijo "yes" y un agente decidió: 15+ enviadas tal
+  cual (y sin reclamo del cliente), de 5+ clientes distintos, y NINGUNA que el agente no haya mandado así. Un error dentro de la
+  ventana, o una que salió sola y el cliente reclamó, quita la confianza hasta que salga de la ventana.
+- `_sbRun` (PROPONER): frase del código + dato real + control "yes" + `topicTrusted` ⇒ `soloCheck('ai', reply, alt)`. Sigue
+  exigiendo la tilde `autoSolo`, sin reclamo, sin retiro abierto ni comprobante sin resolver, sin agente escribiendo en 15 min,
+  tope de respuestas, una sola cada 10 min, y que no esté marcada "👎". No frena la foto reciente (el dato ya exige una carga
+  acreditada DESPUÉS de esa foto). Nunca cierra el chat. Nota interna propia ("contestó SOLA con un dato real de plata").
+- Panel: la línea "🎯 Respuestas de plata" dice si ya se ganó la confianza o cuánto le falta. SW v150.
+- **Qué falta para la meta del owner (99% sola):** (1) días de uso en PROPONER para que junte casos; (2) prender la tilde; (3) el
+  resto de las respuestas ya aprende con `mastered` + manual propio. No hay más trabajo manual del owner.
+- Tests 397 OK.
+

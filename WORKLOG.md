@@ -8456,3 +8456,20 @@ El auditor EJECUTÓ los casos A–E contra el #262e: dan lo esperado (1 carga do
 - Sigue pendiente (preexistente, solo hgcash): segundo aviso de la MISMA transferencia con otro id tras una manual vinculada.
 - Tests 168 OK (de texto).
 
+## #260z13 — correcciones de la auditoría del #260z12 (2026-12-25)
+
+La auditoría aprobó el #262f (carga manual: todos los casos ejecutados dan bien) y encontró tres retrocesos del #260z12 en las frases:
+- **Ambiguo ⇒ persona** (`PAY_WEAK_RE`): "ya está hecho el pago?", "se envió el pago?", "hizo el pago el cajero?", "el pago de mi
+  cuenta ya salió?" no dicen si es la carga del cliente o su retiro. Con solo esas palabras (sin nada que nombre la carga ni el
+  retiro) `backedInfo` devuelve null: no sale ni la frase de la carga ni la del retiro. `PAY_MINE_RE` volvió a ser solo primera
+  persona + "les llegó el pago / la transferencia".
+- `_containsAnswer`: "1 retiro" = "un retiro" en los dos sentidos (una marcada con "1" volvía a salir escrita con "un").
+- `talksOther`: vuelve el patrón "dos montos con un 'más' en el medio", quitando antes los "más" de duración / espera ("más de una
+  hora", "más o menos", "no tengo más saldo"); suma "falta acreditar 5000 que mandé después".
+- Prompt de `judgeTopic`: solo un mensaje corto que NOMBRA la carga / el retiro es "yes"; "y?", "??", "hola?" son "unsure".
+- Comentarios de `server.js` que decían 3 min (son 10).
+- Anotado, sin cambio: si el owner sube `duplicateGuardMinutes` por encima de 10, la marca de 10 min queda corta.
+- Tests 387 OK. **Lección de las rondas z8–z13:** las listas de frases no convergen (cada ajuste mueve un borde); son un primer
+  filtro. La garantía real es: en PROPONER sin la tilde todo lo ve un agente; con la tilde / en RESPONDER, `judgeTopic`. Antes de
+  prender la tilde hay que medir `judgeTopic` y `judgeMoney` con la IA real mirando el registro unos días.
+

@@ -340,7 +340,10 @@ const OTHER_ONE_RE = /\botr[oa]s?\b(?! (consulta|pregunta|cosa|duda))|(transfer|
 function talksOther(clientText) {
   const h = _norm(clientText || '').replace(/\b\d{1,2}:\d{2}\b/g, ' ').replace(/\$ ?\d[\d.,]*|\b\d{1,3}(?:[.,]\d{3})+\b|\b\d+(?:[.,]\d+)? ?(mil|lucas?|lukas?|luquitas?|k)\b|\b\d{3,}\b/g, ' # ').replace(/\s+/g, ' ');
   // dos montos, o un monto "más / de nuevo": "mandé 5000 y después 5000", "mandé 5 mil más"
-  if (/# mas (temprano|tarde)\b[^#]*#|\bfaltan (acreditar|cargar) (las|\d|#)|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda)\b|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
+  // dos montos con un "más" en el medio ("5000 hoy más 5000 ayer", "5000 a la mañana, más tarde mandé 5000"), sin contar los "más" de duración / espera
+  const h2 = h.replace(/\bmas de (\d+|una|un|media)\b|\bmas o menos\b|\b(no|sin|nada)( \w+){0,2} mas\b|\besperar mas\b/g, ' ');
+  if (/#[^#]*\bmas\b[^#]*#/.test(h2) || /\bfalta\w* (acreditar|cargar) # que (mande|hice|transferi|pase) (despues|recien|ahora|hoy)\b/.test(h)) return true;
+  if (/\bfaltan (acreditar|cargar) (las|\d|#)|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda)\b|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
   return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }
 const GIFT_TALK_RE = /\bbonos?\b|bonus|premio|regal|ruleta|reembols|fueguito|sorte|referid|comision|cashback|\bpromo|reintegr|devoluc|\bgiros?\b|bonific|cupon|torneo|gratis/;
@@ -348,7 +351,9 @@ const DEP_TALK_RE = /\bcarg|acredit|deposit|fichas?|comprobante|transfer|transfi
 const PAY_TALK_RE = /retir|cobr|\bme pag(aron|an|o)\b|\bpagaron\b|\bmi pago\b|\bme hicieron (el|un) pago\b|\bpagad[oa]s?\b|\b(a|en) mi (cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b|\bme (transfirieron|mandaron|giraron|depositaron)\b|salio mi/; // 'mercado pago', 'alias', 'ya pagué' NO: así describe su CARGA
 const PAY_WIDE_RE = /\b(el|un) pago\b|\bya pago\b|\b(a|en|al) (el )?(cbu|cvu|alias|banco|mercado ?pago|home ?banking|billetera)\b/;
 // el cliente describe un envío SUYO (o de alguien por él): "mandamos al alias", "mi señora hizo el pago", "¿les llegó el pago?", "hecho el pago"
-const PAY_MINE_RE = /\b(mande|transferi|envie|pase|deposite|pague|hice|realice|cargue|gire|mandamos|transferimos|enviamos|pagamos|hicimos|depositamos|giramos|hizo|hecho|enviad[oa]|realizad[oa]|recibieron|vieron)\b|\bacabo de\b|\b(les|le) (llego|entro|figura)\b|\bse envio\b|\bde mi (cuenta|banco|billetera)\b|\bpor mi\b/;
+const PAY_MINE_RE = /\b(mande|transferi|envie|pase|deposite|pague|hice|realice|cargue|gire|mandamos|transferimos|enviamos|pagamos|hicimos|depositamos|giramos)\b|\bacabo de\b|\b(les|le) (llego|entro) (el|la|mi) (pago|transferencia|plata|comprobante)\b/;
+// #260z13 palabras que NO dicen quién envió ("ya está hecho el pago?" puede ser su carga o su retiro): con solo estas, AMBIGUO ⇒ persona
+const PAY_WEAK_RE = /\b(hizo|hecho|enviad[oa]|realizad[oa]|recibieron|vieron)\b|\b(les|le) (llego|entro|figura)\b|\bse envio\b|\bde mi (cuenta|banco|billetera)\b|\bpor mi\b/;
 // montos que nombra el CLIENTE ("10 mil", "10 lucas", "10k", "10.000", "10000")
 function _clientAmounts(ct) {
   const out = [];
@@ -383,7 +388,9 @@ function backedInfo(reply, user, clientText, claim) {
   // (auditoría #260z4) lo que PREGUNTÓ el cliente manda: otro tema (bono, premio), otro monto, o carga / retiro
   if (GIFT_TALK_RE.test(ct)) return null;
   // "ya enviaron al cbu?", "ya salió el pago?" = pregunta por un pago, SALVO que el cliente describa un envío suyo ("mandé al cbu…", "hice el pago")
-  const ctPay = PAY_TALK_RE.test(ct) || (PAY_WIDE_RE.test(ct) && !PAY_MINE_RE.test(ct)), ctDep = DEP_TALK_RE.test(ct.replace(/\bme (transfirieron|mandaron|giraron|depositaron)\b/g, ' ')); // "ya me transfirieron?" = pregunta por un retiro
+  const _wide = PAY_WIDE_RE.test(ct) && !PAY_MINE_RE.test(ct), _weak = _wide && PAY_WEAK_RE.test(ct);
+  if (_weak && !PAY_TALK_RE.test(ct) && !DEP_TALK_RE.test(ct)) return null; // #260z13: no se sabe si habla de su carga o de su retiro ⇒ ni una frase ni la otra
+  const ctPay = PAY_TALK_RE.test(ct) || (_wide && !_weak), ctDep = DEP_TALK_RE.test(ct.replace(/\bme (transfirieron|mandaron|giraron|depositaron)\b/g, ' ')); // "ya me transfirieron?" = pregunta por un retiro
   const b = { dep: (ctPay && !ctDep) ? null : b0.dep, pay: (ctDep && !ctPay) ? null : b0.pay };
   if (claim === 'both' && !(ctDep && ctPay)) claim = ctPay ? 'payout' : (ctDep ? 'deposit' : 'both');
   if (!b.dep && !b.pay) return null;
@@ -477,7 +484,7 @@ const TOPIC_JUDGE_PROMPT = [
   '¿El cliente está preguntando EXACTAMENTE por eso?',
   '- "yes": pregunta o reclama por UNA sola carga (o un solo retiro) y nada indica que sea otra distinta a la del dato.',
   '- "no": habla de otra cosa: otro monto, más de una transferencia, "otra", "la segunda", "de nuevo", "una más", una posterior a la del dato, un bono, un premio, una promo, o pregunta por un retiro y el dato es una carga (o al revés).',
-  '- Un mensaje corto de espera o insistencia ("y?", "sigo esperando", "??", "hola?", "me cargaron?") sin nada que indique otra cosa es "yes".',
+  '- Un mensaje corto que NOMBRA la carga o el retiro del dato ("me cargaron?", "sigo esperando la carga", "ya me pagaron?") sin nada que indique otra cosa es "yes". Uno que no nombra nada ("y?", "??", "hola?") es "unsure".',
   '- Si el dato trae una carga Y un retiro: "yes" solo si el cliente pregunta por las DOS cosas.',
   '- "unsure": no se puede saber.',
   'Ante la duda, "unsure".'
@@ -1183,7 +1190,9 @@ function _containsAnswer(draft, marked) {
   const W = _dig(W0), MD = _dig(MW), M = [...MD].filter((w) => w.length > 2);
   if (M.length < 4 || _hasNo(W0) !== _hasNo(MW)) return false;
   // la respuesta CORREGIDA (otro número, o una palabra que invierte el sentido) no es "la misma": no se bloquea
-  if ([...MD].some((w) => /\d/.test(w) && !W.has(w)) || [...W].some((w) => /\d/.test(w) && !MD.has(w))) return false;
+  const _one = (set) => set.has('1') || set.has('un') || set.has('una') || set.has('uno'); // "1 retiro" = "un retiro" (pero "un / una" solos no cuentan como número)
+  const _numIn = (w, set) => set.has(w) || (w === '1' && _one(set));
+  if ([...MD].some((w) => /\d/.test(w) && !_numIn(w, W)) || [...W].some((w) => /\d/.test(w) && !_numIn(w, MD))) return false;
   if (_polarDiff(W0, MW)) return false;
   return M.filter((w) => W.has(w)).length / M.length >= 0.85;
 }

@@ -3551,7 +3551,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
 
     // #252: ¿un cajero empezó a cargarla a mano recién? La marca se relee acá, pegada a la plataforma.
     // #262c (owner 24/12): lo mismo para TODA carga automática (no la asignada por un cajero): si un cajero está cargando a
-    // mano ese mismo monto AHORA (marca de los últimos 3 min), no se carga sola — serían dos cargas. Queda para revisión con el
+    // mano ese mismo monto AHORA (marca de los últimos 10 min), no se carga sola — serían dos cargas. Queda para revisión con el
     // cliente ya vinculado: la carga manual, al terminar, la consume (`hgcashConsumeOnManualDeposit`). Nota interna, nada al cliente.
     if (!assign) {
       const mu = await User.findOne({ id: user.id }).select('manualChargeAt manualChargeAmount').lean();
@@ -15433,7 +15433,7 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
           }
           const _cm = await BankMovement.findOne({ transactionId: _depositTxId }).select('movementId').lean();
           if (_cm && _cm.movementId) {
-            if (_preWasClean) await _mkClear(); // #262d/#262e: vinculada a una transferencia LIMPIA ⇒ otra real del mismo monto puede cargarse sola. Si lo vinculado era una vieja en revisión (o se encontró tarde), la marca se queda sus 3 min.
+            if (_preWasClean) await _mkClear(); // #262d/#262e: vinculada a una transferencia LIMPIA ⇒ otra real del mismo monto puede cargarse sola. Si lo vinculado era una vieja en revisión (o se encontró tarde), la marca se queda sus 10 min.
             await Transaction.updateOne({ id: _depositTxId, 'metadata.movementId': null }, { $set: { 'metadata.movementId': _cm.movementId } });
             if (_dcDepAcct) _dniCbuUsageTouch(); // #244: vinculada a un banco con API ⇒ deja de contar para el tope del especial
           }

@@ -492,7 +492,7 @@ const TOPIC_JUDGE_PROMPT = [
   '- Un mensaje corto que NOMBRA la carga o el retiro del dato ("me cargaron?", "sigo esperando la carga", "ya me pagaron?") sin nada que indique otra cosa es "yes". Uno que no nombra nada ("y?", "??", "hola?") es "unsure".',
   '- Si el dato trae una carga Y un retiro: "yes" solo si el cliente pregunta por las DOS cosas.',
   '- "unsure": no se puede saber.',
-  '- Si vienen <casos_reales>, son decisiones reales de los agentes del equipo ante otros clientes: usalos como guía de criterio (un caso parecido marcado "no" pesa más que tu intuición).',
+  '- Si vienen <casos_reales>, son decisiones reales de los agentes del equipo ante otros clientes: son mensajes ante los que el agente NO dejó salir la frase. Si el mensaje actual se parece a uno de ellos, "no". Si no se parece a ninguno, decidí con las reglas de arriba (que no haya un caso parecido NO es motivo para decir "no").',
   'Ante la duda, "unsure".'
 ].join('\n');
 // #260z16 (owner 25/12: "que no defina cada frase que pueda decir, es imposible; que vaya aprendiendo siempre"). El control de tema
@@ -507,20 +507,33 @@ function datoText(i) {
 /** Qué decidió el AGENTE ante la frase de plata propuesta: 'yes' = la envió tal cual y el cliente no reclamó; 'no' = la cambió / la descartó / el cliente reclamó. */
 function topicVerdict(c) {
   if (!c || !c.moneyDato || !c.question) return '';
-  if (c.sugStatus === 'sent') return c.afterKind === 'bad' ? 'no' : 'yes';
-  if (['edited', 'discarded', 'corrected'].includes(c.sugStatus)) return 'no';
+  // (auditoría #260z18) "yes" exige una señal INDEPENDIENTE del agente: el cliente quedó conforme (`afterKind:'ok'`). Aceptada sin
+  // reacción del cliente no enseña ni suma confianza (un agente apurado que acepta todo no alcanza).
+  if (c.sugStatus === 'sent') return c.afterKind === 'bad' ? 'no' : (c.afterKind === 'ok' ? 'yes' : '');
+  // editada conservando la frase propuesta (le agregó un saludo): no dice nada sobre el tema
+  if (c.sugStatus === 'edited') { const d = _norm(c.sugDraft || '').slice(0, 40), e = _norm(c.sugText || ''); return (d && e && e.includes(d)) ? '' : 'no'; }
+  if (c.sugStatus === 'discarded' || c.sugStatus === 'corrected') return 'no';
   return '';
 }
-/** Casos reales para el control (los más nuevos, un cliente una vez, mitad "yes" y mitad "no"). Nada con link, teléfono, @ ni números largos. */
+/** ¿La pregunta de OTRO cliente puede viajar a la IA como ejemplo? Nada con link, teléfono, @, números largos, cuenta / alias /
+ *  titular / usuario, nombre propio, ni caracteres con los que se pueda fabricar un ejemplo (comillas, barras, "dato:"). */
+function topicQSafe(q) {
+  q = String(q || '');
+  return !!q && q.length <= 160 && textIsSafe(q) && !/\d{6,}/.test(q.replace(/[ .-]/g, '')) && !MANUAL_ACCOUNT_RE.test(q)
+    && !/["|`\\{}\[\]]|\b(dato|cliente|usuario|soy|me llamo|nombre)\b ?:?/i.test(q) && !/[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+ [A-ZÁÉÍÓÚÑ][a-záéíóúñ]+/.test(q);
+}
+/** Casos reales para el control: SOLO los que el agente no dejó pasar ("no"), los más nuevos, un cliente una vez. (auditoría
+ *  #260z18: los "yes" no se mandan — el control no debe aflojarse por lo que aceptó un agente; la confianza se gana con `topicTrusted`.) */
 function topicExamples(cases, n) {
-  const max = Math.max(2, Math.min(Number(n) || 12, 16)), half = Math.ceil(max / 2), out = { yes: [], no: [] }, users = new Set();
+  const max = Math.max(1, Math.min(Number(n) || 8, 12)), out = [], users = new Set();
   for (const c of (cases || [])) {
-    const v = topicVerdict(c); if (!v || out[v].length >= half) continue;
-    const q = String(c.question || '').replace(/\s+/g, ' ').trim().slice(-300);
-    if (!q || users.has(String(c.userId)) || !textIsSafe(q) || /\d{6,}/.test(q)) continue;
-    users.add(String(c.userId)); out[v].push({ q, dato: String(c.moneyDato).slice(0, 160), same: v });
+    if (out.length >= max) break;
+    if (topicVerdict(c) !== 'no') continue;
+    const q = String(c.question || '').replace(/\s+/g, ' ').trim();
+    if (users.has(String(c.userId)) || !topicQSafe(q)) continue;
+    users.add(String(c.userId)); out.push({ q, dato: String(c.moneyDato).slice(0, 160), same: 'no' });
   }
-  return out.yes.concat(out.no);
+  return out;
 }
 /** ¿Cuánto coincide el control con los agentes? (solo filas donde el control opinó y el agente decidió) */
 function topicScore(cases) {
@@ -553,7 +566,7 @@ function topicTrusted(cases) {
 async function judgeTopic(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
   const parts = [datoText(p.info)];
-  const ex = (Array.isArray(p.examples) ? p.examples : []).slice(0, 16).map((e) => `- cliente: "${_tag(e.q, 300)}" | dato: ${_tag(e.dato, 160)} | ${e.same === 'yes' ? 'yes (el agente envió la frase tal cual)' : 'no (el agente NO la envió así)'}`).join('\n');
+  const ex = (Array.isArray(p.examples) ? p.examples : []).slice(0, 16).filter((e) => e && e.same === 'no' && topicQSafe(e.q)).map((e) => `- cliente: ${JSON.stringify(_tag(e.q, 160))} | dato: ${_tag(e.dato, 160)} | no (el agente NO la envió así)`).join('\n');
   const body = { model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 1000, system: [{ type: 'text', text: TOPIC_JUDGE_PROMPT }],
     messages: [{ role: 'user', content: `<cliente>${_tag(String(p.clientText || '').slice(-600), 600)}</cliente>\n<dato>${parts.join(' y ')}</dato>${ex ? '\n<casos_reales>\n' + ex + '\n</casos_reales>' : ''}` }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema: TOPIC_JUDGE_SCHEMA } } };
@@ -1350,7 +1363,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  MARK_BAD, markedBad, talksOther, judgeTopic, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
+  MARK_BAD, markedBad, talksOther, judgeTopic, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, topicQSafe, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

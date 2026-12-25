@@ -8539,3 +8539,17 @@ y en estas el monto y el tiempo cambian siempre).
   resto de las respuestas ya aprende con `mastered` + manual propio. No hay más trabajo manual del owner.
 - Tests 397 OK.
 
+
+## #260z18 — correcciones de la auditoría del #260z16 (2026-12-25)
+
+Con la tilde apagada el #260z16 no cambiaba nada de lo que le llega al cliente. Reforzado cómo aprende el control de tema:
+- **"yes" exige que el cliente haya quedado conforme** (`afterKind:'ok'`): una aceptada sin reacción del cliente no enseña ni suma
+  confianza (un agente apurado que acepta todo no alcanza). Una editada que conserva la frase propuesta no cuenta como "no".
+- **Al control solo vuelven los casos "no"** (lo que el agente no dejó salir): los "yes" de un agente no lo aflojan. La confianza
+  para salir sola se gana aparte, con `topicTrusted`.
+- **Privacidad de los ejemplos** (`topicQSafe`): la pregunta de otro cliente no viaja si trae cuenta / alias / titular / usuario,
+  nombre propio, números largos, más de 160 caracteres, link, teléfono o @.
+- **Inyección:** no viaja una pregunta con comillas, barras o "dato:" / "cliente:" (un cliente no puede fabricar un ejemplo), y
+  cada línea se arma con `JSON.stringify`.
+- Anotado (ya existía, #260y): `caseExamples` filtra la pregunta solo con `learnIsSafe` + 6 cifras.
+- Tests 397 OK.

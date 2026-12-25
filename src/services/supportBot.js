@@ -512,6 +512,7 @@ function topicVerdict(c) {
   if (c.sugStatus === 'sent') return c.afterKind === 'bad' ? 'no' : 'yes';
   if (c.sugStatus === 'ignored') return 'no'; // no usó la frase: escribió otra cosa
   // editada conservando la frase propuesta (le agregó un saludo): no dice nada sobre el tema
+  if (c.sugStatus === 'edited' && !String(c.sugText || '').trim()) return ''; // la tomó para editar y todavía no envió nada (o la abandonó)
   if (c.sugStatus === 'edited') { const d = _norm(c.sugDraft || '').slice(0, 40), e = _norm(c.sugText || ''); return (d && e && e.includes(d)) ? '' : 'no'; }
   if (c.sugStatus === 'discarded' || c.sugStatus === 'corrected') return 'no';
   return '';
@@ -521,7 +522,7 @@ function topicVerdict(c) {
 function topicQSafe(q) {
   q = String(q || '');
   return !!q && q.length <= 160 && textIsSafe(q) && !/\d{6,}/.test(q.replace(/[ .-]/g, '')) && !MANUAL_ACCOUNT_RE.test(q)
-    && !/["|`\\{}\[\]]|\b(dato|cliente|usuario|soy|me llamo|nombre)\b ?:?/i.test(q) && !/[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+ [A-ZÁÉÍÓÚÑ][a-záéíóúñ]+/.test(q.replace(/^(hola|buenas|buen|buenos)( (tardes|noches|dias|días|dia|día))?[ ,!.]*/i, '').replace(/^./, (ch) => ch.toLowerCase()));
+    && !/["|`\\{}\[\]]|\b(dato|cliente|usuario|soy|me llamo|nombre)\b ?:?/i.test(q) && !/[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+ [A-ZÁÉÍÓÚÑ][a-záéíóúñ]+/.test(q.replace(/^(hola|buenas|buen|buenos)( (tardes|noches|dias|días|dia|día))?[ ,!.]*/i, ''));
 }
 /** Casos reales para el control: SOLO los que el agente no dejó pasar ("no"), los más nuevos, un cliente una vez. (auditoría
  *  #260z18: los "yes" no se mandan — el control no debe aflojarse por lo que aceptó un agente; la confianza se gana con `topicTrusted`.) */
@@ -529,12 +530,13 @@ function topicExamples(cases, n) {
   const max = Math.max(1, Math.min(Number(n) || 8, 12)), out = [], users = new Set();
   // (auditoría #260z20) para que el control no se bloquee solo: ejemplo "no" = el agente DESCARTÓ o CAMBIÓ la frase (no un "?" del
   // cliente ni un agente que escribió por su cuenta), y nunca una pregunta que otros agentes sí dejaron pasar ("me cargaron?").
-  const yesQ = new Set((cases || []).filter((c) => topicVerdict(c) === 'yes').map((c) => _norm(c.question || '')));
+  const _qk = (x) => qTokens(String(x || '')).slice().sort().join(' '); // por palabras: "me cargaron ?" = "hola me cargaron?"
+  const yesQ = new Set((cases || []).filter((c) => topicVerdict(c) === 'yes').map((c) => _qk(c.question)));
   for (const c of (cases || [])) {
     if (out.length >= max) break;
     if (topicVerdict(c) !== 'no' || !(c.sugStatus === 'discarded' || c.sugStatus === 'edited')) continue;
     const q = String(c.question || '').replace(/\s+/g, ' ').trim();
-    if (users.has(String(c.userId)) || !topicQSafe(q) || yesQ.has(_norm(q))) continue;
+    if (users.has(String(c.userId)) || !topicQSafe(q) || yesQ.has(_qk(q))) continue;
     users.add(String(c.userId)); out.push({ q, dato: String(c.moneyDato).slice(0, 160), same: 'no' });
   }
   return out;
@@ -1309,7 +1311,7 @@ function mastered(text, cases, kind, draft) {
       if (rel !== 'same') continue;                                                        // otra redacción: ni suma ni resta
     }
     if (c.afterKind === 'bad') { bad++; continue; }
-    if (c.afterKind === 'other') continue;                                                 // reaccionó, pero no quedó conforme: ni suma ni resta
+    if (c.afterKind === 'other') continue;                                                 // reaccionó, pero no quedó conforme ("pasame con un humano"): ni suma ni resta
     acc++; users.add(String(c.userId));
   }
   return (acc >= MASTER_MIN_ACCEPTED && users.size >= MASTER_MIN_CLIENTS && neg === 0 && bad <= 1) ? { accepted: acc } : null;

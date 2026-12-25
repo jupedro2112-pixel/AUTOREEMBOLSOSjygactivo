@@ -9529,7 +9529,7 @@ async function _sbNoteClientAfter(userId, text) {
   let _ak = supportBot.afterKind(text);
   // (auditoría #260z20) solo si no se entendió la reacción, y nunca una cortesía ("no gracias", "no, todo bien", "no hay problema")
   const _u = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
-  if (row.sugStatus === 'solo' && row.moneyDato && _ak === 'other' && /^no\b/.test(_u) && !/^no\b[\s,.!]*(gracias|todo bien|esta bien|hay (problema|drama)|pasa nada|te preocup|sabia|necesito|nada|era nada|problem)/.test(_u)) _ak = 'bad';
+  if (row.sugStatus === 'solo' && row.moneyDato && _ak === 'other' && /^no\b/.test(_u) && !/^no\b[\s,.!]*(gracias|todo bien|esta bien|hay (problema|drama)|pasa nada|te preocup|sabia|necesito|nada( mas)?( gracias)?[ .!]*$|era nada|problem)/.test(_u)) _ak = 'bad';
   await SupportBotLog.updateOne({ messageId: row.messageId, clientAfter: '' }, { $set: { clientAfter: String(text).slice(0, 300), afterKind: _ak } });
   if (row.sugStatus === 'solo' && _ak === 'bad') _sbCasesCache = { at: 0, v: _sbCasesCache.v }; // se relee ya: una sola que estuvo mal corta la confianza enseguida
 }
@@ -9768,7 +9768,7 @@ async function _sbRun(userId, username, messageId) {
   const soloNote = (m, what) => _emitAdminOnlyChatNote(userId, username, m.topic
     ? `🤖 La IA contestó SOLA con un dato real de plata (${what}): el control acertó las últimas ${m.accepted} veces contra los agentes. Si estuvo mal, marcala con 👎.`
     : `🤖 La IA contestó SOLA (${what}): este tipo de pregunta ya la domina — los agentes aceptaron ${m.accepted} respuestas iguales sin cambiarlas.`).catch(() => {});
-  const endAssist = (draft, why) => end('complaint', { reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, { complaints: 1, handoffs: 1 });
+  const endAssist = (draft, why, extra) => end('complaint', Object.assign({ reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, extra || {}), { complaints: 1, handoffs: 1 });
   if ((uf.blocked || complaint) && !assist) {
     const reason = uf.blocked ? 'cuenta bloqueada' : 'reclamo / plata';
     if (reply) await _sbHandoff(userId, username, reason, cfg, msg, '');
@@ -9805,9 +9805,9 @@ async function _sbRun(userId, username, messageId) {
   // y aprende de esos casos. Cuesta una consulta corta más, solo cuando hay una frase de plata con un dato real.
   let _topicEx = []; try { _topicEx = supportBot.topicExamples(await _sbCases(), 12); } catch (_) {}
   const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null,
-    judgeMoney: cfg.mode === 'reply', judgeTopic: cfg.mode === 'suggest' && !assist, topicExamples: _topicEx }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
+    judgeMoney: cfg.mode === 'reply', judgeTopic: cfg.mode === 'suggest', topicExamples: _topicEx }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
   _sbCost(r);
-  if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
+  if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : '', (r.ok && !r.ignore && r.reply) ? _mset(r) : {}); } // #260z21: los reclamos con frase de plata también dejan dato para aprender
   if (!r.ok) {
     if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
     if (r.handoff && reply) { await _sbHandoff(userId, username, 'la IA no quiso responder', cfg, msg, '', { silent: true }); return end('handoff', { reason: r.error }, { handoffs: 1 }); }

@@ -8593,3 +8593,18 @@ Con la tilde apagada el #260z19 no cambiaba nada para el cliente. Encontró que 
   (3) tras una respuesta sola, un seguimiento del agente de más de 3 palabras la pasa a `corrected` y corta la confianza.
 - Tests 402 OK.
 
+## #260z21 — los reclamos también enseñan al control de plata + detalles de la auditoría del #260z20 (2026-12-25)
+
+La auditoría del #260z20 aprobó el despliegue (PROPONER, tilde apagada) y verificó el camino completo del aprendizaje. Mejora pedida
+por el owner ("hacelo"):
+- **Reclamos:** con un mensaje tipo reclamo ("no me llegó la carga", "ya transferí, me cargaron?") el agente ya veía la frase de
+  plata como sugerencia, pero el control de tema no corría y no quedaba dato. Ahora `judgeTopic` corre también con `assist` y
+  `endAssist` guarda `moneyDato` / `topicSame`: esos casos cuentan en la medición y en la confianza. (Un reclamo sigue sin salir solo.)
+- Una pregunta que otro agente dejó pasar no vuelve como ejemplo "no" aunque esté escrita distinto (comparación por palabras).
+- Tomar una sugerencia para editar y no enviar nada no es un "no".
+- "Hola Nombre Apellido…" no viaja como ejemplo.
+- "no, nada que ver" tras una respuesta sola sí cuenta como que estuvo mal ("no, nada" / "no nada más gracias" no).
+- `mastered` sigue sin contar `afterKind:'other'` ("pasame con un humano"): ni suma ni resta (decisión de una auditoría anterior, con test).
+- `docs/ARCHITECTURE.md` corregido (el manual: `sent` vale salvo `bad`).
+- Tests 404 OK.
+

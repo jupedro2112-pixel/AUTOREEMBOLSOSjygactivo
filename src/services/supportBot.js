@@ -521,17 +521,20 @@ function topicVerdict(c) {
 function topicQSafe(q) {
   q = String(q || '');
   return !!q && q.length <= 160 && textIsSafe(q) && !/\d{6,}/.test(q.replace(/[ .-]/g, '')) && !MANUAL_ACCOUNT_RE.test(q)
-    && !/["|`\\{}\[\]]|\b(dato|cliente|usuario|soy|me llamo|nombre)\b ?:?/i.test(q) && !/[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+ [A-ZÁÉÍÓÚÑ][a-záéíóúñ]+/.test(q);
+    && !/["|`\\{}\[\]]|\b(dato|cliente|usuario|soy|me llamo|nombre)\b ?:?/i.test(q) && !/[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+ [A-ZÁÉÍÓÚÑ][a-záéíóúñ]+/.test(q.replace(/^(hola|buenas|buen|buenos)( (tardes|noches|dias|días|dia|día))?[ ,!.]*/i, '').replace(/^./, (ch) => ch.toLowerCase()));
 }
 /** Casos reales para el control: SOLO los que el agente no dejó pasar ("no"), los más nuevos, un cliente una vez. (auditoría
  *  #260z18: los "yes" no se mandan — el control no debe aflojarse por lo que aceptó un agente; la confianza se gana con `topicTrusted`.) */
 function topicExamples(cases, n) {
   const max = Math.max(1, Math.min(Number(n) || 8, 12)), out = [], users = new Set();
+  // (auditoría #260z20) para que el control no se bloquee solo: ejemplo "no" = el agente DESCARTÓ o CAMBIÓ la frase (no un "?" del
+  // cliente ni un agente que escribió por su cuenta), y nunca una pregunta que otros agentes sí dejaron pasar ("me cargaron?").
+  const yesQ = new Set((cases || []).filter((c) => topicVerdict(c) === 'yes').map((c) => _norm(c.question || '')));
   for (const c of (cases || [])) {
     if (out.length >= max) break;
-    if (topicVerdict(c) !== 'no') continue;
+    if (topicVerdict(c) !== 'no' || !(c.sugStatus === 'discarded' || c.sugStatus === 'edited')) continue;
     const q = String(c.question || '').replace(/\s+/g, ' ').trim();
-    if (users.has(String(c.userId)) || !topicQSafe(q)) continue;
+    if (users.has(String(c.userId)) || !topicQSafe(q) || yesQ.has(_norm(q))) continue;
     users.add(String(c.userId)); out.push({ q, dato: String(c.moneyDato).slice(0, 160), same: 'no' });
   }
   return out;
@@ -560,9 +563,10 @@ function topicTrusted(cases) {
     if (!c || c.topicSame !== 'yes') continue;
     if (c.moneyDato && seen < TOPIC_WINDOW && ((c.sugStatus === 'solo' && c.afterKind === 'bad') || c.sugStatus === 'corrected')) return null;
     const v = topicVerdict(c); if (!v) continue;
+    const k = String(c.userId), n = per.get(k) || 0;
+    if (v === 'yes' && n >= TOPIC_PER_CLIENT) continue; // el excedente de un cliente no suma NI gasta ventana
     if (++seen > TOPIC_WINDOW) break;
     if (v === 'no') { if (++wrong > TOPIC_MAX_WRONG) return null; continue; }
-    const k = String(c.userId), n = per.get(k) || 0; if (n >= TOPIC_PER_CLIENT) continue;
     per.set(k, n + 1); ok++;
   }
   return (ok >= TOPIC_MIN && per.size >= TOPIC_MIN_CLIENTS) ? { accepted: ok, topic: true } : null;
@@ -853,7 +857,7 @@ async function generateReply(p) {
   else if (flagged) {
     const info = (claim !== 'future' && !FUTURE_PROMISE_RE.test(_norm(reply))) ? backedInfo(reply, p.user, ctext, claim) : null;
     let topicDoubt = false;
-    if (info) { moneyDato = datoText(info); moneyMin = Math.max(info.dep ? Number(info.dep.min) || 0 : 0, info.pay ? Number(info.pay.paidMin) || 0 : 0); }
+    if (info) { moneyDato = datoText(info); const _fm = (x) => (x == null || !Number.isFinite(Number(x))) ? Infinity : Number(x); moneyMin = Math.max(info.dep ? _fm(info.dep.min) : 0, info.pay ? _fm(info.pay.paidMin) : 0); } // sin dato de tiempo = no es fresco
     // #260z11: la frase del código va a salir sin que la mire una persona ⇒ tercer control (¿pregunta por ESTE dato?)
     if (info && (p.judgeMoney === true || p.judgeTopic === true)) {
       const jt = await judgeTopic({ clientText: ctext, info, model: p.model, retryMs: p.judgeRetryMs, examples: p.topicExamples }); usage2 = _sumUsage0(usage2, jt.usage);
@@ -1042,7 +1046,7 @@ function manualApply(items, ops, rows, now) {
   const ev = (talks, text) => {
     const c = new Map(), a = new Set(); let first = 0, last = 0;
     for (const n of (Array.isArray(talks) ? talks : [])) {
-      const r = Number.isInteger(n) ? rows[n - 1] : null; if (!r || !r.userId || (text != null && (!backs(text, r) || (r.sugStatus === 'sent' && r.afterKind !== 'ok')))) continue; // una aceptada sin cliente conforme no prueba nada
+      const r = Number.isInteger(n) ? rows[n - 1] : null; if (!r || !r.userId || (text != null && (!backs(text, r) || (r.sugStatus === 'sent' && r.afterKind === 'bad')))) continue; // #260z20 (owner 25/12): una aceptada vale; solo no prueba nada si el cliente reclamó después
       const t = new Date(r.agentAt).getTime() || 0;
       c.set(String(r.userId), Math.max(c.get(String(r.userId)) || 0, t || now)); if (r.agentName) a.add(String(r.agentName));
       if (t) { last = Math.max(last, t); first = first ? Math.min(first, t) : t; }

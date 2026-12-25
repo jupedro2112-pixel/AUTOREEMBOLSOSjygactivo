@@ -8573,3 +8573,23 @@ algo como yo, que no te tenga que ir marcando todas las cosas". Las tres cosas q
 - Pendiente conocido: en varias instancias, un 👎 tarda hasta ~3 min en llegar a las otras.
 - Tests 398 OK.
 
+## #260z20 — correcciones de la auditoría del #260z19: el manual también aprende de lo aceptado, y trabas del aprendizaje (2026-12-25)
+
+Con la tilde apagada el #260z19 no cambiaba nada para el cliente. Encontró que la regla del owner no regía en todos lados:
+- **T1 (importante):** `manualApply` seguía descartando como prueba una sugerencia aceptada sin `afterKind:'ok'` (el manual no
+  aprendía de lo aceptado y se gastaba IA por nada). Ahora solo la descarta si el cliente reclamó (`'bad'`).
+- **"No gracias" no corta la confianza:** la regla "el cliente contesta 'no…' tras una de plata sola = estuvo mal" vale solo si no
+  se entendió la reacción y no es una cortesía ("no gracias", "no, todo bien", "no hay problema").
+- **El control no se bloquea solo:** como ejemplo "no" va únicamente lo que un agente DESCARTÓ o CAMBIÓ, y nunca una pregunta que
+  otro agente sí dejó pasar ("me cargaron?").
+- **La frase de plata sale sola solo por el camino del control** (dato fresco + confianza): `mastered` ya no la deja pasar por
+  "respuesta repetida" (se salteaba el tope de 30 min).
+- La confianza se calcula con los casos que devuelve la lectura (no con una memoria invalidada); sin dato de tiempo no es
+  "fresco"; el excedente de un cliente no gasta la ventana; la frase de plata de un cliente no entra al manual; un saludo con
+  mayúsculas no descarta un ejemplo.
+- **Pendiente para antes de prender la tilde (trabas, no riesgos):** (1) "ya transferí, entró?", "y la carga?", "mi carga?" se
+  tratan como reclamo fuerte ⇒ el control no corre y no suman ni salen solas: extender a PROPONER la excepción `stateEx` (#260t);
+  (2) "un agente escribió en los últimos 15 min" bloquea el flujo típico (el agente manda el CBU y el cliente pregunta a los 10 min);
+  (3) tras una respuesta sola, un seguimiento del agente de más de 3 palabras la pasa a `corrected` y corta la confianza.
+- Tests 402 OK.
+

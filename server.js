@@ -9448,7 +9448,7 @@ async function _sbManualRun(force) {
   try {
     const m2 = await read();
     if (m2.ranAt !== m.ranAt || m2.cursor !== m.cursor) return 'lo armó otra instancia';
-    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus clientAfter afterKind').lean();
+    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus clientAfter afterKind moneyDato').lean();
     if (!rows.length) return 'sin charlas nuevas';
     const cursor = new Date(rows[rows.length - 1].agentAt).getTime() || now;
     const base = { items: m.items, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: '', fails: 0 };
@@ -9456,7 +9456,7 @@ async function _sbManualRun(force) {
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
     // #260z19 (owner 25/12: "todo lo que conteste el agente está bien; no podemos esperar que el cliente ponga gracias") una sugerencia
     // ACEPTADA enseña, salvo que después el cliente haya reclamado (`afterKind:'bad'`). (Antes, #260x, exigía `afterKind:'ok'`.)
-    const own = rows.filter((x) => x.sugStatus !== 'corrected' && (x.sugStatus === 'sent' ? x.afterKind !== 'bad' : !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft)))));
+    const own = rows.filter((x) => x.sugStatus !== 'corrected' && !x.moneyDato /* la frase de plata de UN cliente no es un dato general */ && (x.sugStatus === 'sent' ? x.afterKind !== 'bad' : !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft)))));
     if (!own.length) { await _sbManualSave( Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
     const r = await supportBot.buildManual({ items: m.items, pairs: own, model: cfg.model });
     if (r.usage) _sbCost(r);
@@ -9527,7 +9527,9 @@ async function _sbNoteClientAfter(userId, text) {
   if (!at || Date.now() - at > 30 * 60000) return;
   // #260z19 una respuesta de plata que salió SOLA y el cliente contesta "no…" ("no, esa no era") = estuvo mal
   let _ak = supportBot.afterKind(text);
-  if (row.sugStatus === 'solo' && row.moneyDato && /^\s*no\b/i.test(String(text))) _ak = 'bad';
+  // (auditoría #260z20) solo si no se entendió la reacción, y nunca una cortesía ("no gracias", "no, todo bien", "no hay problema")
+  const _u = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  if (row.sugStatus === 'solo' && row.moneyDato && _ak === 'other' && /^no\b/.test(_u) && !/^no\b[\s,.!]*(gracias|todo bien|esta bien|hay (problema|drama)|pasa nada|te preocup|sabia|necesito|nada|era nada|problem)/.test(_u)) _ak = 'bad';
   await SupportBotLog.updateOne({ messageId: row.messageId, clientAfter: '' }, { $set: { clientAfter: String(text).slice(0, 300), afterKind: _ak } });
   if (row.sugStatus === 'solo' && _ak === 'bad') _sbCasesCache = { at: 0, v: _sbCasesCache.v }; // se relee ya: una sola que estuvo mal corta la confianza enseguida
 }
@@ -9743,9 +9745,9 @@ async function _sbRun(userId, username, messageId) {
       let alt2 = null;
       if (alt) {
         if (Date.now() - _sbCasesCache.at >= 3 * 60000) { try { await (_sbCasesBusy || (_sbCasesBusy = _sbCasesLoad().finally(() => { _sbCasesBusy = null; }))); } catch (_) {} }
-        if (Date.now() - _sbCasesOkAt <= 5 * 60000) alt2 = supportBot.topicTrusted(_sbCasesCache.v);
       }
       const _cs = await _sbCases();
+      if (alt && _sbCasesCache.at !== 0 && Date.now() - _sbCasesOkAt <= 5 * 60000) alt2 = supportBot.topicTrusted(_cs); // con los casos que devuelve la lectura, nunca con una invalidada
       const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null); if (!m) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
@@ -9855,6 +9857,7 @@ async function _sbRun(userId, username, messageId) {
     // …y el dato es FRESCO (30 min): una carga de hace horas no contesta sola una pregunta de ahora (puede ser otra transferencia)
     const _alt = (r.moneyDato && r.topic === 'yes' && (r.moneyBy === 'ia' || r.moneyBy === 'texto') && r.moneyMin != null && Number(r.moneyMin) <= 30) ? supportBot.topicTrusted(casesAll) : null;
     let m = await soloCheck('ai', r.reply, _alt);
+    if (m && r.moneyDato && !m.topic) m = null; // (auditoría #260z20) la frase de plata sale sola SOLO por el camino del control (dato fresco + confianza), nunca por "respuesta repetida"
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }

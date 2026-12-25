@@ -507,9 +507,10 @@ function datoText(i) {
 /** Qué decidió el AGENTE ante la frase de plata propuesta: 'yes' = la envió tal cual y el cliente no reclamó; 'no' = la cambió / la descartó / el cliente reclamó. */
 function topicVerdict(c) {
   if (!c || !c.moneyDato || !c.question) return '';
-  // (auditoría #260z18) "yes" exige una señal INDEPENDIENTE del agente: el cliente quedó conforme (`afterKind:'ok'`). Aceptada sin
-  // reacción del cliente no enseña ni suma confianza (un agente apurado que acepta todo no alcanza).
-  if (c.sugStatus === 'sent') return c.afterKind === 'bad' ? 'no' : (c.afterKind === 'ok' ? 'yes' : '');
+  // (owner 25/12: "todo lo que conteste el agente está bien; no podemos esperar que encima el cliente ponga gracias") lo que el
+  // agente ENVÍA es lo correcto. Solo cuenta en contra si después el cliente reclamó.
+  if (c.sugStatus === 'sent') return c.afterKind === 'bad' ? 'no' : 'yes';
+  if (c.sugStatus === 'ignored') return 'no'; // no usó la frase: escribió otra cosa
   // editada conservando la frase propuesta (le agregó un saludo): no dice nada sobre el tema
   if (c.sugStatus === 'edited') { const d = _norm(c.sugDraft || '').slice(0, 40), e = _norm(c.sugText || ''); return (d && e && e.includes(d)) ? '' : 'no'; }
   if (c.sugStatus === 'discarded' || c.sugStatus === 'corrected') return 'no';
@@ -549,19 +550,22 @@ function topicScore(cases) {
 // ¿El control de tema YA demostró contra los agentes que acierta? De las últimas TOPIC_WINDOW veces que dijo "yes" (y un agente
 // decidió): al menos TOPIC_MIN aceptadas tal cual, de TOPIC_MIN_CLIENTS clientes distintos, y NINGUNA que el agente no haya
 // mandado así. Un solo error dentro de la ventana le quita la confianza hasta que salga de la ventana.
-const TOPIC_WINDOW = 30, TOPIC_MIN = 15, TOPIC_MIN_CLIENTS = 5;
+// (owner 25/12: "1 de 10 puede fallar, pero lo normal es que sea así") se toleran hasta TOPIC_MAX_WRONG desacuerdos con agentes en
+// la ventana. Lo que NO se tolera: una respuesta de plata que salió SOLA y estuvo mal (el cliente reclamó, o un agente la marcó /
+// corrigió) ⇒ confianza perdida hasta que salga de la ventana. Cada cliente suma como mucho TOPIC_PER_CLIENT aciertos.
+const TOPIC_WINDOW = 30, TOPIC_MIN = 15, TOPIC_MIN_CLIENTS = 5, TOPIC_MAX_WRONG = 2, TOPIC_PER_CLIENT = 2;
 function topicTrusted(cases) {
-  let seen = 0, ok = 0; const users = new Set();
+  let seen = 0, ok = 0, wrong = 0; const per = new Map();
   for (const c of (cases || [])) { // de la más nueva a la más vieja
     if (!c || c.topicSame !== 'yes') continue;
-    // una respuesta de plata que salió SOLA y el cliente reclamó, o que un agente marcó mal: confianza perdida
-    if (c.moneyDato && c.sugStatus === 'solo' && c.afterKind === 'bad' && seen < TOPIC_WINDOW) return null;
+    if (c.moneyDato && seen < TOPIC_WINDOW && ((c.sugStatus === 'solo' && c.afterKind === 'bad') || c.sugStatus === 'corrected')) return null;
     const v = topicVerdict(c); if (!v) continue;
     if (++seen > TOPIC_WINDOW) break;
-    if (v === 'no') return null;
-    ok++; users.add(String(c.userId));
+    if (v === 'no') { if (++wrong > TOPIC_MAX_WRONG) return null; continue; }
+    const k = String(c.userId), n = per.get(k) || 0; if (n >= TOPIC_PER_CLIENT) continue;
+    per.set(k, n + 1); ok++;
   }
-  return (ok >= TOPIC_MIN && users.size >= TOPIC_MIN_CLIENTS) ? { accepted: ok, topic: true } : null;
+  return (ok >= TOPIC_MIN && per.size >= TOPIC_MIN_CLIENTS) ? { accepted: ok, topic: true } : null;
 }
 async function judgeTopic(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
@@ -834,7 +838,7 @@ async function generateReply(p) {
   // puede salir sin que la mire una persona (`p.judgeMoney`) y el cliente venía hablando de su plata, un SEGUNDO control aparte.
   // Si afirma algo y el dato real lo respalda, lo que sale es la frase que arma el CÓDIGO (`moneyTemplate`), no el texto de la IA.
   const _sumUsage0 = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
-  let claim = ['deposit', 'payout', 'both'].includes(out.money_claim) ? out.money_claim : 'none', usage2 = null, moneyBy = '', moneyDato = '', topic = '';
+  let claim = ['deposit', 'payout', 'both'].includes(out.money_claim) ? out.money_claim : 'none', usage2 = null, moneyBy = '', moneyDato = '', topic = '', moneyMin = null;
   let flagged = !!reply && (claim !== 'none' || replyPromises(reply) || statesMoney(reply, ctext));
   if (flagged) moneyBy = claim !== 'none' ? 'ia' : 'texto';
   // (auditoría #260z4) el control corre SIEMPRE que la respuesta pueda salir sola: un "y?" → "Sí, entró" no tiene palabra clave.
@@ -849,7 +853,7 @@ async function generateReply(p) {
   else if (flagged) {
     const info = (claim !== 'future' && !FUTURE_PROMISE_RE.test(_norm(reply))) ? backedInfo(reply, p.user, ctext, claim) : null;
     let topicDoubt = false;
-    if (info) moneyDato = datoText(info);
+    if (info) { moneyDato = datoText(info); moneyMin = Math.max(info.dep ? Number(info.dep.min) || 0 : 0, info.pay ? Number(info.pay.paidMin) || 0 : 0); }
     // #260z11: la frase del código va a salir sin que la mire una persona ⇒ tercer control (¿pregunta por ESTE dato?)
     if (info && (p.judgeMoney === true || p.judgeTopic === true)) {
       const jt = await judgeTopic({ clientText: ctext, info, model: p.model, retryMs: p.judgeRetryMs, examples: p.topicExamples }); usage2 = _sumUsage0(usage2, jt.usage);
@@ -864,7 +868,7 @@ async function generateReply(p) {
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
-  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, moneyDato, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
+  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, moneyDato, moneyMin, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
 }
 
 // ── #260c APROBACIÓN AUTOMÁTICA: la IA revisa una respuesta de un agente antes de darla por buena (nadie más la mira) ──

@@ -8553,3 +8553,23 @@ Con la tilde apagada el #260z16 no cambiaba nada de lo que le llega al cliente. 
   cada línea se arma con `JSON.stringify`.
 - Anotado (ya existía, #260y): `caseExamples` filtra la pregunta solo con `learnIsSafe` + 6 cifras.
 - Tests 397 OK.
+
+## #260z19 — lo que manda el agente es lo correcto; ajustes de la auditoría del #260z17 (2026-12-25)
+
+Owner (enojado, con razón): "todo lo que conteste el agente está bien, no podemos esperar que el cliente ponga gracias… no
+terminaría nunca de aprender… 1 de 10 puede fallar"; "99% IA, 1% humano que revisa… obviamente incluye la plata"; "quiero que seas
+algo como yo, que no te tenga que ir marcando todas las cosas". Las tres cosas quedaron como reglas permanentes en CLAUDE.md.
+- **Se saca la exigencia de "cliente conforme"** que el #260z18 había puesto (y la del #260x en el manual): una respuesta que el
+  agente envió enseña y suma confianza; solo no vale si el cliente reclamó después. `_sbManualRun`: `sent` ⇒ `afterKind !== 'bad'`.
+- `topicTrusted` tolera hasta 2 desacuerdos con agentes en las últimas 30 (antes: ninguno). No tolera una respuesta de plata que
+  salió SOLA y estuvo mal (cliente reclamó / agente la marcó o corrigió): confianza perdida hasta que salga de la ventana.
+- De la auditoría del #260z17 (con la tilde apagada no cambiaba nada para el cliente):
+  - `ignored` (el agente no usó la frase y escribió otra cosa) cuenta como desacuerdo.
+  - Cada cliente suma como mucho 2 aciertos (un solo cliente no arma la confianza): hacen falta 8+ clientes.
+  - Dato FRESCO: la frase de plata sale sola solo si la carga / el pago es de los últimos 30 min (`r.moneyMin`); más vieja, la ve el agente.
+  - Con foto reciente sin acreditar no sale sola aunque haya un retiro pagado.
+  - La confianza se decide con los casos releídos en el momento (no con memoria de más de 3 min; sin lectura buena en 5 min no
+    confía); una sola que estuvo mal invalida la memoria enseguida; un "no…" del cliente tras una de plata sola = estuvo mal.
+- Pendiente conocido: en varias instancias, un 👎 tarda hasta ~3 min en llegar a las otras.
+- Tests 398 OK.
+

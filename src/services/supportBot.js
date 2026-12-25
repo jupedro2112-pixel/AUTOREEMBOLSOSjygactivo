@@ -344,7 +344,10 @@ function talksOther(clientText) {
   // (las listas de "más / después" entre los montos no convergían; montos DISTINTOS ya los frena `_clientAmounts`). No cuenta el
   // monto que solo REPITE el ya nombrado: "los 5000", "esos 5000", "mis 5000", "eran / son 5000".
   if ((h.replace(/\b(los|esos|estos|mis|eran|son) #/g, ' ').match(/#/g) || []).length >= 2) return true;
-  if (/\bfalta\w* (que me )?(acredit|carg)\w* (\w+ ){0,2}#[^#]*\b(despues|recien|ahora|hace)\b/.test(h)) return true;
+  if (/\bfalta\w* (que me )?(acredit|carg)\w* (\w+ ){0,2}#[^#]*\b(despues|recien|ahora|hace|hoy)\b/.test(h)) return true;
+  // #260z15: la regla vieja se CONSERVA al lado de la de "dos montos" (la excepción "los / esos / mis #" tapaba "los 5000 de hoy más los 5000 de ayer")
+  const h2 = h.replace(/\bmas de (\d+|una|un|media)\b|\bmas o menos\b|\b(no|sin|nada)( \w+){0,2} mas\b|\besperar mas\b/g, ' ');
+  if (/#[^#]*\bmas\b[^#]*#/.test(h2)) return true;
   if (/\bfaltan (acreditar|cargar) (las|\d|#)|\bfaltan? (acreditar|cargar) (una|otra|la otra|la segunda)\b|# (mas(?! (o menos|temprano|tarde|iva|de (lo|\d+ ?(hs|horas?|min\w*|dias?))))|de nuevo(?! el comprobante)|otra vez)\b|# (y|\+|y despues|despues|y luego|luego) (de )?(otros? |otras? )?#/.test(h)) return true;
   return OTHER_ONE_RE.test(h.replace(/ ?# ?/g, ' ').replace(/\s+/g, ' ').trim());
 }

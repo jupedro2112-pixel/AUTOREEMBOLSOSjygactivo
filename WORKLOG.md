@@ -8485,3 +8485,13 @@ inseguro y propuso cerrar el agujero de "dos transferencias del mismo monto" con
   hicieron la transferencia?", "ya está en mi cuenta?", "ya me llegó?" con solo una carga real — hoy dependen de `judgeTopic`),
   y confirmar que "y?" / "??" dan "unsure".
 
+## #260z15 — la regla de dos montos se suma, no reemplaza (auditoría del #260z14) (2026-12-25)
+
+El #260z14 había QUITADO la regla "dos montos con un 'más' en el medio" y perdido "hoy" en "falta acreditar 5000 que mandé…":
+"los 5000 de hoy más los 5000 de ayer" y "falta acreditar 5000 que mandé hoy" respaldaban. Repuestas las dos cosas (la regla
+vieja queda AL LADO de la nueva). Tests 389 OK.
+- Queda para `judgeTopic` (ya existía, sin arreglo por frases que no frene de más): dos transferencias nombradas con "los / son /
+  mis" y sin "más" ("los 5000 de ayer y los 5000 de hoy"), o sin segundo monto ("mandé 5000 y después lo mismo").
+- **Regla de trabajo para este detector:** un cambio solo AGREGA frenos o los quita con un test que lo justifique; nunca
+  reemplazar un patrón por otro "equivalente" (así se perdieron casos en z10, z12 y z14).
+

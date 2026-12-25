@@ -8501,3 +8501,23 @@ frena lo desplegado (`e076a4f`) — 0 pérdidas en `talksOther` y 0 frases que p
 Huecos que ya existían y quedan para `judgeTopic` (sin tocar, para no abrir otra ronda de frases): "falta acreditar 5000" en
 singular (puede ser "entró una parte"), y "mandé 5000 hoy y los 5000 de ayer". Estado: PROPONER, tilde `autoSolo` APAGADA hasta
 medir `judgeTopic` / `judgeMoney` con la IA real mirando el registro.
+
+## #260z16 — el control de plata APRENDE de los agentes y se mide solo (2026-12-25)
+
+Owner: "pero que no defina cada frase que pueda decir, es imposible; por eso digo que vaya aprendiendo siempre". Tiene razón y es
+lo que mostraron las rondas z8–z15. Decisión: **no se agregan más frases** a `talksOther` / `PAY_*_RE` (quedan como piso). Lo nuevo:
+- Cada vez que el bot arma la frase de plata ("Tu carga de $X ya está acreditada…") queda en `SupportBotLog` el dato real
+  (`moneyDato`: solo monto y tiempo) y lo que opinó el control de tema (`topicSame`: yes / no / unsure / error).
+- En PROPONER el control de tema (`judgeTopic`) corre SIEMPRE (también con la tilde apagada): una consulta corta más, solo cuando
+  hay frase de plata con dato real. El agente ve el borrador igual.
+- **Veredicto del agente** (`supportBot.topicVerdict`): la envió tal cual y el cliente no reclamó = "yes"; la editó / descartó /
+  marcó mal / el cliente reclamó = "no".
+- **Aprende:** `topicExamples` devuelve los casos reales más nuevos (un cliente una vez, mitad sí y mitad no, sin links / teléfonos /
+  números largos) y `judgeTopic` los recibe como `<casos_reales>`.
+- **Se mide:** `topicScore` → panel Soporte con IA, debajo de "Últimos 14 días": "🎯 Respuestas de plata: el control pensó igual
+  que el agente en X de Y · dijo que sí y el agente no la mandó así: Z". Ese Z es el número que importa para la tilde / RESPONDER.
+- NO cambia cuándo una respuesta sale sola (sigue mandando `mastered` + `judgeTopic` "yes"). Dato visto al revisar: la frase de
+  plata casi nunca sale sola hoy, porque `mastered` pide la misma respuesta y los montos / tiempos cambian. Queda para decidir con
+  el owner: dejar que salga sola cuando el control lleve N aciertos seguidos contra agentes (es aflojar la regla #260y: lo decide él).
+- SW del panel v149. Tests 394 OK.
+

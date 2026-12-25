@@ -9486,7 +9486,8 @@ async function _sbManualRun(force) {
 // #260y MEMORIA DE CASOS: las filas recientes con una respuesta de agente o una sugerencia resuelta (14 días, memoria de 3 min).
 // De acá salen los ejemplos "casos parecidos ya resueltos" y la cuenta de "tema dominado" (`supportBot.mastered`).
 let _sbCasesCache = { at: 0, v: [] }, _sbCasesBusy = null, _sbCasesLoaded = false;
-const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind';
+const _mset = (r) => (r && r.moneyDato) ? { moneyDato: String(r.moneyDato).slice(0, 200), topicSame: String(r.topic || '') } : {}; // #260z16
+const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind moneyDato topicSame';
 async function _sbCasesLoad() {
   const startAt = _sbCasesCache.at;
   try {
@@ -9778,8 +9779,11 @@ async function _sbRun(userId, username, messageId) {
   const examples = supportBot.pickExamples(text, approved.filter((e) => assist ? true : e.sensitive !== true), 12).filter((e) => supportBot.learnIsSafe(e.question, e.answer));
   if (cfg.mode === 'suggest') { try { const seenQ = new Set(examples.map((e) => String(e.question))); for (const c of supportBot.caseExamples(text, await _sbCases(), 6)) if (!seenQ.has(c.question) && examples.length < 14) examples.push(c); } catch (_) {} } // #260y memoria de casos
   if (soft) uf.platformNote = ((uf.platformNote || '') + ' OJO: este mensaje puede ser un reclamo o un problema (con plata, con su cuenta, o está impaciente). Si lo es, handoff; si es una consulta común, respondela.').trim();
+  // #260z16 el control de tema corre SIEMPRE en PROPONER (aunque la tilde esté apagada): así se mide contra lo que decide el agente
+  // y aprende de esos casos. Cuesta una consulta corta más, solo cuando hay una frase de plata con un dato real.
+  let _topicEx = []; try { _topicEx = supportBot.topicExamples(await _sbCases(), 12); } catch (_) {}
   const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null,
-    judgeMoney: cfg.mode === 'reply', judgeTopic: cfg.mode === 'suggest' && cfg.autoSolo === true && !assist }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
+    judgeMoney: cfg.mode === 'reply', judgeTopic: cfg.mode === 'suggest' && !assist, topicExamples: _topicEx }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
   _sbCost(r);
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : ''); }
   if (!r.ok) {
@@ -9809,7 +9813,7 @@ async function _sbRun(userId, username, messageId) {
   }
   if (r.handoff) {
     if (reply) await _sbHandoff(userId, username, r.handoffReason || 'la IA no lo puede resolver', cfg, msg, r.reply);
-    return end('handoff', { draft: r.reply, reason: r.handoffReason, sugText: r.reply }, { handoffs: 1 });
+    return end('handoff', Object.assign({ draft: r.reply, reason: r.handoffReason, sugText: r.reply }, _mset(r)), { handoffs: 1 });
   }
   if (r.ignore) {
     let sent = false;
@@ -9833,7 +9837,7 @@ async function _sbRun(userId, username, messageId) {
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
     if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); }
   }
-  return end('ai', { draft: r.reply, sent }, Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
+  return end('ai', Object.assign({ draft: r.reply, sent }, _mset(r)), Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
 }
 
 // #260w ¿Lo último que se le escribió al cliente (el bot o un agente, hasta 30 min atrás) le OFRECÍA los datos para cargar? Si ese
@@ -9954,7 +9958,7 @@ app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asyn
         watching: m.items.filter((x) => !supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).sort((a, b) => b.clients.length - a.clients.length || b.last - a.last).slice(0, 60).map((x) => ({ text: x.text, n: x.clients.length, temp: x.temp })),
         temp: m.items.filter((x) => x.temp && supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).map((x) => x.text),
         updatedAt: m.updatedAt, ranAt: m.ranAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: m.lastError }; } catch (_) {}
-    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual });
+    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual, topic: await _sbCases().then((c) => supportBot.topicScore(c)).catch(() => null) });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
 app.post('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {

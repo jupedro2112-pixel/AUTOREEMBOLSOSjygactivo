@@ -458,6 +458,10 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   intervenga una persona… quiero reducir personal… que vaya aprendiendo todo solo y mejorando solo, que todo se encamine solo. Ahora al
   principio que pregunte al agente confirmar, pero que esto sirva para aprender al extremo". Todo cambio del bot se mide contra eso:
   que aprenda de verdad de lo que ve, que no se quede trabado, y que cada vez necesite menos a una persona.
+- **El bot no se arregla agregando frases (owner, 2026-12-25):** "que no defina cada frase que pueda decir, es imposible; por eso digo
+  que vaya aprendiendo siempre". Ante una falla del detector de plata del bot NO sumar ni reescribir expresiones regulares
+  (`talksOther`, `PAY_*_RE` son un piso congelado: cada ajuste movía un borde, rondas #260z8–z15). El camino es el control con IA que
+  aprende de lo que deciden los agentes (`judgeTopic` + `topicExamples` + la medición `topicScore` del panel, #260z16).
 - **El bot no silencia a nadie (owner, 2026-12-24):** "que no silencie a nadie aunque spamee; hay que entender el enojo de la gente si
   pierde". No volver a agregar un silencio / bloqueo de atención por mensajes repetidos, insultos o enojo (#260u).
 - **El bot no cree en un solo chat (owner, 2026-12-24):** "que analice varios chats… que no tome como real el primer chat, que vaya

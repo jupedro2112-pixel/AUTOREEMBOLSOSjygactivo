@@ -2004,6 +2004,11 @@ el cliente pregunta EXACTAMENTE por ese dato (viajan solo el final del mensaje d
 en RESPONDER lo demás ⇒ persona (`moneyBy:'tema'`); en PROPONER el agente conserva el borrador y no sale sola (`'tema-duda'`).
 Las listas de frases (`talksOther`, `PAY_TALK_RE` / `PAY_WIDE_RE` / `PAY_MINE_RE`) son solo el primer filtro.
 
+**#260z16 — el control de tema aprende y se mide.** `SupportBotLog.moneyDato` / `topicSame` guardan el dato y la opinión del
+control cada vez que se arma la frase de plata (`_mset(r)` en `_sbRun`). En PROPONER `judgeTopic` corre siempre. `topicVerdict(fila)`
+= lo que hizo el agente; `topicExamples(casos)` ⇒ `<casos_reales>` del prompt; `topicScore(casos)` ⇒ `GET /api/admin/support-bot`
+`.topic` ⇒ línea "🎯 Respuestas de plata" del panel. No cambia cuándo algo sale solo.
+
 **#260z4.** Freno de plata de `generateReply`: `flagged` = `money_claim` (deposit / payout / both) ∨ `replyPromises` ∨ `statesMoney`
 ∨ `judgeMoney` (solo con `p.judgeMoney` y contexto de plata). Con `flagged`: `backedInfo` (usa `moneyBacking`) ⇒ `reply =
 moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.

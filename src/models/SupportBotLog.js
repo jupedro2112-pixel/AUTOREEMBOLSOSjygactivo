@@ -23,6 +23,8 @@ const schema = new mongoose.Schema({
   sugText: { type: String, default: '' },             // lo que mandó el agente cuando la editó
   clientAfter: { type: String, default: '' },        // #260x lo primero que escribió el cliente DESPUÉS de la respuesta (aceptada / editada / del agente)
   afterKind: { type: String, default: '' },          // '' | ok (conforme) | bad (reclamó / repitió / no entendió) | other
+  moneyDato: { type: String, default: '' },          // #260z16 el dato real que respaldaba la frase de plata propuesta ("carga de $5.000 acreditada hace 5 min"): solo monto y tiempo
+  topicSame: { type: String, default: '' },          // #260z16 lo que opinó el control de tema: yes | no | unsure | error
   learnedAt: { type: Date, default: null },           // #260d: el par pregunta–respuesta ya se mandó a aprender (una sola vez)
   createdAt: { type: Date, default: Date.now }
 });

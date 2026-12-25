@@ -492,15 +492,52 @@ const TOPIC_JUDGE_PROMPT = [
   '- Un mensaje corto que NOMBRA la carga o el retiro del dato ("me cargaron?", "sigo esperando la carga", "ya me pagaron?") sin nada que indique otra cosa es "yes". Uno que no nombra nada ("y?", "??", "hola?") es "unsure".',
   '- Si el dato trae una carga Y un retiro: "yes" solo si el cliente pregunta por las DOS cosas.',
   '- "unsure": no se puede saber.',
+  '- Si vienen <casos_reales>, son decisiones reales de los agentes del equipo ante otros clientes: usalos como guía de criterio (un caso parecido marcado "no" pesa más que tu intuición).',
   'Ante la duda, "unsure".'
 ].join('\n');
-async function judgeTopic(p) {
-  const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
-  const i = p.info || {}, parts = [];
+// #260z16 (owner 25/12: "que no defina cada frase que pueda decir, es imposible; que vaya aprendiendo siempre"). El control de tema
+// APRENDE de los agentes: cada vez que el bot propone la frase de plata, queda anotado el dato (`moneyDato`), lo que opinó el
+// control (`topicSame`) y lo que hizo el agente. Esos casos reales vuelven al control como ejemplos, y se mide cuánto coincide.
+function datoText(i) {
+  const parts = []; i = i || {};
   if (i.dep) parts.push(`carga de ${_pesos(i.dep.amount)} acreditada ${agoText(i.dep.min)}`);
   if (i.pay) parts.push(`retiro de ${_pesos(i.pay.amount)} pagado${i.pay.paidMin != null ? ' ' + agoText(i.pay.paidMin) : ''}`);
+  return parts.join(' y ');
+}
+/** Qué decidió el AGENTE ante la frase de plata propuesta: 'yes' = la envió tal cual y el cliente no reclamó; 'no' = la cambió / la descartó / el cliente reclamó. */
+function topicVerdict(c) {
+  if (!c || !c.moneyDato || !c.question) return '';
+  if (c.sugStatus === 'sent') return c.afterKind === 'bad' ? 'no' : 'yes';
+  if (['edited', 'discarded', 'corrected'].includes(c.sugStatus)) return 'no';
+  return '';
+}
+/** Casos reales para el control (los más nuevos, un cliente una vez, mitad "yes" y mitad "no"). Nada con link, teléfono, @ ni números largos. */
+function topicExamples(cases, n) {
+  const max = Math.max(2, Math.min(Number(n) || 12, 16)), half = Math.ceil(max / 2), out = { yes: [], no: [] }, users = new Set();
+  for (const c of (cases || [])) {
+    const v = topicVerdict(c); if (!v || out[v].length >= half) continue;
+    const q = String(c.question || '').replace(/\s+/g, ' ').trim().slice(-300);
+    if (!q || users.has(String(c.userId)) || !textIsSafe(q) || /\d{6,}/.test(q)) continue;
+    users.add(String(c.userId)); out[v].push({ q, dato: String(c.moneyDato).slice(0, 160), same: v });
+  }
+  return out.yes.concat(out.no);
+}
+/** ¿Cuánto coincide el control con los agentes? (solo filas donde el control opinó y el agente decidió) */
+function topicScore(cases) {
+  const r = { total: 0, agree: 0, yesWrong: 0, noWrong: 0 };
+  for (const c of (cases || [])) {
+    const v = topicVerdict(c); if (!v || !c.topicSame || c.topicSame === 'error') continue;
+    r.total++; const j = c.topicSame === 'yes' ? 'yes' : 'no';
+    if (j === v) r.agree++; else if (j === 'yes') r.yesWrong++; else r.noWrong++;
+  }
+  return r;
+}
+async function judgeTopic(p) {
+  const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
+  const parts = [datoText(p.info)];
+  const ex = (Array.isArray(p.examples) ? p.examples : []).slice(0, 16).map((e) => `- cliente: "${_tag(e.q, 300)}" | dato: ${_tag(e.dato, 160)} | ${e.same === 'yes' ? 'yes (el agente envió la frase tal cual)' : 'no (el agente NO la envió así)'}`).join('\n');
   const body = { model: MODELS.includes(p.model) ? p.model : DEFAULT_MODEL, max_tokens: 1000, system: [{ type: 'text', text: TOPIC_JUDGE_PROMPT }],
-    messages: [{ role: 'user', content: `<cliente>${_tag(String(p.clientText || '').slice(-600), 600)}</cliente>\n<dato>${parts.join(' y ')}</dato>` }],
+    messages: [{ role: 'user', content: `<cliente>${_tag(String(p.clientText || '').slice(-600), 600)}</cliente>\n<dato>${parts.join(' y ')}</dato>${ex ? '\n<casos_reales>\n' + ex + '\n</casos_reales>' : ''}` }],
     output_config: { effort: 'low', format: { type: 'json_schema', schema: TOPIC_JUDGE_SCHEMA } } };
   for (let n = 0; n < 2; n++) {
     try {
@@ -766,7 +803,7 @@ async function generateReply(p) {
   // puede salir sin que la mire una persona (`p.judgeMoney`) y el cliente venía hablando de su plata, un SEGUNDO control aparte.
   // Si afirma algo y el dato real lo respalda, lo que sale es la frase que arma el CÓDIGO (`moneyTemplate`), no el texto de la IA.
   const _sumUsage0 = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
-  let claim = ['deposit', 'payout', 'both'].includes(out.money_claim) ? out.money_claim : 'none', usage2 = null, moneyBy = '';
+  let claim = ['deposit', 'payout', 'both'].includes(out.money_claim) ? out.money_claim : 'none', usage2 = null, moneyBy = '', moneyDato = '', topic = '';
   let flagged = !!reply && (claim !== 'none' || replyPromises(reply) || statesMoney(reply, ctext));
   if (flagged) moneyBy = claim !== 'none' ? 'ia' : 'texto';
   // (auditoría #260z4) el control corre SIEMPRE que la respuesta pueda salir sola: un "y?" → "Sí, entró" no tiene palabra clave.
@@ -781,9 +818,11 @@ async function generateReply(p) {
   else if (flagged) {
     const info = (claim !== 'future' && !FUTURE_PROMISE_RE.test(_norm(reply))) ? backedInfo(reply, p.user, ctext, claim) : null;
     let topicDoubt = false;
+    if (info) moneyDato = datoText(info);
     // #260z11: la frase del código va a salir sin que la mire una persona ⇒ tercer control (¿pregunta por ESTE dato?)
     if (info && (p.judgeMoney === true || p.judgeTopic === true)) {
-      const jt = await judgeTopic({ clientText: ctext, info, model: p.model, retryMs: p.judgeRetryMs }); usage2 = _sumUsage0(usage2, jt.usage);
+      const jt = await judgeTopic({ clientText: ctext, info, model: p.model, retryMs: p.judgeRetryMs, examples: p.topicExamples }); usage2 = _sumUsage0(usage2, jt.usage);
+      topic = jt.ok ? jt.same : 'error';
       if (!jt.ok || jt.same !== 'yes') topicDoubt = true;
     }
     if (info && topicDoubt && p.judgeMoney === true) { reply = ''; handoff = true; moneyBy = 'tema'; handoffReason = handoffReason || 'Hay una carga / un pago real, pero no está claro que el cliente pregunte por ESE (no se envió sin revisar).'; }
@@ -794,7 +833,7 @@ async function generateReply(p) {
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
-  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
+  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, moneyDato, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
 }
 
 // ── #260c APROBACIÓN AUTOMÁTICA: la IA revisa una respuesta de un agente antes de darla por buena (nadie más la mira) ──
@@ -1293,7 +1332,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  MARK_BAD, markedBad, talksOther, judgeTopic,
+  MARK_BAD, markedBad, talksOther, judgeTopic, datoText, topicVerdict, topicExamples, topicScore,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

@@ -8495,3 +8495,9 @@ vieja queda AL LADO de la nueva). Tests 389 OK.
 - **Regla de trabajo para este detector:** un cambio solo AGREGA frenos o los quita con un test que lo justifique; nunca
   reemplazar un patrón por otro "equivalente" (así se perdieron casos en z10, z12 y z14).
 
+
+**Cierre del #260z15 (verificación independiente, 2026-12-25):** barrido de 741.421 frases: HEAD (`8ebce54`) frena TODO lo que
+frena lo desplegado (`e076a4f`) — 0 pérdidas en `talksOther` y 0 frases que pasen a respaldar "ya entró". Se puede desplegar.
+Huecos que ya existían y quedan para `judgeTopic` (sin tocar, para no abrir otra ronda de frases): "falta acreditar 5000" en
+singular (puede ser "entró una parte"), y "mandé 5000 hoy y los 5000 de ayer". Estado: PROPONER, tilde `autoSolo` APAGADA hasta
+medir `judgeTopic` / `judgeMoney` con la IA real mirando el registro.

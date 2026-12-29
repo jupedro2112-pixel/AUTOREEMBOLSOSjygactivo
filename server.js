@@ -9569,7 +9569,7 @@ async function _sbOnAgentMessage(userId, agentUsername, content, type) {
     // fila pasa a `corrected` y ese tipo de pregunta deja de estar "dominado" (vuelve a pedir confirmación).
     // (auditoría #260z) …salvo que el cliente haya mandado algo después (el comprobante, otra pregunta): ahí el agente contesta ESO.
     // Tampoco es corrección un "¿pudiste cargar?" o un "dale, suerte" del agente (una pregunta de seguimiento o un saludo corto).
-    if (log && log.sugStatus === 'solo' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
+    if (log && log.sugStatus === 'solo' && log.kind !== 'complaint' && now.getTime() - new Date(log.createdAt || 0).getTime() < 30 * 60000
       && !/\?\s*$/.test(a.trim()) && (/^\s*no\s*[.!]*$|^\s*no\b[ ,.]+(?!hay problema|te preocup|pasa nada)|\$ ?\d|\d{3,}|\d ?%|\b\d+ ?(hs|horas?|min\w*|d[ií]as?)\b|perd[oó]n.*(error|equivoc)|equivoc|\bmal\b|\berror\b/i.test(a) || (supportBot.ignoreNotAllowed(a) !== 'ack' && !(/^\s*(no hay problema|no te preocup|de nada|dale|listo|perfecto|genial)\b/i.test(a) && !/\bpero\b|no es\b|en realidad|\bsino\b/i.test(a)) && a.trim().split(/\s+/).length > 3))
       && !(await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: log.sugAt || log.createdAt || now } }))) {
       await SupportBotLog.updateOne({ messageId: log.messageId, sugStatus: 'solo' }, { $set: { sugStatus: 'corrected', agentAnswer: a.slice(0, 800), agentName: name, agentAt: now } });
@@ -9756,19 +9756,10 @@ async function _sbRun(userId, username, messageId) {
       if (alt && _sbCasesCache.at !== 0 && Date.now() - _sbCasesOkAt <= 5 * 60000) alt2 = supportBot.topicTrusted(_cs); // con los casos que devuelve la lectura, nunca con una invalidada
       const m0 = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null) || ((ask === true && !alt && supportBot.isPlainAsk(draft) && !supportBot.markedBad(text, _cs, draft) && !supportBot.askMarkedBad(text, _cs)) ? { accepted: 0, ask: true } : null);
       let m2 = m0;
-      // #260z24 no la domina por palabras casi iguales ⇒ se compara POR IDEA: un control con IA dice cuáles de las ya resueltas piden
-      // lo mismo; las cuentas (5 aceptadas, 3 clientes, ninguna corregida, misma respuesta, mismos números) las sigue haciendo el código.
-      if (!m2 && !alt && !ask && kind !== 'cbu' && draft && !supportBot.markedBad(text, _cs, draft)) {
-        const cand = supportBot.sameAskCandidates(text, _cs, kind, draft);
-        if (cand.length) {
-          const js = await supportBot.judgeSameAsk({ question: text, candidates: cand, model: cfg.model });
-          _sbStat({ aiCalls: 1 });
-          if (js.ok && js.same.size) m2 = supportBot.mastered(text, _cs, kind, draft, { same: js.same });
-        }
-      }
-      if (!m2) return null;
-      const m = Object.assign({}, m2);
-      if (_cmp) m.cmp = true;
+      // (auditoría) ¿hay algo para intentar por idea? Se decide ANTES de los frenos baratos, pero la llamada a la IA va DESPUÉS de ellos.
+      // Una respuesta marcada 👎 (con cualquier redacción de la pregunta) no sale por idea: la marca manda sin ventana (#260z6).
+      const _ideaTry = !m2 && !alt && !ask && kind !== 'cbu' && !!draft && !supportBot.markedBad(text, _cs, draft) && !supportBot.markedAnswer(_cs, draft);
+      if (!m2 && !_ideaTry) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
@@ -9779,10 +9770,23 @@ async function _sbRun(userId, username, messageId) {
       if (uf.botReplies >= cfg.aiMaxReplies) return null;
       // #260z24: si lo último que mandó fue la PREGUNTA "¿qué necesitás?", la respuesta que sigue no cuenta para ese tope (es la misma charla)
       { const lb = await Message.findOne({ receiverId: userId, senderId: 'support-bot', 'metadata.kind': { $ne: 'cbu' }, timestamp: { $gte: new Date(now - 10 * 60000) } }).sort({ timestamp: -1 }).select('content').lean(); if (lb && !supportBot.isPlainAsk(lb.content)) return null; }
+      // #260z24 no la domina por palabras casi iguales ⇒ se compara POR IDEA: un control con IA dice cuáles de las ya resueltas piden
+      // lo mismo; las cuentas (5 aceptadas, 3 clientes, ninguna corregida, misma respuesta, mismos números) las sigue haciendo el código.
+      if (!m2) {
+        const cand = supportBot.sameAskCandidates(text, _cs, kind, draft);
+        if (cand.length) {
+          const js = await supportBot.judgeSameAsk({ question: text, candidates: cand, model: cfg.model });
+          _sbStat({ aiCalls: 1 });
+          if (js.ok && js.same.size) m2 = supportBot.mastered(text, _cs, kind, draft, { same: js.same });
+        }
+      }
+      if (!m2) return null;
+      const m = Object.assign({}, m2);
+      if (_cmp) m.cmp = true;
       // …ni si quedó una pregunta anterior suya esperando a un agente (una sugerencia abierta o vencida).
       m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))))
         || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - 30 * 60000) }, sugStatus: { $in: ['open', 'stale'] }, agentAnswer: '' })); // solo lo de la última media hora
-      if (m.topic || m.ask || m.cmp) m.keepOpen = true; // una respuesta de plata sola nunca cierra el chat; una pregunta al cliente tampoco
+      if (m.topic || m.ask || m.cmp || m.idea) m.keepOpen = true; // …y lo decidido por idea tampoco (auditoría #260z24) // una respuesta de plata sola nunca cierra el chat; una pregunta al cliente tampoco
       return m;
     } catch (_) { return null; }
   };
@@ -9837,9 +9841,13 @@ async function _sbRun(userId, username, messageId) {
     // Nunca una frase de plata (esa va por su camino), nunca una frase de espera, nunca con plata pendiente, y el chat queda abierto.
     let mc = await soloCheck('complaint', r.reply);
     if (mc) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') mc = null; }
-    if (mc && await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: false })) {
-      soloNote(mc, 'respondió un pedido');
-      return end('complaint', Object.assign({ reason: 'reclamo / plata: lo contestó sola (ya dominado)', draft: r.reply, sent: true }), { complaints: 1, sent: 1, solo: 1 });
+    // (auditoría) tiene que RESOLVER por sí sola: una respuesta que promete que alguien lo revisa / avisa, o que habla del estado de
+    // su carga o retiro, no sale sin una persona (el cliente quedaría esperando a nadie). Solo "yes" la deja salir.
+    if (mc) { const jv = await supportBot.judgeSolves({ reply: r.reply, clientText: text, model: cfg.model }); _sbStat({ aiCalls: 1 }); if (!jv.ok || jv.solves !== 'yes') mc = null; }
+    // El reloj de demora NO se frena (`keepClock`) y cuenta como pase: un agente lo sigue viendo como chat por revisar.
+    if (mc && await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: false, keepClock: true })) {
+      soloNote(mc, 'respondió un pedido que venía como reclamo: revisá este chat');
+      return end('complaint', Object.assign({ reason: 'reclamo / plata: lo contestó sola (ya dominado)', draft: r.reply, sent: true }), { complaints: 1, handoffs: 1, sent: 1, solo: 1 });
     }
   }
   if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : '', (r.ok && !r.ignore && r.reply) ? _mset(r) : {}); } // #260z21: los reclamos con frase de plata también dejan dato para aprender
@@ -9953,7 +9961,7 @@ async function _sbSend(userId, username, text, cfg, msg, opts) {
     User.findOne({ id: userId }).select('id username fcmToken fcmTokens').lean()
       .then((u) => u && sendPushIfOffline(u, '💬 Soporte', content.slice(0, 120), { tag: 'chat-message' })).catch(() => {});
     // (A5) toda respuesta del bot que no sea un pase a una persona frena el reloj de demora.
-    if (opts.kind !== 'handoff') delayClockResolve(userId, { responded: true, agentId: 'support-bot', agentUsername: 'Soporte con IA', via: 'message' }).catch(() => {});
+    if (opts.kind !== 'handoff' && opts.keepClock !== true) delayClockResolve(userId, { responded: true, agentId: 'support-bot', agentUsername: 'Soporte con IA', via: 'message' }).catch(() => {});
     if (opts.close) {
       // Lo resolvió el bot: sale de Abiertos (si el cliente vuelve a escribir, se reabre solo como siempre).
       const c = await ChatStatus.updateOne({ userId, status: 'open' }, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'support-bot', assignedTo: null } });

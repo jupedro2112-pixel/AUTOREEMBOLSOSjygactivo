@@ -10034,9 +10034,9 @@ app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asyn
     try {
       const rows = await SupportBotLog.aggregate([
         { $match: { createdAt: { $gte: new Date(Date.now() - 7 * 24 * 3600 * 1000) } } },
-        { $project: { kind: 1, sugStatus: 1, sent: 1, r: { $arrayElemAt: [{ $split: [{ $ifNull: ['$reason', ''] }, ':'] }, 0] } } },
+        { $project: { kind: 1, sugStatus: 1, sent: 1, r: { $cond: [{ $in: ['$kind', ['handoff', 'error']] }, '', { $arrayElemAt: [{ $split: [{ $ifNull: ['$reason', ''] }, ':'] }, 0] }] } } }, // el motivo de un pase / error es texto libre de la IA: no se agrupa ni se muestra
         { $group: { _id: { k: '$kind', s: '$sugStatus', sent: '$sent', r: { $substrCP: ['$r', 0, 70] } }, n: { $sum: 1 } } },
-        { $sort: { n: -1 } }, { $limit: 60 }
+        { $sort: { n: -1 } }, { $limit: 200 }
       ]).option({ maxTimeMS: 8000 });
       why = rows.map((x) => ({ kind: String(x._id.k || ''), status: String(x._id.s || ''), sent: x._id.sent === true, reason: String(x._id.r || '').replace(/\d+/g, 'N'), n: x.n }));
     } catch (_) { why = null; }

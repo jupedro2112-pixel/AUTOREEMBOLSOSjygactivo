@@ -9942,7 +9942,8 @@ async function _sbRun(userId, username, messageId) {
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
     // (auditoría #260z26) con algo pendiente, además tiene que RESOLVER sola: nada de "ya lo estamos viendo" con el comprobante esperando
-    if (m && m.pend) { const jv = await supportBot.judgeSolves({ reply: r.reply, clientText: text, model: cfg.model }); _sbStat({ aiCalls: 1 }); if (!jv.ok || jv.solves !== 'yes') m = null; }
+    // …y lo mismo para todo lo que entró por el mínimo de 3 (menos de 5 aceptadas): con 5+ queda como siempre.
+    if (m && (m.pend || (!m.ask && !m.topic && !(m.accepted >= 5)))) { const jv = await supportBot.judgeSolves({ reply: r.reply, clientText: text, model: cfg.model }); _sbStat({ aiCalls: 1 }); if (!jv.ok || jv.solves !== 'yes') m = null; }
     if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen, keepClock: m.pend === true }); if (sent) soloNote(m, m.pend ? 'respondió una consulta de información; OJO: tiene un comprobante o un retiro pendiente, eso lo sigue viendo una persona' : 'respondió la consulta'); }
   }
   return end('ai', Object.assign({ draft: r.reply, sent }, _mset(r), r.asks ? { ask: true } : {}), Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));

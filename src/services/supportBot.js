@@ -1263,7 +1263,7 @@ const MASTER_MIN_ACCEPTED = 5, MASTER_MIN_CLIENTS = 3, MASTER_WINDOW = 8;
 const MASTER_MIN_INFO = 3;
 /** ¿Texto de información pura? (sin palabras de plata / bonos / cuentas y sin forma de reclamo) */
 // (auditoría) …y sin cifras, $ ni %, sin afirmar ni prometer nada (`statesMoney` / `replyPromises`) y sin frases de espera.
-function plainInfo(text) { const t = String(text || ''); return !!t.trim() && !MONEY_WORDS_RE.test(_cNorm(t)) && !isComplaint(t) && !/[\p{N}$%]/u.test(t) && !statesMoney(t, '') && !statesMoney(t, 'me cargaron?') && !replyPromises(t) && !isFiller(t); }
+function plainInfo(text) { const t = String(text || ''); return !!t.trim() && !MONEY_WORDS_RE.test(_cNorm(t)) && !isComplaint(t) && !/[\p{N}$%]/u.test(t) && !statesMoney(t, '') && !statesMoney(t, 'me cargaron?') && !replyPromises(t) && !isFiller(t) && !_norm(t).split(/[^a-z0-9ñ]+/).some((w) => _NUMW.has(w)); }
 const _MONEY_STEM_RE = /^(reti|cobr|pag|bono|bonu|prem|rech|acre|tran|carg|depo|sald|plat|gan|rega|fueg|rule|reem|sort)/;
 // montos normalizados ("$1.500,00" = "1500"), EN ORDEN ("de 9 a 18" ≠ "de 18 a 9")
 const _numFix = (t) => String(t || '').replace(/(\d)[.](?=\d{3}\b)/g, '$1').replace(/(\d),\d{1,2}\b/g, '$1');

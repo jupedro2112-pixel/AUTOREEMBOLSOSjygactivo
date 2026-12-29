@@ -226,7 +226,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
       create: async (d) => { S.created.push(d); return d; }, deleteMany: async (q) => { S.deleted = q; return {}; },
       findOneAndUpdate: (q, u) => chain(() => { S.autoQ = q; const it = S.autoItem; if (!it || it.status !== 'pending' || q.source !== 'agent' || it.source !== 'agent' || it.autoChecked || (it.autoTries || 0) >= q.autoTries.$not.$gte) return null; it.autoChecked = true; it.autoTries = (it.autoTries || 0) + u.$inc.autoTries; return Object.assign({}, it); })
     },
-    setTimeout: (fn) => { const h = setTimeout(fn, 0); return h; }, clearTimeout
+    setTimeout: (fn) => { const h = setTimeout(fn, 0); return h; }, clearTimeout,
+    _dupAskAnswer: async () => S.dupAnswer || '' // #267
   };
   const names = Object.keys(world);
   const api = new Function(...names, fnSrc + '\nreturn { _sbNoteClientAfter, _sbManualRun, _sbManualFacts, _sbAutoReview, _sbLearnFromLog, _sbRun, _sbOnUserMessage, _sbOnAgentMessage, _sbNormCfg, _sbFacts, _sbCfg, _sbLearnSave, reset: () => { _sbCfgCache = { at: 0, v: null }; _sbFactsCache = { at: 0, v: null }; _sbLearnedCache = { at: 0, v: null }; _sbAiDownUntil = 0; _sbManualCache = { at: 0, v: null }; _sbCasesCache = { at: 0, v: [] }; _sbDayCalls = { at: 0, day: \'\', n: 0 }; _sbUserCalls.clear(); _sbJudgeHour = { at: 0, n: 0 }; }, _sbPublicMsg, _sbAiBudget };')(...names.map((n) => world[n]));
@@ -854,6 +855,10 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     t('#266 sin dato de bono, la marca de la IA no vale: sigue el freno de plata de siempre', g.bonusBy === '' && g.reply !== T && (g.handoff === true || g.reply === ''));
     t('#266c servidor: no se aprende de una fila del bono, el pase sin texto también queda marcado y un lote para todas las cargas no cuenta como "sin usar"', /if \(log\.bonusDato\) return null;/.test(src) && /\(r\.reply \|\| r\.bonusBy\)\) \? _mset\(r\)/.test(src) && /pb\.applyScope !== 'all'/.test(src));
     t('#266 servidor: el bono se lee con las reglas de la carga y mira la multicuenta activa', /bonus = \{ pct, cap: /.test(src) && /let blocked = \(dup && !\(await _bankDupDormant\(/.test(src) && /_storyBonusEffPct\(pb\)/.test(src.slice(src.indexOf('// #266 (owner 29/12'), src.indexOf('// #266 (owner 29/12') + 1600)));
+  }
+  { // #267 la respuesta a la pregunta de multicuenta corta el flujo normal
+    const r267 = await run({ dupAnswer: 'multicuenta: se dio de baja la otra cuenta' });
+    t('#267 si el mensaje era la respuesta a la pregunta de multicuenta, el bot no hace nada más con él', r267 === 'skipped' && !toClient().length);
   }
   { // #260z26 los 7 puntos
     const Q1 = '¡Hola! ¿Qué necesitás saber sobre el bono?', AG = 'Perdoná, no llegué a entenderte. ¿Es por una carga, un retiro, un bono u otra cosa?';

@@ -36,6 +36,7 @@ const DEFAULTS = Object.freeze({
   sharedLedger: false, // #251: 🔗 Registro compartido de transferencias entre apps (base aparte, BANK_SHARED_URI)
   knownSender: false, // #252: ⚡ Carga sin comprobante a un cliente conocido (nace en modo aviso: no carga nada)
   supportBot: false, // #260: 🤖 Soporte con IA (adaptación del #1042 de PICAROJA): nace en MODO APRENDIZAJE (no le escribe a ningún cliente)
+  dupAsk: false, // #267: 👥 Multicuenta — preguntarle al cliente por su otra cuenta y darla de baja si lo pide
   receiptAsk: false // #250: 🧾 Pedir solo el comprobante completo — si la imagen es un comprobante pero faltan datos para la carga automática, se lo pide al cliente
 });
 
@@ -53,6 +54,7 @@ const LABELS = Object.freeze({
   sharedLedger: 'Registro compartido entre apps (tarjeta 🔗 en 🏛️ Bancos — Configuración, solo admin general): todas las apps que compartan banco anotan en una base común qué transferencia ya cargaron, para que la misma no se cargue en dos apps. Arranca en MODO AVISO (avisa, no frena). Necesita la dirección de la base común en los secrets (BANK_SHARED_URI)',
   knownSender: 'Carga sin comprobante (tarjeta ⚡ en COMANDOS, solo admin general): cuando entra una transferencia de una persona que ya cargó antes con comprobante y hay UN solo cliente posible, se le carga sola. Arranca en MODO AVISO: no carga nada, solo anota a quién se lo habría cargado',
   supportBot: 'Soporte con IA (sección 🤖 del panel, solo admin general): un asistente que mira los mensajes de texto de los clientes. Al prenderlo arranca en MODO APRENDIZAJE: no le escribe a nadie; solo anota qué habría contestado y qué contestó el agente, y junta respuestas para que las apruebes. Recién cuando elijas el modo RESPONDER contesta él (con "escribiendo…" y una demora), y pasa a una persona todo reclamo o tema de plata. Nunca toca plata. Usa la misma clave de IA que los comprobantes.',
+  dupAsk: 'Multicuenta: preguntarle al cliente (necesita Soporte con IA prendido). Cuando una carga automática queda sin bonos porque el mismo titular de banco ya cargó en OTRA cuenta, se le pregunta en el chat si esa otra cuenta se sigue usando o si quiere darla de baja. Si pide la baja y esa cuenta no tiene saldo, retiros ni comprobantes pendientes, se bloquea sola (se puede desbloquear como cualquier bloqueo) y la cuenta que queda vuelve a recibir los bonos automáticos, menos el de primera carga. Si dice que se usa, no cambia nada. Apagado = todo como siempre (lo ve un agente).',
   receiptAsk: 'Pedir solo el comprobante completo: cuando un cliente manda una imagen que ES un comprobante pero no se leen los datos que hacen falta para la carga automática (monto y quién envía o código de la transferencia), el chat le contesta solo pidiéndole el comprobante completo. No contesta a otras imágenes (capturas de ayuda, errores, fotos). Como mucho 2 pedidos seguidos; después queda la nota interna para que lo atienda el equipo. Los textos se cambian en /sys_receipt_incomplete y /sys_receipt_incomplete_2. Necesita la lectura de comprobantes con IA prendida'
 });
 

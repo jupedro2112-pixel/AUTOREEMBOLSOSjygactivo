@@ -2016,8 +2016,11 @@ async function _bankDupDormant(otherIds) {
     const ids = Array.from(new Set((otherIds || []).map((x) => String(x || '')).filter(Boolean)));
     if (!ids.length || ids.length > 20) return false;
     const since = new Date(Date.now() - BANK_DUP_ACTIVE_DAYS * 24 * 3600 * 1000);
-    const us = await User.find({ id: { $in: ids } }).select('id username isBlocked').lean();
-    if (us.length !== ids.length || us.some((u) => u.isBlocked)) return false; // cuenta bloqueada o que no se pudo leer: no se afloja
+    const all = await User.find({ id: { $in: ids } }).select('id username isBlocked dupRetiredAt').lean();
+    const _ret = (u) => !!(u.isBlocked && u.dupRetiredAt); // #267: dada de baja a pedido del titular = cuenta que ya no se usa (no es un bloqueo por abuso)
+    if (all.length !== ids.length || all.some((u) => u.isBlocked && !_ret(u))) return false; // cuenta bloqueada o que no se pudo leer: no se afloja
+    const us = all.filter((u) => !_ret(u)); if (!us.length) return true;
+    ids.length = 0; for (const u of us) ids.push(String(u.id));
     if (await Transaction.exists({ userId: { $in: ids }, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: since } })) return false;
     if (await Transaction.exists({ username: { $in: us.map((u) => u.username) }, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: since } })) return false;
     if (await BankMovement.exists({ matchedUserId: { $in: ids }, matchStatus: { $in: BANK_IDENTITY_STATES }, createdAt: { $gte: since } })) return false;
@@ -2037,6 +2040,95 @@ function _bankDupSoftNote(names) {
   return `ℹ️ Mismo titular que ${names} — esa cuenta no carga hace más de ${BANK_DUP_ACTIVE_DAYS} días, así que ESTA se toma como la cuenta activa: lleva los bonos automáticos de siempre (menos el de primera carga, que es uno por persona).`;
 }
 // ===== fin #265 MULTICUENTA DORMIDA =====
+// ===== #267 MULTICUENTA: PREGUNTA AL CLIENTE =====
+// (owner 2026-12-29: "si no carga automático por la multicuenta, sería ideal preguntarle con la IA si usa su otra cuenta… si dice
+// que la deshabilitemos le damos de baja la cuenta vieja; si la usa el tío, primo, hermano, queda activa, con la misma función de
+// 7 días"). Llave `dupAsk` (APAGADA de fábrica) + Soporte con IA prendido. Los textos son del CÓDIGO; la IA solo clasifica la
+// respuesta. La baja = el bloqueo de siempre (reversible desde el panel) marcado `dupRetiredAt`; NO mueve plata y solo se hace si la
+// otra cuenta no tiene saldo, retiros ni comprobantes pendientes. Ante cualquier duda ⇒ una persona.
+const DUP_ASK_AGAIN_MS = 7 * 24 * 3600 * 1000, DUP_ASK_WINDOW_MS = 24 * 3600 * 1000, DUP_RETIRE_MAX_BALANCE = 500;
+async function _dupAskMsg(userId, username, content) {
+  const data = { id: uuidv4(), senderId: 'admin', senderUsername: 'Soporte', senderRole: 'admin', receiverId: userId, receiverRole: 'user', content, type: 'system', timestamp: new Date() };
+  await Message.create({ ...data, read: false });
+  io.to(`user_${userId}`).emit('new_message', data);
+  io.to(`chat_${userId}`).emit('new_message', data);
+  try { notifyAdmins('new_message', { message: data, userId, username }); } catch (_) {}
+}
+async function _dupAskMaybe(user, movement) {
+  try {
+    if (!user || !(await featureFlags.isOnFresh('dupAsk')) || !(await featureFlags.isOn('supportBot'))) return;
+    const others = (await _bankDupOthersOfMovement(movement, user.id)).map(String).filter((x) => x && x !== String(user.id));
+    if (others.length !== 1) return; // varias cuentas: lo sigue viendo una persona
+    const o = await User.findOne({ id: others[0] }).select('id username role isBlocked').lean();
+    if (!o || o.role !== 'user' || o.isBlocked) return;
+    const now = new Date();
+    const r = await User.updateOne({ id: user.id, isBlocked: { $ne: true }, $or: [{ dupAskAt: null }, { dupAskAt: { $lt: new Date(now.getTime() - DUP_ASK_AGAIN_MS) } }] },
+      { $set: { dupAskAt: now, dupAskOtherId: String(o.id), dupAskOther: o.username, dupAskState: 'asked', dupAskTries: 0 } });
+    if (!(r && r.modifiedCount > 0)) return; // ya se le preguntó esta semana (o lo tomó otra instancia)
+    await _dupAskMsg(user.id, user.username, supportBot.dupAskTemplate(o.username));
+    await _emitAdminOnlyChatNote(user.id, user.username, `👥 Multicuenta: se le preguntó solo si la cuenta @${o.username} se sigue usando o si quiere darla de baja. Si pide la baja y esa cuenta no tiene nada pendiente, se bloquea sola; si no se entiende lo que contesta, seguilo vos.`);
+  } catch (e) { logger.warn(`[multicuenta-pregunta] no se pudo preguntar a ${user && user.username}: ${e.message}`); }
+}
+// Lo llama `_sbRun` con cada mensaje del cliente. Devuelve '' si no era una respuesta a la pregunta (sigue el flujo normal) o el
+// motivo (ya se le contestó: el bot no hace nada más con ese mensaje).
+async function _dupAskAnswer(userId, username, text, cfg, msg) {
+  try {
+    if (!(await featureFlags.isOnFresh('dupAsk'))) return '';
+    const u = await User.findOne({ id: userId }).select('id username isBlocked dupAskAt dupAskOtherId dupAskOther dupAskState dupAskTries').lean();
+    if (!u || u.isBlocked || u.dupAskState !== 'asked' || !u.dupAskAt || !u.dupAskOtherId || Date.now() - new Date(u.dupAskAt).getTime() > DUP_ASK_WINDOW_MS) return '';
+    // tiene que estar contestando ESA pregunta: lo último que se le escribió es la pregunta (si después le escribió alguien, lo sigue esa charla)
+    const last = await Message.findOne({ receiverId: userId, adminOnly: { $ne: true }, timestamp: { $lt: msg.timestamp } }).sort({ timestamp: -1 }).select('content').lean();
+    if (!last || String(last.content || '') !== supportBot.dupAskTemplate(u.dupAskOther)) return '';
+    const j = await supportBot.judgeDupAnswer({ clientText: text, model: cfg.model }); if (j.usage) { _sbCost(j); _sbStat({ judgeCalls: 1 }); }
+    const take = async (state) => { const r = await User.updateOne({ id: userId, dupAskState: 'asked' }, { $set: { dupAskState: state } }); return !!(r && r.modifiedCount > 0); };
+    if (!j.ok || j.answer === 'unclear') {
+      await User.updateOne({ id: userId, dupAskState: 'asked' }, { $inc: { dupAskTries: 1 } });
+      if (await take('human')) await _emitAdminOnlyChatNote(userId, username, `👥 Multicuenta: no quedó claro qué contestó sobre la cuenta @${u.dupAskOther}. Seguilo vos (no se dio de baja nada).`);
+      return '';
+    }
+    if (j.answer === 'keep') {
+      if (!(await take('keep'))) return '';
+      await _dupAskMsg(userId, username, supportBot.DUP_KEEP_TEXT);
+      await _emitAdminOnlyChatNote(userId, username, `👥 Multicuenta: dijo que la cuenta @${u.dupAskOther} se sigue usando. No se cambió nada: sigue la regla de los ${BANK_DUP_ACTIVE_DAYS} días.`);
+      return 'multicuenta: la otra cuenta se sigue usando';
+    }
+    // retire
+    if (!(await take('retiring'))) return '';
+    const day = 24 * 3600 * 1000, oid = String(u.dupAskOtherId);
+    let why = '';
+    const o = await User.findOne({ id: oid }).select('id username role isBlocked platformMigrating').lean();
+    if (!o || o.role !== 'user') why = 'la otra cuenta no se pudo leer';
+    else if (o.isBlocked) why = 'la otra cuenta ya está bloqueada';
+    else if (o.platformMigrating) why = 'la otra cuenta se está mudando de plataforma';
+    else if (await PendingPayout.exists({ userId: oid, status: { $in: ['pending_review', 'paying', 'failed'] } })) why = 'la otra cuenta tiene un retiro sin terminar';
+    else if (await Comprobante.exists({ userId: oid, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Date.now() - day) } })) why = 'la otra cuenta tiene un comprobante esperando';
+    else if (await BankMovement.exists({ matchedUserId: oid, matchStatus: 'claiming' })) why = 'la otra cuenta tiene una carga en curso';
+    else {
+      let bal = null;
+      try { const b = await plat.getUserBalanceWithRetry(o.username, { maxAttempts: 1 }); if (b && b.success && !b.migrating && Number.isFinite(Number(b.balance))) bal = Number(b.balance); } catch (_) {}
+      if (bal == null) why = 'no se pudo leer el saldo de la otra cuenta';
+      else if (bal > DUP_RETIRE_MAX_BALANCE) why = `la otra cuenta tiene saldo ($${Math.round(bal).toLocaleString('es-AR')})`;
+    }
+    if (!why) {
+      const now = new Date();
+      const r = await User.updateOne({ id: oid, role: 'user', isBlocked: { $ne: true } }, { $set: { isBlocked: true, blockReason: `Baja a pedido del titular (multicuenta): lo pidió desde @${u.username}`, blockedAt: now, blockedBy: 'sistema (multicuenta)', dupRetiredAt: now, dupRetiredFor: String(userId) }, $inc: { tokenVersion: 1 } });
+      if (!(r && r.modifiedCount > 0)) why = 'la otra cuenta cambió mientras se revisaba';
+    }
+    if (why) {
+      await User.updateOne({ id: userId, dupAskState: 'retiring' }, { $set: { dupAskState: 'human' } });
+      await _dupAskMsg(userId, username, supportBot.DUP_HUMAN_TEXT);
+      await _emitAdminOnlyChatNote(userId, username, `👥 Multicuenta: PIDIÓ LA BAJA de la cuenta @${u.dupAskOther}, pero no se hizo sola porque ${why}. Revisalo vos y, si corresponde, bloqueala a mano.`);
+      return 'multicuenta: pidió la baja, la revisa una persona';
+    }
+    await User.updateOne({ id: userId, dupAskState: 'retiring' }, { $set: { dupAskState: 'retired' } });
+    await _dupAskMsg(userId, username, supportBot.dupRetiredTemplate(u.dupAskOther));
+    await _emitAdminOnlyChatNote(userId, username, `👥 Multicuenta: pidió la baja de la cuenta @${u.dupAskOther} y se BLOQUEÓ sola (sin saldo ni nada pendiente). Desde su próxima carga esta cuenta lleva los bonos automáticos, menos el de primera carga. Si fue un error, desbloqueá @${u.dupAskOther} desde Usuarios.`);
+    await _emitAdminOnlyChatNote(oid, o.username, `👥 Cuenta dada de BAJA a pedido del titular: lo pidió desde @${u.username} (misma cuenta bancaria). Es un bloqueo común: se puede desbloquear desde Usuarios.`).catch(() => {});
+    logger.warn(`[multicuenta-pregunta] ${u.username} pidió la baja de ${o.username}: bloqueada`);
+    return 'multicuenta: se dio de baja la otra cuenta';
+  } catch (e) { logger.warn(`[multicuenta-pregunta] respuesta de ${username}: ${e.message}`); return ''; }
+}
+// ===== fin #267 MULTICUENTA: PREGUNTA AL CLIENTE =====
 
 // Para un USUARIO: qué otras cuentas fueron fondeadas por las mismas identidades
 // bancarias que ya lo fondearon a él (movimientos matcheados a este usuario).
@@ -3877,6 +3969,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       : `🏦 ✅ CARGA AUTOMÁTICA ${_bk}${known ? (known.receipt ? ` — cliente conocido (${known.how}): mandó un comprobante que no se pudo leer o no era el de esta transferencia` : ` SIN COMPROBANTE (cliente conocido: ${known.how})`) : ''} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`);
     _emitHgcashUpdate('cargado', movement.movementId);
     if (!assign) _autoChargeCloseSoon(user.id); // #263: la carga automática saca el chat de Abiertos a los 3 s
+    if (!assign && _dupBank) { const _t267 = setTimeout(() => { _dupAskMaybe(user, movement); }, 1500); if (_t267.unref) _t267.unref(); } // #267: sin await
     logger.info(`[hgcash] ${assign ? 'carga asignada por ' + agentLabel : 'auto-carga'} OK user=${user.username} amount=$${amount} movement=${movement.movementId}`);
     return { ok: true, txId };
   } catch (e) {
@@ -9776,6 +9869,7 @@ async function _sbRun(userId, username, messageId) {
     _sbStat(Object.assign({ seen: 1 }, inc || {}));
     return kind;
   };
+  { const _da = await _dupAskAnswer(userId, username, text, cfg, msg); if (_da) return end('skipped', { reason: _da }, { skipped: 1 }); } // #267
   const now = Date.now();
   const reply = cfg.mode === 'reply';
   let sugCloseOk = false; // #260l: ¿al aceptar la sugerencia se puede cerrar el chat? (se calcula más abajo, solo en PROPONER)

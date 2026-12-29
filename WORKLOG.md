@@ -8710,3 +8710,13 @@ Pendientes para ANTES de prender la tilde (ninguno afecta hoy; no tocar código 
 ### #266c (2026-12-29) — segunda revisión del #266 (dos líneas que faltaban)
 - `_sbLearnFromLog` no aprende de una fila `bonusDato` (el agente editaba la frase del bono y quedaba como respuesta general); el pase a persona sin texto en el camino de reclamos también deja la marca (`r.reply || r.bonusBy`); un lote para TODAS las cargas (`applyScope:'all'`) no cuenta como "ya cargó y no se aplicó". Verificado con el arnés de la revisión + tests 473 OK. Sin probar con la IA real.
 - Residual: en RESPONDER, si la IA escribe por su cuenta "tenés un bono" a un cliente sin bono, solo lo frenan el prompt y el control de plata (riesgo que ya existía). eb2f31d / 1df28c5 nunca se desplegaron.
+
+### #267 (2026-12-29) — Multicuenta: preguntarle al cliente por su otra cuenta (APAGADO de fábrica, llave `dupAsk`)
+- **Pedido del owner:** "si no carga automático por la multicuenta, sería ideal preguntarle con la IA si usa su otra cuenta, le das el usuario… si dice que la deshabilitemos le damos de baja la cuenta vieja; si la usa el tío, primo, hermano, queda activa, con la misma función de 7 días".
+- **Qué hace:** tras una carga AUTOMÁTICA que quedó sin bonos por multicuenta por banco (una sola otra cuenta, no bloqueada), a los 1,5 s le escribe al cliente una frase del CÓDIGO con el usuario de la otra cuenta (una vez por semana). La respuesta la lee `_sbRun` antes que nada (`_dupAskAnswer`; vale 24 h y solo si la pregunta es lo último que se le escribió): la IA solo CLASIFICA (`judgeDupAnswer`: baja / se usa / no claro).
+  - **baja** ⇒ si la otra cuenta no tiene saldo (> $500), retiro sin terminar, comprobante esperando, carga en curso ni mudanza: bloqueo común (reversible desde Usuarios) + marca `dupRetiredAt` / `dupRetiredFor`, nota interna en los dos chats y aviso al cliente. Si tiene algo ⇒ no se toca, se le avisa que lo revisa una persona y nota al agente.
+  - **se usa** ⇒ no cambia nada (regla de 7 días).
+  - **no claro / IA caída** ⇒ nada al cliente, nota al agente, sigue el flujo normal.
+- `_bankDupDormant`: una cuenta bloqueada con `dupRetiredAt` cuenta como cuenta que ya no se usa (antes cualquier bloqueo mantenía la multicuenta dura) ⇒ la que queda lleva los bonos automáticos menos el de primera carga.
+- Se prende en COMANDOS → 🧩 Funciones nuevas ("Multicuenta: preguntarle al cliente"); necesita Soporte con IA prendido. Escribe sola en cualquier modo del bot (tiene llave propia).
+- Tests: `node scripts/test-dup-ask.js` (24 OK), support-bot 474 OK. Sin probar con la IA real ni con Mongo real.

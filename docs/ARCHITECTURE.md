@@ -2030,3 +2030,7 @@ En `hgcashAutoCarga` y en `POST /api/admin/deposit`, una multicuenta confirmada 
 
 ### Nota #266 (2026-12-29) — Soporte con IA: bono propio del cliente
 `_sbUserFacts` agrega `bonus` (PromoBonus activo + automático, % efectivo, tope, horas, `blocked` por multicuenta activa). `userFactsText` lo pasa a la IA; el schema suma `bonus_ask`; `generateReply` reemplaza la respuesta por `bonusTemplate(bonus)` (`bonusBy:'dato'`, salta el freno de plata porque el texto es del código) o deriva a una persona (`bonusBy:'revisar'`). No se aprende de esa respuesta.
+
+
+### Nota #267 (2026-12-29) — Multicuenta: pregunta al cliente
+Llave `dupAsk`. `hgcashAutoCarga` (con `_dupBank`, sin `assign`) → `_dupAskMaybe(user, movement)` (reclama `User.dupAsk*`, una vez cada 7 días, manda `supportBot.dupAskTemplate`). `_sbRun` llama primero a `_dupAskAnswer` (ventana 24 h; la pregunta tiene que ser lo último escrito al cliente) → `judgeDupAnswer` → `retire` (chequeos + bloqueo con `dupRetiredAt`), `keep` o `unclear` (persona). `_bankDupDormant` ignora las cuentas bloqueadas con `dupRetiredAt`.

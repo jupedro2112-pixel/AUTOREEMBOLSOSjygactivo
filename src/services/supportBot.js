@@ -585,12 +585,23 @@ function topicTrusted(cases) {
   }
   return (ok >= TOPIC_MIN && per.size >= TOPIC_MIN_CLIENTS) ? { accepted: ok, topic: true } : null;
 }
-/** #260z23 ¿El texto es SOLO una pregunta corta al cliente? (saludo de lista fija + una oración "¿…?", sin cifras, $ ni %). */
-function isPlainAsk(text) {
-  const q = String(text || '').trim();
-  if (!q || q.length > 140 || /[\d$%]/.test(q) || !textIsSafe(q)) return false;
-  const body = q.replace(/^(\s*¡?\s*(hola+|buenas( tardes| noches)?|buen d[ií]a|buenos d[ií]as)\s*!?[\s,.]*){1,2}/i, '');
-  return /^¿[^?¿.!\n]{3,120}\?\s*[^\p{L}\p{N}]*$/u.test(body);
+/**
+ * #260z23c La pregunta "¿qué necesitás?" la ARMA EL CÓDIGO (como `moneyTemplate`): la IA solo decide que hace falta preguntar.
+ * El tema sale de una lista corta y fija (es solo para que suene natural; sin coincidencia va la frase genérica).
+ */
+const ASK_GENERIC = '¡Hola! ¿Me contás un poco más qué necesitás, así te ayudo?';
+const ASK_TOPICS = [[/\bbonos?\b/, 'el bono'], [/\bretir[oa]s?\b|\bretirar\b/, 'el retiro'], [/\bcargas?\b|\bcargar\b/, 'la carga'], [/\breembolsos?\b/, 'el reembolso'], [/\bruleta\b/, 'la ruleta'], [/\bsorteos?\b/, 'los sorteos']];
+const _askPlain = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+function askTemplate(clientText) {
+  const t = _askPlain(clientText), hit = ASK_TOPICS.filter((x) => x[0].test(t));
+  return hit.length === 1 ? `¡Hola! ¿Qué necesitás saber sobre ${hit[0][1]}?` : ASK_GENERIC;
+}
+/** ¿El texto es EXACTAMENTE una de las preguntas del código? (lo único que puede salir sola por el camino "preguntar") */
+function isPlainAsk(text) { const q = String(text || '').trim(); return q === ASK_GENERIC || ASK_TOPICS.some((x) => q === `¡Hola! ¿Qué necesitás saber sobre ${x[1]}?`); }
+/** ¿Un agente marcó 👎 una pregunta nuestra para este mismo mensaje? (todas las palabras del marcado están en el de ahora; "bonos" = "bono") */
+function askMarkedBad(clientText, cases) {
+  const w = (t) => _askPlain(t).split(' ').filter(Boolean).map((x) => x.length > 3 ? x.replace(/s$/, '') : x), now = new Set(w(clientText));
+  return (cases || []).some((c) => { if (!c || c.ask !== true || c.sugStatus !== 'corrected') return false; const q = w(c.question); return q.length > 0 && q.every((x) => now.has(x)); });
 }
 async function judgeTopic(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
@@ -892,14 +903,14 @@ async function generateReply(p) {
   const _sumUsage = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
   // #260z23 (owner 29/12) "bono" suelto ⇒ pregunta qué necesita, como haría una persona. Tiene que SER una pregunta corta, sin nada de
   // plata, y una sola vez: si lo último que se le escribió ya era una pregunta y sigue sin entenderse, lo ve una persona.
-  // (auditoría) "es una pregunta" lo decide el CÓDIGO: un saludo de lista fija + UNA sola oración de "¿" a "?", sin números, montos
-  // ni %, y la IA no declaró nada de plata. Si no lo cumple no es `asks`: sigue como una respuesta común (la ve el agente).
-  let asks = out.clarify === true && !!reply && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && isPlainAsk(reply) && (out.money_claim == null || out.money_claim === 'none');
+  // (auditoría #260z23c) la IA solo DECIDE que hay que preguntar; el texto que sale es el del código (`askTemplate`), nunca el suyo.
+  let asks = out.clarify === true && !!reply && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && (out.money_claim == null || out.money_claim === 'none');
   if (asks) {
-    // una sola vez: si lo último que se le escribió (el bot o un agente) ya era una pregunta y sigue sin entenderse ⇒ persona
-    const hs = (p.history || []).filter((h) => h && String(h.text || '').trim());
+    // una sola vez: si lo último que se le escribió (el bot o un agente; los avisos automáticos no cuentan) ya traía una pregunta ⇒ persona
+    const hs = (p.history || []).filter((h) => h && String(h.text || '').trim() && !/^\[aviso autom/.test(String(h.text).trim()));
     let i = hs.length - 1; while (i >= 0 && /^\[cliente\]/.test(String(hs[i].text).trim())) i--;
-    if (i >= 0 && /\?[^?]{0,40}$/.test(String(hs[i].text).trim())) { asks = false; unknown = true; }
+    if (i >= 0 && /\?/.test(String(hs[i].text))) { asks = false; unknown = true; }
+    else reply = askTemplate(ctext);
   }
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu && !asks) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
@@ -1403,7 +1414,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  MARK_BAD, markedBad, talksOther, judgeTopic, isPlainAsk, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, topicQSafe, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
+  MARK_BAD, markedBad, talksOther, judgeTopic, isPlainAsk, askTemplate, askMarkedBad, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, topicQSafe, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

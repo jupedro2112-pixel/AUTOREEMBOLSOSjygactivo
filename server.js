@@ -9530,7 +9530,7 @@ async function _sbNoteClientAfter(userId, text) {
   // (auditoría #260z20) solo si no se entendió la reacción, y nunca una cortesía ("no gracias", "no, todo bien", "no hay problema")
   const _u = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
   if (row.sugStatus === 'solo' && row.moneyDato && _ak === 'other' && /^no\b/.test(_u) && !/^no\b[\s,.!]*(gracias|todo bien|esta bien|hay (problema|drama)|pasa nada|te preocup|sabia|necesito|nada( mas)?( gracias)?[ .!]*$|era nada|problem)/.test(_u)) _ak = 'bad';
-  if (row.ask && _ak === 'bad') _ak = 'other'; // #260z23: le habíamos PREGUNTADO qué necesita: lo que contesta es su respuesta, no una queja de esa pregunta
+  if (row.ask && (row.sugStatus === 'solo' || row.sugStatus === 'sent') && _ak === 'bad') _ak = 'other'; // #260z23: le habíamos PREGUNTADO qué necesita: lo que contesta es su respuesta, no una queja de esa pregunta
   await SupportBotLog.updateOne({ messageId: row.messageId, clientAfter: '' }, { $set: { clientAfter: String(text).slice(0, 300), afterKind: _ak } });
   if (row.sugStatus === 'solo' && _ak === 'bad') _sbCasesCache = { at: 0, v: _sbCasesCache.v }; // se relee ya: una sola que estuvo mal corta la confianza enseguida
 }
@@ -9740,7 +9740,6 @@ async function _sbRun(userId, username, messageId) {
   // reciente (el dato exige una carga acreditada DESPUÉS de esa foto), sí un retiro abierto o un comprobante sin resolver.
   // #260z23 `ask`: la pregunta para entender qué necesita ("bono" suelto) no dice nada ni da datos: sale sola sin haberla "dominado",
   // con los mismos frenos de siempre, y nunca cierra el chat.
-  const _askKey = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
   const soloCheck = async (kind, draft, alt, ask) => {
     try {
       if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || assist || soft || complaint || uf.blocked || (alt ? (uf.payoutOpen || uf.pendingReceipts > 0 || (uf.recentImage && !(uf.money && uf.money.afterImage))) : sugMoney)) return null;
@@ -9752,7 +9751,8 @@ async function _sbRun(userId, username, messageId) {
       }
       const _cs = await _sbCases();
       if (alt && _sbCasesCache.at !== 0 && Date.now() - _sbCasesOkAt <= 5 * 60000) alt2 = supportBot.topicTrusted(_cs); // con los casos que devuelve la lectura, nunca con una invalidada
-      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null) || ((ask === true && !alt && supportBot.isPlainAsk(draft) && !supportBot.markedBad(text, _cs, draft) && !_cs.some((c) => c && c.ask && c.sugStatus === 'corrected' && _askKey(c.question) === _askKey(text))) ? { accepted: 0, ask: true } : null); // un 👎 a la pregunta para ESE mensaje ⇒ no vuelve a preguntar sola if (!m) return null;
+      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null) || ((ask === true && !alt && supportBot.isPlainAsk(draft) && !supportBot.markedBad(text, _cs, draft) && !supportBot.askMarkedBad(text, _cs)) ? { accepted: 0, ask: true } : null);
+      if (!m) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
@@ -9853,7 +9853,7 @@ async function _sbRun(userId, username, messageId) {
   }
   if (!r.reply) return end('skipped', { reason: 'nada para contestar (un "ok" / "gracias")' }, { skipped: 1 }); // #260f: no es un error
   let sent = false;
-  if (reply && supportBot.markedBad(text, casesAll, r.reply)) {
+  if (reply && (supportBot.markedBad(text, casesAll, r.reply) || (r.asks && supportBot.askMarkedBad(text, casesAll)))) { // #260z23c: también una PREGUNTA marcada 👎
     await _sbHandoff(userId, username, 'la IA iba a dar una respuesta que un agente marcó como incorrecta (aprende de tu respuesta)', cfg, msg, '', { silent: true });
     return end('unknown', { draft: r.reply, reason: 'respuesta marcada como incorrecta por un agente' }, { unknown: 1, handoffs: 1 });
   }

@@ -123,7 +123,7 @@ function stablePrompt() {
     '- Con handoff, tu "reply" es una frase corta y natural del tipo "Dame un momento que lo reviso" (sin prometer plazos ni montos).',
     '  Nunca digas "te paso con un agente" ni "te derivo".',
     '',
-    'BONO DEL CLIENTE: si en DATOS DEL CLIENTE figura "BONO ACTIVO DE ESTE CLIENTE" y pregunta, pide o reclama por el bono, marcá "bonus_ask": true (no "clarify" ni "unknown"). Si NO figura, no afirmes que no hay bonos salvo que DATOS DEL SERVICIO lo diga: puede haber uno por código o por otro canal; en ese caso "unknown".',
+    'BONO DEL CLIENTE: si en DATOS DEL CLIENTE figura "BONO ACTIVO DE ESTE CLIENTE" y pregunta, pide o reclama por el bono, marcá "bonus_ask": true (no "clarify" ni "unknown"). Si NO figura, no afirmes que tiene un bono (aunque un ejemplo del equipo lo diga: era de otro cliente) ni que no hay bonos, salvo que DATOS DEL SERVICIO lo diga: puede haber uno por código o por otro canal; en ese caso "unknown".',
     'CUANDO NO SE ENTIENDE QUÉ PIDE ("clarify": true)',
     '- El mensaje es muy corto o viene sin contexto (una palabra suelta como "bono", "retiro", "ayuda", "consulta", "una pregunta")',
     '  y ni con la charla anterior se sabe qué necesita: hacé lo que haría una persona del equipo — preguntale. Una sola pregunta',
@@ -216,7 +216,7 @@ function userFactsText(u, agentName) {
   if (u.money) L.push('ESTADO DE SU PLATA (leído recién de la app; es lo único que podés afirmar sobre sus cargas y retiros)', ...(ml.length ? ml : ['- No figura ninguna carga acreditada en los últimos 3 días, ni comprobantes esperando, ni retiros en la última semana.']));
   // #266 el bono PROPIO del cliente (dato real de la app). La respuesta la arma el código (`bonusTemplate`): la IA solo marca `bonus_ask`.
   if (u.bonus && u.bonus.pct > 0) L.push(u.bonus.blocked
-    ? `BONO ACTIVO DE ESTE CLIENTE: tiene un +${u.bonus.pct}% para su próxima carga, pero hay algo de su cuenta que tiene que revisar una persona antes de aplicarlo. Si pregunta o reclama por el bono marcá "bonus_ask": true (lo ve una persona). NUNCA le digas que no hay bonos.`
+    ? `BONO ACTIVO DE ESTE CLIENTE: tiene un bono cargado que tiene que mirar una persona. Si pregunta o reclama por el bono marcá "bonus_ask": true (lo ve una persona). No le afirmes ni le niegues nada sobre su bono.`
     : `BONO ACTIVO DE ESTE CLIENTE: +${u.bonus.pct}%${u.bonus.cap ? ' ' + u.bonus.cap : ''} en su PRÓXIMA carga; se suma solo al acreditarse, no tiene que pedirlo; le quedan ~${u.bonus.hours} h. Si pregunta por el bono marcá "bonus_ask": true (el sistema le contesta con este dato). NUNCA le digas que no hay bonos: este dato manda sobre lo aprendido.`);
   if (u.blocked) L.push('- La cuenta está BLOQUEADA: no des detalles y marcá handoff.');
   if (u.botReplies > 0) L.push(`- Ya le respondiste ${u.botReplies} vez/veces en esta charla${u.botReplies >= 2 ? ': si sigue sin entender lo mismo, explicalo distinto y más simple, o marcá handoff' : ''}.`);
@@ -465,7 +465,8 @@ function stateBacked(reply, user, clientText, claim) { return !!backedInfo(reply
 function bonusTemplate(b) {
   if (!b || !(Number(b.pct) > 0) || b.blocked) return '';
   const h = Math.floor(Number(b.hours) || 0);
-  return `¡Hola! Sí, tenés activo un +${Math.round(Number(b.pct))}%${b.cap ? ' ' + String(b.cap).slice(0, 80) : ''} para tu próxima carga. Se suma solo cuando se acredita la carga, no hace falta pedirlo.${h >= 1 ? ` Te queda${h === 1 ? '' : 'n'} ${h} hora${h === 1 ? '' : 's'} para usarlo.` : ' Vence en menos de una hora.'}`;
+  const w = b.window ? ` Vale para cargas entre las ${String(b.window).slice(0, 30)}.` : '';
+  return `¡Hola! Sí, tenés activo un +${Math.round(Number(b.pct))}%${b.cap ? ' ' + String(b.cap).slice(0, 80) : ''} para tu próxima carga. Se suma solo cuando se acredita, no hace falta pedirlo (si a esa carga le toca un bono mayor, va el mayor).${w}${h >= 1 ? ` Te queda${h === 1 ? '' : 'n'} ${h} hora${h === 1 ? '' : 's'} para usarlo.` : ' Vence en menos de una hora.'}`;
 }
 function moneyTemplate(info) {
   const out = [];
@@ -888,8 +889,10 @@ async function generateReply(p) {
   // texto de la IA, que decía "no hay bonos activos" con el bono a la vista del agente). Si hoy no se le aplicaría solo ⇒ persona.
   let bonusBy = '';
   const _bn = p.user && p.user.bonus && Number(p.user.bonus.pct) > 0 ? p.user.bonus : null;
-  if (out.bonus_ask === true && _bn && !sendCbu && !handoffReason0 && !ack) {
-    if (_bn.blocked) { reply = ''; handoff = true; unknown = false; ignore = false; bonusBy = 'revisar'; handoffReason = 'Pregunta por su bono: tiene uno activo, pero hoy no se le aplica solo (multicuenta por banco). Revisalo vos.'; }
+  if (out.bonus_ask === true && _bn && !sendCbu && !handoffReason0 && !ack && !(p.user && p.user.blocked)) {
+    if (_bn.blocked) { reply = ''; handoff = true; unknown = false; ignore = false; bonusBy = 'revisar'; handoffReason = _bn.blocked === 'unused' ? `Pregunta por su bono: tiene un +${Math.round(Number(_bn.pct))}% activo, pero ya cargó después de tenerlo y no se le aplicó. Revisalo vos.` : 'Pregunta por su bono: tiene uno activo, pero hoy no se le aplica solo (multicuenta por banco). Revisalo vos.'; }
+    // (auditoría #266b) la IA pidió una persona ("cargué y no me llegó nada ni el bono") y la respuesta podría salir sin que nadie la mire ⇒ el pase se respeta
+    else if (out.handoff === true && p.judgeMoney === true) { reply = ''; handoff = true; unknown = false; ignore = false; bonusBy = 'revisar'; handoffReason = `${handoffReason || 'Pregunta o reclama por su bono'} — tiene activo un +${Math.round(Number(_bn.pct))}% sin usar.`.slice(0, 300); }
     else { reply = bonusTemplate(_bn); handoff = false; unknown = false; ignore = false; handoffReason = ''; bonusBy = 'dato'; }
   }
   if (handoffReason0) reply = '';         // la frase de cierre de "fuera de tema" no le sirve a un cliente enojado
@@ -1254,7 +1257,7 @@ function caseExamples(text, cases, n) {
   const hits = [];
   for (const c of (cases || [])) {
     // (auditoría) nada de reclamos ni de un caso puntual: ni "ya te lo cargué", ni una promesa, ni una frase de espera, ni datos de otro cliente
-    if (!c || !c.agentAnswer || c.afterKind === 'bad' || c.kind === 'cbu' || c.kind === 'complaint' || c.sugStatus === 'corrected') continue;
+    if (!c || !c.agentAnswer || c.bonusDato || c.afterKind === 'bad' || c.kind === 'cbu' || c.kind === 'complaint' || c.sugStatus === 'corrected') continue;
     const ct = _caseTok(c); if (qCommon(q, ct) < 1) continue;
     const sc = qSimilarity(q, ct); if (sc < 0.45) continue;
     const a = String(c.agentAnswer), an = _norm(a);
@@ -1374,7 +1377,7 @@ function mastered(text, cases, kind, draft, opt) {
   if (cbu ? !ph : !q.length) return null;
   let acc = 0, neg = 0, bad = 0, seen = 0; const users = new Set();
   for (const c of (cases || [])) { // vienen de la más nueva a la más vieja
-    if (!c || !c.sugStatus) continue;
+    if (!c || !c.sugStatus || c.bonusDato) continue; // #266b la frase del bono de UN cliente no cuenta para dar nada por dominado
     if (cbu ? c.kind !== 'cbu' : (cmp ? c.kind !== 'complaint' : !(c.kind === 'ai' || c.kind === 'learned'))) continue;
     const _sa = cbu ? false : _sameAsk(q, _caseTok(c)), _si = !cbu && !_sa && !!idea && idea.has(String(c.messageId));
     if (cbu ? _cbuPhrase(c.question) !== ph : (!(_sa || _si) || _nums(text) !== _nums(c.question) || _polarDiff(_ansWords(text), _ansWords(c.question)))) continue;

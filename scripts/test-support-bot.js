@@ -825,7 +825,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     const B = { pct: 100, cap: '(100% hasta $35.000, el resto al 25%)', hours: 5, blocked: false };
     const T = sb.bonusTemplate(B);
     t('#266 la frase del bono la arma el código con el dato real (%, tope, horas) y pasa el filtro de seguridad', /\+100% \(100% hasta \$35\.000, el resto al 25%\) para tu próxima carga/.test(T) && /Te quedan 5 horas/.test(T) && sb.textIsSafe(T) && sb.bonusTemplate(Object.assign({}, B, { blocked: true })) === '' && sb.bonusTemplate(null) === '' && /menos de una hora/.test(sb.bonusTemplate(Object.assign({}, B, { hours: 0 }))));
-    t('#266 la IA ve el bono activo del cliente y la orden de no negar bonos', /BONO ACTIVO DE ESTE CLIENTE: \+100%/.test(sb.userFactsText({ bonus: B })) && /NUNCA le digas que no hay bonos/.test(sb.userFactsText({ bonus: B })) && !/BONO ACTIVO/.test(sb.userFactsText({})) && /revisar una persona/.test(sb.userFactsText({ bonus: Object.assign({}, B, { blocked: true }) })));
+    t('#266 la IA ve el bono activo del cliente y la orden de no negar bonos', /BONO ACTIVO DE ESTE CLIENTE: \+100%/.test(sb.userFactsText({ bonus: B })) && /NUNCA le digas que no hay bonos/.test(sb.userFactsText({ bonus: B })) && !/BONO ACTIVO/.test(sb.userFactsText({})) && /mirar una persona/.test(sb.userFactsText({ bonus: Object.assign({}, B, { blocked: true }) })) && !/100/.test(sb.userFactsText({ bonus: Object.assign({}, B, { blocked: true }) }).split('BONO ACTIVO')[1]));
     ax.next = aiResp({ reply: 'Hola! Por el momento no hay bonos activos.', bonus_ask: true, learn_question: 'hay bono?', learn_answer: 'No hay bonos activos' });
     let g = await sb.generateReply({ facts: {}, user: { bonus: B }, history: [{ role: 'user', text: '[cliente] Para pedir el bono' }] });
     t('#266 pregunta por su bono y tiene uno ⇒ sale la frase del código, no "no hay bonos"; no se aprende nada de esa respuesta', g.ok && g.reply === T && g.bonusBy === 'dato' && !g.handoff && !g.unknown && !g.asks && !g.moneyBy && !g.learnQuestion);
@@ -835,10 +835,24 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     ax.next = aiResp({ reply: 'Sí, tenés el 100%', bonus_ask: true });
     g = await sb.generateReply({ facts: {}, user: { bonus: Object.assign({}, B, { blocked: true }) }, history: [{ role: 'user', text: '[cliente] El bono del cien es automatico?' }] });
     t('#266 tiene bono pero hoy no se le aplicaría solo (multicuenta) ⇒ persona, sin prometerle nada', g.reply === '' && g.handoff === true && g.bonusBy === 'revisar' && /multicuenta/.test(g.handoffReason));
+    ax.next = aiResp({ reply: 'x', bonus_ask: true });
+    g = await sb.generateReply({ facts: {}, user: { bonus: Object.assign({}, B, { blocked: 'unused' }) }, history: [{ role: 'user', text: '[cliente] El bono del cien es automatico?' }] });
+    t('#266b ya cargó después de tener el bono y no se le aplicó ⇒ persona con ese motivo', g.reply === '' && g.handoff === true && /ya cargó después/.test(g.handoffReason));
+    ax.next = aiResp({ reply: 'x', bonus_ask: true, handoff: true, handoff_reason: 'Reclama una carga' });
+    g = await sb.generateReply({ facts: {}, judgeMoney: true, user: { bonus: B }, history: [{ role: 'user', text: '[cliente] cargue y no me llego nada ni el bono' }] });
+    t('#266b la IA pidió una persona y la respuesta podía salir sola ⇒ el pase se respeta', g.reply === '' && g.handoff === true && g.bonusBy === 'revisar' && /Reclama una carga — tiene activo un \+100%/.test(g.handoffReason));
+    ax.next = aiResp({ reply: 'x', bonus_ask: true });
+    g = await sb.generateReply({ facts: {}, user: { blocked: true, bonus: B }, history: [{ role: 'user', text: '[cliente] y el bono?' }] });
+    t('#266b cuenta bloqueada: no sale la frase del bono', g.bonusBy === '' && g.reply !== T);
+    const TW = sb.bonusTemplate(Object.assign({}, B, { window: '18:00 y las 22:00' }));
+    t('#266b con franja horaria la frase lo dice; y avisa del bono mayor', /Vale para cargas entre las 18:00 y las 22:00\./.test(TW) && sb.textIsSafe(TW) && /va el mayor/.test(T));
+    const rowsB = [1, 2, 3, 4, 5, 6].map((i) => ({ messageId: 'b' + i, userId: 'u' + i, question: 'Para pedir el bono', agentAnswer: T, sugDraft: T, sugStatus: 'sent', kind: 'ai', bonusDato: true }));
+    t('#266b la frase del bono de un cliente no enseña ni se da por dominada', sb.mastered('Para pedir el bono', rowsB, 'ai', T) === null && sb.caseExamples('Para pedir el bono', rowsB, 3).length === 0 && sb.mastered('Para pedir el bono', rowsB.map((r) => Object.assign({}, r, { bonusDato: false })), 'ai', T) !== null);
+    t('#266b servidor: la fila queda marcada, el manual la excluye y no sale sola en PROPONER', /\{ bonusDato: true \}/.test(src) && /!x\.bonusDato && !x\.moneyDato/.test(src) && /if \(m && r\.bonusBy\) m = null/.test(src) && /blocked = 'unused'/.test(src));
     ax.next = aiResp({ reply: 'Sí, tenés el 100% ya acreditado', bonus_ask: true });
     g = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] y el bono?' }] });
     t('#266 sin dato de bono, la marca de la IA no vale: sigue el freno de plata de siempre', g.bonusBy === '' && g.reply !== T && (g.handoff === true || g.reply === ''));
-    t('#266 servidor: el bono se lee con las reglas de la carga y mira la multicuenta activa', /bonus = \{ pct, cap: /.test(src) && /const blocked = !!\(dup && !\(await _bankDupDormant\(/.test(src) && /_storyBonusEffPct\(pb\)/.test(src.slice(src.indexOf('// #266 (owner 29/12'), src.indexOf('// #266 (owner 29/12') + 1600)));
+    t('#266 servidor: el bono se lee con las reglas de la carga y mira la multicuenta activa', /bonus = \{ pct, cap: /.test(src) && /let blocked = \(dup && !\(await _bankDupDormant\(/.test(src) && /_storyBonusEffPct\(pb\)/.test(src.slice(src.indexOf('// #266 (owner 29/12'), src.indexOf('// #266 (owner 29/12') + 1600)));
   }
   { // #260z26 los 7 puntos
     const Q1 = '¡Hola! ¿Qué necesitás saber sobre el bono?', AG = 'Perdoná, no llegué a entenderte. ¿Es por una carga, un retiro, un bono u otra cosa?';
@@ -1097,7 +1111,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     const r16 = await sb.generateReply({ facts: {}, user: M5(), judgeTopic: true, judgeRetryMs: 0, topicExamples: ex16, history: [{ role: 'user', text: '[cliente] me cargaron?' }] }); Object.defineProperty(ax, 'next', { configurable: true, writable: true, value: null });
     const sent16 = JSON.stringify(ax.calls[ax.calls.length - 1].body.messages);
     t('#260z16 el control recibe los casos reales como ejemplos y la respuesta trae el dato y su opinión para anotarlos (en PROPONER el agente igual ve el borrador)', /casos_reales/.test(sent16) && /mande 5000 y despues lo mismo/.test(sent16) && /^carga de \$5\.000 acreditada/.test(r16.moneyDato) && r16.topic === 'no' && r16.moneyBy === 'tema-duda' && /^Tu carga de \$5\.000/.test(r16.reply), [r16.moneyDato, r16.topic, r16.moneyBy]);
-    t('#260z16 servidor: el control corre siempre en PROPONER, el dato y la opinión se guardan en el registro y el panel recibe la medición', /moneyDato topicSame ask'/.test(src) && /_mset\(r\), r\.asks \? \{ ask: true \} : \{\}\), Object\.assign\(\{ ai: 1 \}/.test(src) && /topic: await _sbCases\(\)\.then\(\(c\) => Object\.assign\(supportBot\.topicScore\(c\), \{ trusted: !!supportBot\.topicTrusted\(c\)/.test(src) && /moneyDato: \{ type: String/.test(fs.readFileSync(path.join(__dirname, '..', 'src/models/SupportBotLog.js'), 'utf8'))); }
+    t('#260z16 servidor: el control corre siempre en PROPONER, el dato y la opinión se guardan en el registro y el panel recibe la medición', /moneyDato bonusDato topicSame ask'/.test(src) && /_mset\(r\), r\.asks \? \{ ask: true \} : \{\}\), Object\.assign\(\{ ai: 1 \}/.test(src) && /topic: await _sbCases\(\)\.then\(\(c\) => Object\.assign\(supportBot\.topicScore\(c\), \{ trusted: !!supportBot\.topicTrusted\(c\)/.test(src) && /moneyDato: \{ type: String/.test(fs.readFileSync(path.join(__dirname, '..', 'src/models/SupportBotLog.js'), 'utf8'))); }
   // #260z17 la confianza del control se gana contra los agentes
   const T17 = (n, users, extra) => (extra || []).concat(Array.from({ length: n }, (_, i) => ({ userId: 'u' + (i % users), question: 'me cargaron?', moneyDato: 'carga de $5.000 acreditada hace 5 minutos', topicSame: 'yes', sugStatus: 'sent', afterKind: 'ok' })));
   const bad17 = { userId: 'z', question: 'mande 5000 y despues lo mismo', moneyDato: 'carga de $5.000 acreditada hace 5 minutos', topicSame: 'yes', sugStatus: 'discarded', afterKind: '' };

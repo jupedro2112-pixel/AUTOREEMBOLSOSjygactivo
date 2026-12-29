@@ -9330,8 +9330,9 @@ async function _sbUserFacts(userId, now) {
   if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
   else if (u.platform === 'partner' && u.platformMigratedAt && now - new Date(u.platformMigratedAt).getTime() < 7 * day) platformNote = 'Hace pocos días su cuenta pasó a la página nueva de juego: entra con el botón del casino de la app, con su mismo usuario, y su saldo se pasó solo. Si dice que le falta saldo, handoff.';
   // #266 (owner 29/12: "¿no ve los lotes activos?") BONO PROPIO del cliente para su próxima carga (lote / ruleta / historia), leído
-  // con las mismas reglas que la carga (`_peekLoteBonusAmount`): solo LECTURA. `blocked` = hoy no se le aplicaría solo (multicuenta
-  // por banco con otra cuenta activa) ⇒ eso lo mira una persona. Si la lectura falla va null y el bot sigue como antes.
+  // con las mismas reglas que la carga (`_peekLoteBonusAmount`; como ella, da de baja una historia que ya no vale). `blocked` = puede
+  // que no se le aplique solo: 'dup' (multicuenta por banco con otra cuenta activa) o 'unused' (ya cargó DESPUÉS de tener el bono y
+  // sigue sin usarse: algo lo frenó) ⇒ eso lo mira una persona. `window` = franja horaria en la que vale. Si la lectura falla va null y el bot sigue como antes.
   let bonus = null;
   try {
     const _bn = new Date(now), _un = String(u.username || '').toLowerCase();
@@ -9340,8 +9341,10 @@ async function _sbUserFacts(userId, now) {
       const pct = Math.round(Number(await _storyBonusEffPct(pb)) || 0);
       if (pct > 0) {
         const dup = await _bankMultiAccountForUser(userId);
-        const blocked = !!(dup && !(await _bankDupDormant(dup.accounts.map((a) => a.id))));
-        bonus = { pct, cap: String(_loteCapTxt(pct, _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || '').trim(), hours: Math.max(0, Math.floor((new Date(pb.expiresAt).getTime() - now) / 3600000)), blocked };
+        let blocked = (dup && !(await _bankDupDormant(dup.accounts.map((a) => a.id)))) ? 'dup' : '';
+        if (!blocked && lastDepTs && lastDepTs > (new Date(pb.activatedAt || pb.createdAt || 0).getTime() || 0)) blocked = 'unused';
+        const window = (pb.applyFromMin != null && pb.applyToMin != null && pb.applyFromMin !== pb.applyToMin) ? `${_fmtMinOfDay(pb.applyFromMin)} y las ${_fmtMinOfDay(pb.applyToMin)}` : '';
+        bonus = { pct, cap: String(_loteCapTxt(pct, _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || '').trim(), hours: Math.max(0, Math.floor((new Date(pb.expiresAt).getTime() - now) / 3600000)), blocked, window };
       }
     }
   } catch (_) { bonus = null; }
@@ -9538,7 +9541,7 @@ async function _sbManualRun(force) {
   try {
     const m2 = await read();
     if (m2.ranAt !== m.ranAt || m2.cursor !== m.cursor) return 'lo armó otra instancia';
-    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus clientAfter afterKind moneyDato').lean();
+    const rows = await SupportBotLog.find(q).sort({ agentAt: 1 }).limit(SB_MANUAL_BATCH).select('userId question agentAnswer draft kind agentAt agentName sugStatus clientAfter afterKind moneyDato bonusDato').lean();
     if (!rows.length) return 'sin charlas nuevas';
     const cursor = new Date(rows[rows.length - 1].agentAt).getTime() || now;
     const base = { items: m.items, cursor: m.cursor, ranAt: now, updatedAt: m.updatedAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: '', fails: 0 };
@@ -9546,7 +9549,7 @@ async function _sbManualRun(force) {
     const _nt = (x) => String(x || '').replace(/\s+/g, ' ').trim().toLowerCase();
     // #260z19 (owner 25/12: "todo lo que conteste el agente está bien; no podemos esperar que el cliente ponga gracias") una sugerencia
     // ACEPTADA enseña, salvo que después el cliente haya reclamado (`afterKind:'bad'`). (Antes, #260x, exigía `afterKind:'ok'`.)
-    const own = rows.filter((x) => x.sugStatus !== 'corrected' && !x.moneyDato /* la frase de plata de UN cliente no es un dato general */ && (x.sugStatus === 'sent' ? x.afterKind !== 'bad' : !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft)))));
+    const own = rows.filter((x) => x.sugStatus !== 'corrected' && !x.bonusDato && !x.moneyDato /* la frase de plata de UN cliente no es un dato general */ && (x.sugStatus === 'sent' ? x.afterKind !== 'bad' : !(x.draft && _nt(x.draft).length >= 8 && _nt(x.agentAnswer).startsWith(_nt(x.draft)))));
     if (!own.length) { await _sbManualSave( Object.assign(base, { cursor, items: supportBot.manualApply(m.items, {}, [], now).items })); _sbManualCache = { at: 0, v: null }; return 'sin charlas nuevas'; }
     const r = await supportBot.buildManual({ items: m.items, pairs: own, model: cfg.model });
     if (r.usage) _sbCost(r);
@@ -9577,8 +9580,8 @@ async function _sbManualRun(force) {
 // #260y MEMORIA DE CASOS: las filas recientes con una respuesta de agente o una sugerencia resuelta (14 días, memoria de 3 min).
 // De acá salen los ejemplos "casos parecidos ya resueltos" y la cuenta de "tema dominado" (`supportBot.mastered`).
 let _sbCasesCache = { at: 0, v: [] }, _sbCasesBusy = null, _sbCasesLoaded = false;
-const _mset = (r) => (r && r.moneyDato) ? { moneyDato: String(r.moneyDato).slice(0, 200), topicSame: String(r.topic || '') } : {}; // #260z16
-const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind moneyDato topicSame ask';
+const _mset = (r) => Object.assign({}, (r && r.bonusBy) ? { bonusDato: true } : {} /* #266b */, (r && r.moneyDato) ? { moneyDato: String(r.moneyDato).slice(0, 200), topicSame: String(r.topic || '') } : {}); // #260z16
+const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind moneyDato bonusDato topicSame ask';
 let _sbCasesOkAt = 0; // #260z19 última lectura BUENA de los casos (la confianza para contestar sola no se apoya en una memoria vieja)
 async function _sbCasesLoad() {
   const startAt = _sbCasesCache.at;
@@ -9933,7 +9936,7 @@ async function _sbRun(userId, username, messageId) {
   const r = await supportBot.generateReply({ facts: Object.assign({}, await _sbFacts(cfg), await _sbManualFacts(cfg)), user: uf, examples, agentName: cfg.agentName, history: await _sbHistory(userId, msg.timestamp), model: cfg.model, assist, clientText: text, joined: parts.length ? parts.concat(lastText) : null,
     judgeMoney: cfg.mode === 'reply', judgeTopic: cfg.mode === 'suggest', topicExamples: _topicEx }); // en PROPONER el segundo control corre recién si la respuesta va a salir SOLA (más abajo): el agente no se queda sin borrador // #260r + su manual · #260z4: segundo control de plata cuando la respuesta puede salir sola
   _sbCost(r);
-  if (assist && r.ok && !r.ignore && r.reply && !r.moneyBy && !r.moneyDato && !r.asks && !r.sendCbu && !r.unknown && !supportBot.isFiller(r.reply)) {
+  if (assist && r.ok && !r.ignore && r.reply && !r.bonusBy && !r.moneyBy && !r.moneyDato && !r.asks && !r.sendCbu && !r.unknown && !supportBot.isFiller(r.reply)) {
     // #260z24 (owner 29/12) "quiero mi bono del 50%": si los agentes ya aceptaron esta misma respuesta para este pedido, sale sola.
     // Nunca una frase de plata (esa va por su camino), nunca una frase de espera, nunca con plata pendiente, y el chat queda abierto.
     let mc = await soloCheck('complaint', r.reply);
@@ -9998,6 +10001,7 @@ async function _sbRun(userId, username, messageId) {
     const _alt = (r.moneyDato && r.topic === 'yes' && (r.moneyBy === 'ia' || r.moneyBy === 'texto') && r.moneyMin != null && Number(r.moneyMin) <= 30) ? supportBot.topicTrusted(casesAll) : null;
     if (r.asks) sugCloseOk = false; // #260z23: al aceptar una pregunta al cliente el chat no se cierra (falta su respuesta)
     let m = await soloCheck('ai', r.reply, _alt, r.asks === true && !r.moneyDato && !r.moneyBy);
+    if (m && r.bonusBy) m = null; // #266b la frase del bono propio no sale sola en PROPONER (la mira el agente)
     if (m && r.moneyDato && !m.topic) m = null; // (auditoría #260z20) la frase de plata sale sola SOLO por el camino del control (dato fresco + confianza), nunca por "respuesta repetida"
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente

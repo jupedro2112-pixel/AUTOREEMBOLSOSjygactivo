@@ -110,10 +110,23 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260z23 mensaje sin contexto ⇒ la IA pregunta qué necesita (sale la pregunta, marcada, y no se aprende como respuesta)', gr.ok && gr.asks === true && gr.reply === _Q && !gr.unknown && !gr.handoff && !gr.learnQuestion);
   ax.next = aiResp({ reply: 'El bono es del 50% con tu carga.', clarify: true });
   gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] bono' }] });
-  t('#260z23 "clarify" con un texto que NO es una pregunta ⇒ no sale: lo ve una persona', gr.ok && !gr.asks && gr.unknown === true && gr.reply === '');
+  t('#260z23 "clarify" con un texto que NO es una pregunta ⇒ no cuenta como pregunta (sigue como respuesta común, la ve el agente)', gr.ok && !gr.asks && !gr.unknown);
   ax.next = aiResp({ reply: _Q, clarify: true });
   gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] hola' }, { role: 'assistant', text: '¿En qué te ayudo?' }, { role: 'user', text: '[cliente] bono' }] });
   t('#260z23 pregunta UNA sola vez: si lo último que se le escribió ya era una pregunta ⇒ persona', gr.ok && !gr.asks && gr.unknown === true && gr.reply === '');
+  t('#260z23 (auditoría) "es una pregunta" lo decide el código: saludo fijo + una sola oración ¿…?, sin cifras ni %', ['¡Hola! ¿Qué necesitás saber sobre el bono?', 'Hola, buenas tardes. ¿En qué te puedo ayudar con el retiro? 😊', '¿Qué necesitás?'].every((q) => sb.isPlainAsk(q)) && ['Sí, hoy hay un bono del 100% en tu próxima carga, aprovechalo. ¿Querés cargar?', 'Tu saldo es de $5.000. ¿Algo más?', 'Mañana te doy el bono. ¿Ok?', '¡Tenés un bono esperándote! ¿Lo querés?', '?', 'Escribime por otro lado ¿dale?', 'El retiro mínimo es de $3.000 y se paga en 5 minutos. ¿Querés retirar?', '¿Querés el bono del 50%?'].every((q) => !sb.isPlainAsk(q)));
+  ax.next = aiResp({ reply: 'Hay un bono para vos, aprovechalo. ¿Querés cargar?', clarify: true });
+  gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] bono' }] });
+  t('#260z23 (auditoría) un dato + "¿…?" NO cuenta como pregunta: queda como respuesta común (la ve el agente)', gr.ok && !gr.asks && !gr.unknown && /Hay un bono/.test(gr.reply));
+  ax.next = aiResp({ reply: _Q, clarify: true, money_claim: 'future' });
+  gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] bono' }] });
+  t('#260z23 (auditoría) si la IA declara algo de plata no es una pregunta simple', gr.ok && !gr.asks);
+  ax.next = aiResp({ reply: _Q, clarify: true });
+  gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] hola' }, { role: 'user', text: '[agente] ¿Qué necesitás? Contame' }, { role: 'user', text: '[cliente] bono' }] });
+  t('#260z23 (auditoría) si la pregunta anterior la hizo un AGENTE tampoco repregunta', gr.ok && !gr.asks && gr.unknown === true);
+  ax.next = aiResp({ reply: _Q, clarify: true });
+  gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] hola' }, { role: 'assistant', text: '¿Qué necesitás?' }, { role: 'user', text: '[cliente] retirar' }, { role: 'user', text: '[agente] Se retira con el botón de la app.' }, { role: 'user', text: '[cliente] bono' }] });
+  t('#260z23 (auditoría) una pregunta vieja ya contestada no impide preguntar de nuevo', gr.ok && gr.asks === true);
   ax.next = aiResp({ reply: _Q, clarify: true, handoff: true });
   gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] bono' }] });
   t('#260z23 con pase a una persona no cuenta como pregunta', gr.ok && !gr.asks && gr.handoff === true);
@@ -765,6 +778,11 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     t('#260z23 PROPONER sin la tilde: la pregunta va como sugerencia al agente y aceptarla no cierra el chat', r3 === 'ai' && !toClient().length && S.logs.m1.sugStatus === 'open' && S.logs.m1.sugClose !== true, { r3, lg: S.logs.m1 });
     r3 = await run({ cfg: { mode: 'suggest', autoSolo: true, closeOnReply: true }, msg: mkMsg('bono'), cases: [], anyOpenPayout: true, ai: { ok: true, reply: Q, asks: true } });
     t('#260z23 con un retiro abierto la pregunta NO sale sola', !toClient().length, { r3 });
+    r3 = await run({ cfg: { mode: 'suggest', autoSolo: true, closeOnReply: true }, msg: mkMsg('bono'), cases: [{ messageId: 'x1', userId: 'u9', question: 'Bono', sugDraft: Q, sugStatus: 'corrected', ask: true, kind: 'ai' }], ai: { ok: true, reply: Q, asks: true } });
+    t('#260z23 (auditoría) un 👎 a la pregunta para ese mismo mensaje ⇒ no vuelve a preguntar sola', !toClient().length, { r3 });
+    r3 = await run({ cfg: { mode: 'suggest', autoSolo: true, closeOnReply: true }, msg: mkMsg('bono'), cases: [], ai: { ok: true, reply: 'Hay un bono para vos. ¿Querés cargar?', asks: true } });
+    t('#260z23 (auditoría) el servidor vuelve a revisar que sea una pregunta simple antes de mandarla sola', !toClient().length, { r3 });
+    t('#260z23 la fila queda marcada como pregunta y la respuesta del cliente no la cuenta como queja', /r\.asks \? \{ ask: true \} : \{\}/.test(fnSrc) && /if \(row\.ask && _ak === 'bad'\) _ak = 'other';/.test(fnSrc));
     r3 = await run({ cfg: { mode: 'reply', closeOnReply: true, waitMin: 2, waitMax: 2 }, msg: mkMsg('bono'), ai: { ok: true, reply: Q, asks: true } });
     t('#260z23 RESPONDER: la pregunta sale y el chat queda abierto', r3 === 'ai' && toClient().length === 1 && S.cs.status === 'open', { r3, st: S.cs.status });
   }
@@ -974,7 +992,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     const r16 = await sb.generateReply({ facts: {}, user: M5(), judgeTopic: true, judgeRetryMs: 0, topicExamples: ex16, history: [{ role: 'user', text: '[cliente] me cargaron?' }] }); Object.defineProperty(ax, 'next', { configurable: true, writable: true, value: null });
     const sent16 = JSON.stringify(ax.calls[ax.calls.length - 1].body.messages);
     t('#260z16 el control recibe los casos reales como ejemplos y la respuesta trae el dato y su opinión para anotarlos (en PROPONER el agente igual ve el borrador)', /casos_reales/.test(sent16) && /mande 5000 y despues lo mismo/.test(sent16) && /^carga de \$5\.000 acreditada/.test(r16.moneyDato) && r16.topic === 'no' && r16.moneyBy === 'tema-duda' && /^Tu carga de \$5\.000/.test(r16.reply), [r16.moneyDato, r16.topic, r16.moneyBy]);
-    t('#260z16 servidor: el control corre siempre en PROPONER, el dato y la opinión se guardan en el registro y el panel recibe la medición', /moneyDato topicSame'/.test(src) && /_mset\(r\)\), Object\.assign\(\{ ai: 1 \}/.test(src) && /topic: await _sbCases\(\)\.then\(\(c\) => Object\.assign\(supportBot\.topicScore\(c\), \{ trusted: !!supportBot\.topicTrusted\(c\)/.test(src) && /moneyDato: \{ type: String/.test(fs.readFileSync(path.join(__dirname, '..', 'src/models/SupportBotLog.js'), 'utf8'))); }
+    t('#260z16 servidor: el control corre siempre en PROPONER, el dato y la opinión se guardan en el registro y el panel recibe la medición', /moneyDato topicSame'/.test(src) && /_mset\(r\), r\.asks \? \{ ask: true \} : \{\}\), Object\.assign\(\{ ai: 1 \}/.test(src) && /topic: await _sbCases\(\)\.then\(\(c\) => Object\.assign\(supportBot\.topicScore\(c\), \{ trusted: !!supportBot\.topicTrusted\(c\)/.test(src) && /moneyDato: \{ type: String/.test(fs.readFileSync(path.join(__dirname, '..', 'src/models/SupportBotLog.js'), 'utf8'))); }
   // #260z17 la confianza del control se gana contra los agentes
   const T17 = (n, users, extra) => (extra || []).concat(Array.from({ length: n }, (_, i) => ({ userId: 'u' + (i % users), question: 'me cargaron?', moneyDato: 'carga de $5.000 acreditada hace 5 minutos', topicSame: 'yes', sugStatus: 'sent', afterKind: 'ok' })));
   const bad17 = { userId: 'z', question: 'mande 5000 y despues lo mismo', moneyDato: 'carga de $5.000 acreditada hace 5 minutos', topicSame: 'yes', sugStatus: 'discarded', afterKind: '' };

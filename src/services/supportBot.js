@@ -585,6 +585,13 @@ function topicTrusted(cases) {
   }
   return (ok >= TOPIC_MIN && per.size >= TOPIC_MIN_CLIENTS) ? { accepted: ok, topic: true } : null;
 }
+/** #260z23 ¿El texto es SOLO una pregunta corta al cliente? (saludo de lista fija + una oración "¿…?", sin cifras, $ ni %). */
+function isPlainAsk(text) {
+  const q = String(text || '').trim();
+  if (!q || q.length > 140 || /[\d$%]/.test(q) || !textIsSafe(q)) return false;
+  const body = q.replace(/^(\s*¡?\s*(hola+|buenas( tardes| noches)?|buen d[ií]a|buenos d[ií]as)\s*!?[\s,.]*){1,2}/i, '');
+  return /^¿[^?¿.!\n]{3,120}\?\s*[^\p{L}\p{N}]*$/u.test(body);
+}
 async function judgeTopic(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
   const parts = [datoText(p.info)];
@@ -885,11 +892,14 @@ async function generateReply(p) {
   const _sumUsage = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
   // #260z23 (owner 29/12) "bono" suelto ⇒ pregunta qué necesita, como haría una persona. Tiene que SER una pregunta corta, sin nada de
   // plata, y una sola vez: si lo último que se le escribió ya era una pregunta y sigue sin entenderse, lo ve una persona.
-  let asks = out.clarify === true && !!reply && !handoff && !ignore && !unknown && !sendCbu;
+  // (auditoría) "es una pregunta" lo decide el CÓDIGO: un saludo de lista fija + UNA sola oración de "¿" a "?", sin números, montos
+  // ni %, y la IA no declaró nada de plata. Si no lo cumple no es `asks`: sigue como una respuesta común (la ve el agente).
+  let asks = out.clarify === true && !!reply && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && isPlainAsk(reply) && (out.money_claim == null || out.money_claim === 'none');
   if (asks) {
-    const prev = [...msgs].reverse().find((m) => m && m.role === 'assistant');
-    const again = !!prev && /\?\s*[^a-z0-9]*$/i.test(String(prev.content || '').trim());
-    if (flagged || moneyBy || again || reply.length > 220 || !/\?/.test(reply)) { asks = false; unknown = true; }
+    // una sola vez: si lo último que se le escribió (el bot o un agente) ya era una pregunta y sigue sin entenderse ⇒ persona
+    const hs = (p.history || []).filter((h) => h && String(h.text || '').trim());
+    let i = hs.length - 1; while (i >= 0 && /^\[cliente\]/.test(String(hs[i].text).trim())) i--;
+    if (i >= 0 && /\?[^?]{0,40}$/.test(String(hs[i].text).trim())) { asks = false; unknown = true; }
   }
   const learnQ = (!handoff && !ignore && !unknown && !sendCbu && !asks) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
@@ -1393,7 +1403,7 @@ function typingSeconds(text, min, max, rnd) {
 }
 
 module.exports = {
-  MARK_BAD, markedBad, talksOther, judgeTopic, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, topicQSafe, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
+  MARK_BAD, markedBad, talksOther, judgeTopic, isPlainAsk, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, topicQSafe, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
   _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA

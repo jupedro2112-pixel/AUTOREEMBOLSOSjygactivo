@@ -9488,7 +9488,7 @@ async function _sbManualRun(force) {
 // De acá salen los ejemplos "casos parecidos ya resueltos" y la cuenta de "tema dominado" (`supportBot.mastered`).
 let _sbCasesCache = { at: 0, v: [] }, _sbCasesBusy = null, _sbCasesLoaded = false;
 const _mset = (r) => (r && r.moneyDato) ? { moneyDato: String(r.moneyDato).slice(0, 200), topicSame: String(r.topic || '') } : {}; // #260z16
-const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind moneyDato topicSame';
+const _SB_CASE_FIELDS = 'messageId userId question agentAnswer sugDraft sugStatus sugText afterKind kind moneyDato topicSame ask';
 let _sbCasesOkAt = 0; // #260z19 última lectura BUENA de los casos (la confianza para contestar sola no se apoya en una memoria vieja)
 async function _sbCasesLoad() {
   const startAt = _sbCasesCache.at;
@@ -9521,7 +9521,7 @@ async function _sbNoteClientAfter(userId, text) {
   // (auditoría) Solo la ÚLTIMA fila ya respondida (por un agente, o sola), y contando desde que la respuesta SALIÓ (`agentAt`; para
   // una que contestó sola, `sugAt`), no desde que el agente tomó la sugerencia.
   const row = await SupportBotLog.findOne({ userId, createdAt: { $gte: new Date(Date.now() - 6 * 3600000) }, $or: [{ agentAnswer: { $ne: '' } }, { sugStatus: 'solo' }] })
-    .sort({ createdAt: -1 }).select('messageId clientAfter agentAt sugAt sugStatus moneyDato').lean();
+    .sort({ createdAt: -1 }).select('messageId clientAfter agentAt sugAt sugStatus moneyDato ask').lean();
   if (!row || row.clientAfter) return;
   const at = new Date(row.sugStatus === 'solo' ? row.sugAt : row.agentAt).getTime() || 0;
   if (!at || Date.now() - at > 30 * 60000) return;
@@ -9530,6 +9530,7 @@ async function _sbNoteClientAfter(userId, text) {
   // (auditoría #260z20) solo si no se entendió la reacción, y nunca una cortesía ("no gracias", "no, todo bien", "no hay problema")
   const _u = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
   if (row.sugStatus === 'solo' && row.moneyDato && _ak === 'other' && /^no\b/.test(_u) && !/^no\b[\s,.!]*(gracias|todo bien|esta bien|hay (problema|drama)|pasa nada|te preocup|sabia|necesito|nada( mas)?( gracias)?[ .!]*$|era nada|problem)/.test(_u)) _ak = 'bad';
+  if (row.ask && _ak === 'bad') _ak = 'other'; // #260z23: le habíamos PREGUNTADO qué necesita: lo que contesta es su respuesta, no una queja de esa pregunta
   await SupportBotLog.updateOne({ messageId: row.messageId, clientAfter: '' }, { $set: { clientAfter: String(text).slice(0, 300), afterKind: _ak } });
   if (row.sugStatus === 'solo' && _ak === 'bad') _sbCasesCache = { at: 0, v: _sbCasesCache.v }; // se relee ya: una sola que estuvo mal corta la confianza enseguida
 }
@@ -9739,6 +9740,7 @@ async function _sbRun(userId, username, messageId) {
   // reciente (el dato exige una carga acreditada DESPUÉS de esa foto), sí un retiro abierto o un comprobante sin resolver.
   // #260z23 `ask`: la pregunta para entender qué necesita ("bono" suelto) no dice nada ni da datos: sale sola sin haberla "dominado",
   // con los mismos frenos de siempre, y nunca cierra el chat.
+  const _askKey = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
   const soloCheck = async (kind, draft, alt, ask) => {
     try {
       if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || assist || soft || complaint || uf.blocked || (alt ? (uf.payoutOpen || uf.pendingReceipts > 0 || (uf.recentImage && !(uf.money && uf.money.afterImage))) : sugMoney)) return null;
@@ -9750,7 +9752,7 @@ async function _sbRun(userId, username, messageId) {
       }
       const _cs = await _sbCases();
       if (alt && _sbCasesCache.at !== 0 && Date.now() - _sbCasesOkAt <= 5 * 60000) alt2 = supportBot.topicTrusted(_cs); // con los casos que devuelve la lectura, nunca con una invalidada
-      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null) || ((ask === true && !alt && !supportBot.markedBad(text, _cs, draft)) ? { accepted: 0, ask: true } : null); if (!m) return null;
+      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null) || ((ask === true && !alt && supportBot.isPlainAsk(draft) && !supportBot.markedBad(text, _cs, draft) && !_cs.some((c) => c && c.ask && c.sugStatus === 'corrected' && _askKey(c.question) === _askKey(text))) ? { accepted: 0, ask: true } : null); // un 👎 a la pregunta para ESE mensaje ⇒ no vuelve a preguntar sola if (!m) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
@@ -9768,7 +9770,7 @@ async function _sbRun(userId, username, messageId) {
     } catch (_) { return null; }
   };
   const soloNote = (m, what) => _emitAdminOnlyChatNote(userId, username, m.ask
-    ? '🤖 La IA le preguntó SOLA al cliente qué necesita (su mensaje no alcanzaba para entenderlo). No le dio ningún dato. Si estuvo mal, marcala con 👎.'
+    ? '🤖 La IA le preguntó SOLA al cliente qué necesita (su mensaje no alcanzaba para entenderlo). Si estuvo mal, marcala con 👎.'
     : m.topic
     ? `🤖 La IA contestó SOLA con un dato real de plata (${what}): el control acertó las últimas ${m.accepted} veces contra los agentes. Si estuvo mal, marcala con 👎.`
     : `🤖 La IA contestó SOLA (${what}): este tipo de pregunta ya la domina — los agentes aceptaron ${m.accepted} respuestas iguales sin cambiarlas.`).catch(() => {});
@@ -9868,7 +9870,7 @@ async function _sbRun(userId, username, messageId) {
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
     if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); }
   }
-  return end('ai', Object.assign({ draft: r.reply, sent }, _mset(r)), Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
+  return end('ai', Object.assign({ draft: r.reply, sent }, _mset(r), r.asks ? { ask: true } : {}), Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
 }
 
 // #260w ¿Lo último que se le escribió al cliente (el bot o un agente, hasta 30 min atrás) le OFRECÍA los datos para cargar? Si ese

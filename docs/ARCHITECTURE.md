@@ -2026,3 +2026,7 @@ moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.
 
 ### Nota #265 (2026-12-29) — multicuenta por banco "dormida" (complemento del #152)
 En `hgcashAutoCarga` y en `POST /api/admin/deposit`, una multicuenta confirmada por banco deja de quitar los bonos automáticos si `_bankDupDormant(otras)` da true: ninguna de las otras cuentas del titular cargó en 7 días (Transaction de carga por id o nombre, o `BankMovement` vinculado) y ninguna está bloqueada. Queda `_dupSoft` / `_dupSoftManual`: general, lote y bono app normales; el bono de PRIMERA carga sigue negado (`noFirst`, sin consumir el cupón, y sin el aviso que lo promete). Fail-closed. Los lectores informativos (modal de carga, fraud-check, Alertas de estafa) siguen mostrando el vínculo. Riesgo conocido: lo que es "una vez por cuenta" por el camino de lotes (lote de un uso, bono de historia) lo puede cobrar la misma persona con otra cuenta tras 7 días sin cargar en la primera.
+
+
+### Nota #266 (2026-12-29) — Soporte con IA: bono propio del cliente
+`_sbUserFacts` agrega `bonus` (PromoBonus activo + automático, % efectivo, tope, horas, `blocked` por multicuenta activa). `userFactsText` lo pasa a la IA; el schema suma `bonus_ask`; `generateReply` reemplaza la respuesta por `bonusTemplate(bonus)` (`bonusBy:'dato'`, salta el freno de plata porque el texto es del código) o deriva a una persona (`bonusBy:'revisar'`). No se aprende de esa respuesta.

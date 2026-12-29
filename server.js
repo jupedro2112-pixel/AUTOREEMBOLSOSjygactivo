@@ -9329,7 +9329,24 @@ async function _sbUserFacts(userId, now) {
   let platformNote = '';
   if (u.platformMigrating === true) platformNote = 'Su cuenta se está pasando a la página nueva de juego en este momento: si pregunta por su saldo, que espere un minuto y vuelva a entrar desde el botón del casino. Si insiste, handoff.';
   else if (u.platform === 'partner' && u.platformMigratedAt && now - new Date(u.platformMigratedAt).getTime() < 7 * day) platformNote = 'Hace pocos días su cuenta pasó a la página nueva de juego: entra con el botón del casino de la app, con su mismo usuario, y su saldo se pasó solo. Si dice que le falta saldo, handoff.';
+  // #266 (owner 29/12: "¿no ve los lotes activos?") BONO PROPIO del cliente para su próxima carga (lote / ruleta / historia), leído
+  // con las mismas reglas que la carga (`_peekLoteBonusAmount`): solo LECTURA. `blocked` = hoy no se le aplicaría solo (multicuenta
+  // por banco con otra cuenta activa) ⇒ eso lo mira una persona. Si la lectura falla va null y el bot sigue como antes.
+  let bonus = null;
+  try {
+    const _bn = new Date(now), _un = String(u.username || '').toLowerCase();
+    const pb = _un ? await PromoBonus.findOne({ username: _un, status: 'active', expiresAt: { $gt: _bn }, autoApply: true, percent: { $gt: 0 } }).sort({ activatedAt: -1 }).lean() : null;
+    if (pb && _inDailyWindow(pb.applyFromMin, pb.applyToMin, _bn) && (!_storyBonusIsStory(pb) || (await _storyBonusUsable(pb)))) {
+      const pct = Math.round(Number(await _storyBonusEffPct(pb)) || 0);
+      if (pct > 0) {
+        const dup = await _bankMultiAccountForUser(userId);
+        const blocked = !!(dup && !(await _bankDupDormant(dup.accounts.map((a) => a.id))));
+        bonus = { pct, cap: String(_loteCapTxt(pct, _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || '').trim(), hours: Math.max(0, Math.floor((new Date(pb.expiresAt).getTime() - now) / 3600000)), blocked };
+      }
+    }
+  } catch (_) { bonus = null; }
   return {
+    bonus,
     username: u.username, accountDays: Math.max(0, Math.floor((now - new Date(u.createdAt || now).getTime()) / day)),
     deposits, lastDepositDays: lastDep ? Math.max(0, Math.floor((now - new Date(lastDep.timestamp).getTime()) / day)) : null,
     phoneVerified: u.phoneVerified === true, blocked: u.isBlocked === true, platformNote,

@@ -821,6 +821,25 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     r4 = await run({ cfg: { mode: 'suggest', autoSolo: true, closeOnReply: true }, msg: mkMsg('cual es el minimo para retirar'), cases: cs(6), botRecent: true, botRecentText: '¡Hola! ¿Qué necesitás saber sobre el retiro?', ai: { ok: true, reply: A } });
     t('#260z24 la respuesta que sigue a la pregunta "¿qué necesitás?" no choca con el tope de una cada 10 min', r4 === 'ai' && toClient().length === 1, { r4, n: toClient().length });
   }
+  { // #266 el bono propio del cliente
+    const B = { pct: 100, cap: '(100% hasta $35.000, el resto al 25%)', hours: 5, blocked: false };
+    const T = sb.bonusTemplate(B);
+    t('#266 la frase del bono la arma el código con el dato real (%, tope, horas) y pasa el filtro de seguridad', /\+100% \(100% hasta \$35\.000, el resto al 25%\) para tu próxima carga/.test(T) && /Te quedan 5 horas/.test(T) && sb.textIsSafe(T) && sb.bonusTemplate(Object.assign({}, B, { blocked: true })) === '' && sb.bonusTemplate(null) === '' && /menos de una hora/.test(sb.bonusTemplate(Object.assign({}, B, { hours: 0 }))));
+    t('#266 la IA ve el bono activo del cliente y la orden de no negar bonos', /BONO ACTIVO DE ESTE CLIENTE: \+100%/.test(sb.userFactsText({ bonus: B })) && /NUNCA le digas que no hay bonos/.test(sb.userFactsText({ bonus: B })) && !/BONO ACTIVO/.test(sb.userFactsText({})) && /revisar una persona/.test(sb.userFactsText({ bonus: Object.assign({}, B, { blocked: true }) })));
+    ax.next = aiResp({ reply: 'Hola! Por el momento no hay bonos activos.', bonus_ask: true, learn_question: 'hay bono?', learn_answer: 'No hay bonos activos' });
+    let g = await sb.generateReply({ facts: {}, user: { bonus: B }, history: [{ role: 'user', text: '[cliente] Para pedir el bono' }] });
+    t('#266 pregunta por su bono y tiene uno ⇒ sale la frase del código, no "no hay bonos"; no se aprende nada de esa respuesta', g.ok && g.reply === T && g.bonusBy === 'dato' && !g.handoff && !g.unknown && !g.asks && !g.moneyBy && !g.learnQuestion);
+    ax.next = aiResp({ reply: '¿Me contás un poco más?', clarify: true, bonus_ask: true });
+    g = await sb.generateReply({ facts: {}, user: { bonus: B }, history: [{ role: 'user', text: '[cliente] Hola dice q tengo 100 %' }] });
+    t('#266 …tampoco le repregunta "¿qué necesitás?"', g.reply === T && !g.asks);
+    ax.next = aiResp({ reply: 'Sí, tenés el 100%', bonus_ask: true });
+    g = await sb.generateReply({ facts: {}, user: { bonus: Object.assign({}, B, { blocked: true }) }, history: [{ role: 'user', text: '[cliente] El bono del cien es automatico?' }] });
+    t('#266 tiene bono pero hoy no se le aplicaría solo (multicuenta) ⇒ persona, sin prometerle nada', g.reply === '' && g.handoff === true && g.bonusBy === 'revisar' && /multicuenta/.test(g.handoffReason));
+    ax.next = aiResp({ reply: 'Sí, tenés el 100% ya acreditado', bonus_ask: true });
+    g = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] y el bono?' }] });
+    t('#266 sin dato de bono, la marca de la IA no vale: sigue el freno de plata de siempre', g.bonusBy === '' && g.reply !== T && (g.handoff === true || g.reply === ''));
+    t('#266 servidor: el bono se lee con las reglas de la carga y mira la multicuenta activa', /bonus = \{ pct, cap: /.test(src) && /const blocked = !!\(dup && !\(await _bankDupDormant\(/.test(src) && /_storyBonusEffPct\(pb\)/.test(src.slice(src.indexOf('// #266 (owner 29/12'), src.indexOf('// #266 (owner 29/12') + 1600)));
+  }
   { // #260z26 los 7 puntos
     const Q1 = '¡Hola! ¿Qué necesitás saber sobre el bono?', AG = 'Perdoná, no llegué a entenderte. ¿Es por una carga, un retiro, un bono u otra cosa?';
     ax.next = aiResp({ reply: '¿Me explicás mejor?', clarify: true });

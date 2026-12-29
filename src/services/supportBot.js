@@ -46,11 +46,12 @@ const REPLY_SCHEMA = {
     send_cbu: { type: 'boolean', description: 'true si el cliente pide los datos para transferir / cargar (CBU, alias, a qué cuenta manda). La app le manda sola los datos oficiales.' },
     unknown: { type: 'boolean', description: 'true si es una consulta normal (NO un reclamo ni un problema de plata) y no sabés la respuesta con seguridad. Le va a contestar una persona.' },
     clarify: { type: 'boolean', description: 'true SOLO si tu "reply" es una pregunta corta para entender qué necesita el cliente, porque su mensaje es muy corto o sin contexto y no se sabe qué pide.' },
+    bonus_ask: { type: 'boolean', description: 'true si el cliente pregunta, pide o reclama por SU bono / bonificación / promo de carga ("el bono", "tengo 100%", "es automático?", "para pedir el bono") y en DATOS DEL CLIENTE figura "BONO ACTIVO DE ESTE CLIENTE". Si no figura ahí, false.' },
     money_claim: { type: 'string', enum: ['none', 'deposit', 'payout', 'both', 'future'], description: 'Sobre TU respuesta: "deposit" si afirma o da a entender que una carga / transferencia / fichas del cliente YA entraron o están acreditadas; "payout" si afirma que un retiro / pago YA se le hizo o envió; "both" si las dos; "future" si promete que algo se va a acreditar o pagar; También cuenta si le decís cuánto saldo tiene, que "ya puede jugar" porque ya está, que revise su cuenta porque ya está, o que algo "está en camino". "none" en cualquier otro caso: explicar cómo funciona en general ("las cargas se acreditan en minutos"), decir que está pendiente o en revisión, pedir el comprobante.' },
     learn_question: { type: 'string', description: 'Si la duda es GENERAL (le sirve a cualquier cliente), la pregunta en forma genérica y corta; vacío si es personal, un reclamo o no es del servicio.' },
     learn_answer: { type: 'string', description: 'Respuesta GENÉRICA reutilizable para learn_question (sin nombres ni datos de esta cuenta); vacío si learn_question está vacío.' }
   },
-  required: ['reply', 'handoff', 'handoff_reason', 'ignore', 'send_cbu', 'unknown', 'clarify', 'money_claim', 'learn_question', 'learn_answer'],
+  required: ['reply', 'handoff', 'handoff_reason', 'ignore', 'send_cbu', 'unknown', 'clarify', 'bonus_ask', 'money_claim', 'learn_question', 'learn_answer'],
   additionalProperties: false
 };
 
@@ -122,6 +123,7 @@ function stablePrompt() {
     '- Con handoff, tu "reply" es una frase corta y natural del tipo "Dame un momento que lo reviso" (sin prometer plazos ni montos).',
     '  Nunca digas "te paso con un agente" ni "te derivo".',
     '',
+    'BONO DEL CLIENTE: si en DATOS DEL CLIENTE figura "BONO ACTIVO DE ESTE CLIENTE" y pregunta, pide o reclama por el bono, marcá "bonus_ask": true (no "clarify" ni "unknown"). Si NO figura, no afirmes que no hay bonos salvo que DATOS DEL SERVICIO lo diga: puede haber uno por código o por otro canal; en ese caso "unknown".',
     'CUANDO NO SE ENTIENDE QUÉ PIDE ("clarify": true)',
     '- El mensaje es muy corto o viene sin contexto (una palabra suelta como "bono", "retiro", "ayuda", "consulta", "una pregunta")',
     '  y ni con la charla anterior se sabe qué necesita: hacé lo que haría una persona del equipo — preguntale. Una sola pregunta',
@@ -212,6 +214,10 @@ function userFactsText(u, agentName) {
   if (u.payout && !u.money) L.push(`- Último retiro: ${u.payout}. Si pregunta por el retiro, handoff.`);
   const ml = moneyLines(u.money);
   if (u.money) L.push('ESTADO DE SU PLATA (leído recién de la app; es lo único que podés afirmar sobre sus cargas y retiros)', ...(ml.length ? ml : ['- No figura ninguna carga acreditada en los últimos 3 días, ni comprobantes esperando, ni retiros en la última semana.']));
+  // #266 el bono PROPIO del cliente (dato real de la app). La respuesta la arma el código (`bonusTemplate`): la IA solo marca `bonus_ask`.
+  if (u.bonus && u.bonus.pct > 0) L.push(u.bonus.blocked
+    ? `BONO ACTIVO DE ESTE CLIENTE: tiene un +${u.bonus.pct}% para su próxima carga, pero hay algo de su cuenta que tiene que revisar una persona antes de aplicarlo. Si pregunta o reclama por el bono marcá "bonus_ask": true (lo ve una persona). NUNCA le digas que no hay bonos.`
+    : `BONO ACTIVO DE ESTE CLIENTE: +${u.bonus.pct}%${u.bonus.cap ? ' ' + u.bonus.cap : ''} en su PRÓXIMA carga; se suma solo al acreditarse, no tiene que pedirlo; le quedan ~${u.bonus.hours} h. Si pregunta por el bono marcá "bonus_ask": true (el sistema le contesta con este dato). NUNCA le digas que no hay bonos: este dato manda sobre lo aprendido.`);
   if (u.blocked) L.push('- La cuenta está BLOQUEADA: no des detalles y marcá handoff.');
   if (u.botReplies > 0) L.push(`- Ya le respondiste ${u.botReplies} vez/veces en esta charla${u.botReplies >= 2 ? ': si sigue sin entender lo mismo, explicalo distinto y más simple, o marcá handoff' : ''}.`);
   return L.join('\n');
@@ -455,6 +461,12 @@ function stateBacked(reply, user, clientText, claim) { return !!backedInfo(reply
  * (auditoría #260z3) El estado de la plata NO lo redacta la IA: lo escribe el CÓDIGO con el dato real. Si la respuesta afirma que
  * algo entró / se pagó y está respaldado, lo que sale es esta frase (monto y tiempo de la base), no el texto libre de la IA.
  */
+/** #266 Frase del CÓDIGO para "¿y mi bono?" cuando el cliente tiene un bono propio activo (dato real de la app). */
+function bonusTemplate(b) {
+  if (!b || !(Number(b.pct) > 0) || b.blocked) return '';
+  const h = Math.floor(Number(b.hours) || 0);
+  return `¡Hola! Sí, tenés activo un +${Math.round(Number(b.pct))}%${b.cap ? ' ' + String(b.cap).slice(0, 80) : ''} para tu próxima carga. Se suma solo cuando se acredita la carga, no hace falta pedirlo.${h >= 1 ? ` Te queda${h === 1 ? '' : 'n'} ${h} hora${h === 1 ? '' : 's'} para usarlo.` : ' Vence en menos de una hora.'}`;
+}
 function moneyTemplate(info) {
   const out = [];
   if (info && info.dep) out.push(`Tu carga de ${_pesos(info.dep.amount)} ya está acreditada, entró ${agoText(info.dep.min)}.`);
@@ -872,6 +884,14 @@ async function generateReply(p) {
   let reply = stripAgentVocative(String(out.reply || '').trim().slice(0, ignore ? 300 : 1200), p.agentName);
   let handoffReason = handoffReason0 || String(out.handoff_reason || '').slice(0, 300);
   if (ack) reply = '';                    // un "gracias" / "ok": no hay nada para contestar
+  // #266 PREGUNTA POR SU BONO y la app dice que tiene uno activo: la respuesta es la frase del CÓDIGO con el dato real (nunca el
+  // texto de la IA, que decía "no hay bonos activos" con el bono a la vista del agente). Si hoy no se le aplicaría solo ⇒ persona.
+  let bonusBy = '';
+  const _bn = p.user && p.user.bonus && Number(p.user.bonus.pct) > 0 ? p.user.bonus : null;
+  if (out.bonus_ask === true && _bn && !sendCbu && !handoffReason0 && !ack) {
+    if (_bn.blocked) { reply = ''; handoff = true; unknown = false; ignore = false; bonusBy = 'revisar'; handoffReason = 'Pregunta por su bono: tiene uno activo, pero hoy no se le aplica solo (multicuenta por banco). Revisalo vos.'; }
+    else { reply = bonusTemplate(_bn); handoff = false; unknown = false; ignore = false; handoffReason = ''; bonusBy = 'dato'; }
+  }
   if (handoffReason0) reply = '';         // la frase de cierre de "fuera de tema" no le sirve a un cliente enojado
   // Cinturón: una respuesta con un link, un CBU o un teléfono no sale nunca ⇒ la sigue una persona.
   if (reply && !textIsSafe(reply)) { reply = ''; handoff = true; handoffReason = 'La respuesta de la IA traía un número largo o un link (no se envió).'; }
@@ -881,11 +901,11 @@ async function generateReply(p) {
   // Si afirma algo y el dato real lo respalda, lo que sale es la frase que arma el CÓDIGO (`moneyTemplate`), no el texto de la IA.
   const _sumUsage0 = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
   let claim = ['deposit', 'payout', 'both'].includes(out.money_claim) ? out.money_claim : 'none', usage2 = null, moneyBy = '', moneyDato = '', topic = '', moneyMin = null;
-  let flagged = !!reply && (claim !== 'none' || replyPromises(reply) || statesMoney(reply, ctext));
+  let flagged = bonusBy !== 'dato' && !!reply && (claim !== 'none' || replyPromises(reply) || statesMoney(reply, ctext)); // la frase del bono es del código y sale de un dato real
   if (flagged) moneyBy = claim !== 'none' ? 'ia' : 'texto';
   // (auditoría #260z4) el control corre SIEMPRE que la respuesta pueda salir sola: un "y?" → "Sí, entró" no tiene palabra clave.
   let judgeDown = false;
-  if (reply && !flagged && p.judgeMoney === true && !sendCbu && !unknown) {
+  if (reply && !flagged && p.judgeMoney === true && !sendCbu && !unknown && bonusBy !== 'dato') {
     const jm = await judgeMoney({ reply, clientText: ctext, model: p.model, retryMs: p.judgeRetryMs }); usage2 = jm.usage || null;
     if (!jm.ok) judgeDown = true;
     else if (jm.claim !== 'none') { flagged = true; moneyBy = 'control'; claim = jm.claim; }
@@ -910,7 +930,7 @@ async function generateReply(p) {
   // #260z23 (owner 29/12) "bono" suelto ⇒ pregunta qué necesita, como haría una persona. Tiene que SER una pregunta corta, sin nada de
   // plata, y una sola vez: si lo último que se le escribió ya era una pregunta y sigue sin entenderse, lo ve una persona.
   // (auditoría #260z23c) la IA solo DECIDE que hay que preguntar; el texto que sale es el del código (`askTemplate`), nunca el suyo.
-  let asks = out.clarify === true && !!reply && /\?/.test(reply) && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && (out.money_claim == null || out.money_claim === 'none');
+  let asks = !bonusBy && out.clarify === true && !!reply && /\?/.test(reply) && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && (out.money_claim == null || out.money_claim === 'none');
   if (asks) {
     // una sola vez: si lo último que se le escribió (el bot o un agente; los avisos automáticos no cuentan) ya traía una pregunta ⇒ persona
     const hs = (p.history || []).filter((h) => h && String(h.text || '').trim() && !/^\[aviso autom/.test(String(h.text).trim()));
@@ -921,10 +941,10 @@ async function generateReply(p) {
     if (i >= 0 && /\?/.test(lastOurs)) { if (isPlainAsk(lastOurs) && lastOurs !== ASK_AGAIN) reply = ASK_AGAIN; else { asks = false; unknown = true; } }
     else reply = askTemplate(ctext);
   }
-  const learnQ = (!handoff && !ignore && !unknown && !sendCbu && !asks) ? String(out.learn_question || '').trim().slice(0, 300) : '';
+  const learnQ = (!handoff && !ignore && !unknown && !sendCbu && !asks && !bonusBy) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
-  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, asks, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, moneyDato, moneyMin, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
+  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, asks, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, bonusBy, moneyBy, moneyDato, moneyMin, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
 }
 
 // ── #260c APROBACIÓN AUTOMÁTICA: la IA revisa una respuesta de un agente antes de darla por buena (nadie más la mira) ──
@@ -1508,7 +1528,7 @@ function typingSeconds(text, min, max, rnd) {
 
 module.exports = {
   MARK_BAD, markedBad, talksOther, judgeTopic, sameAskCandidates, judgeSameAsk, judgeSolves, markedAnswer, plainInfo, isFiller, isPlainAsk, askTemplate, askMarkedBad, datoText, topicVerdict, topicExamples, topicScore, topicTrusted, topicQSafe, TOPIC_MIN, TOPIC_MIN_CLIENTS, TOPIC_WINDOW,
-  _assertScan, moneyBacking, backedInfo, moneyTemplate, judgeMoney,
+  _assertScan, moneyBacking, backedInfo, moneyTemplate, bonusTemplate, judgeMoney,
   applyConfig, isAvailable, generateReply, judgeLearned, cbuAskLike, isYes, afterKind, caseExamples, mastered, ignoreNotAllowed, moneyLines, agoText, stateBacked, statesMoney, buildManual, manualClean, manualAgentText, manualPrompt, manualItems, manualUsable, manualApply, manualIsSensitive, manualConfirmed, manualLive, MANUAL_MIN_CLIENTS, MANUAL_TEMP_DAYS, MANUAL_STABLE_DAYS, MANUAL_MAX_GENERAL, MANUAL_MAX_SENS, judgePrompt, teamExamplesText, pickExamples, autoBeltOk, wantsCbu, isLoadAsk, cbuBlocked, replyPromises, stablePrompt, serviceFactsText, userFactsText, stripAgentVocative, DEFAULT_MODEL, MODELS, PRICES, costMicro,
   qTokens, qSimilarity, qCommon, bestLearned, LEARN_MIN_SCORE, isComplaint, isHardComplaint, learnIsSafe, textIsSafe, typingSeconds, REPLY_SCHEMA
 };

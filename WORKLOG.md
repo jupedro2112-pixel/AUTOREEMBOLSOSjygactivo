@@ -8620,3 +8620,5 @@ Pendientes para ANTES de prender la tilde (ninguno afecta hoy; no tocar código 
   en una fila `complaint` no cuente.
 - Trabas anotadas en #260z20 (reclamo fuerte / agente en 15 min / seguimiento del agente tras una respuesta sola).
 - Medir con la IA real: mirar "🎯 Respuestas de plata" del panel tras unos días.
+
+- **#260z22 (2026-12-29):** el cartel "🎯 Respuestas de plata" del panel decía "15 aciertos seguidos… sin ningún error" (texto de #260z17); la regla real desde #260z19 es 15 aciertos entre las últimas 30 con hasta 2 desacuerdos. Solo se corrigió el texto (SW del panel v151). Lectura del panel a 4 días de PROPONER: 36–44% de las sugerencias se envían tal cual, ~130/día quedan sin usar, control de plata 30 de 40 (9 veces frenó de más, 1 vez dijo sí y el agente no). El owner prendió la tilde `autoSolo` (7–21 respuestas solas por día).

@@ -28318,15 +28318,20 @@ function _autoChargeCloseSoon(userId) {
 }
 async function _autoChargeCloseChat(userId, since) {
   try {
-    const cs = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
+    const cs = await ChatStatus.findOne({ userId }).select('status sbHandoffAt pendingSince').lean();
     if (!cs || cs.status !== 'open') return false; // ya lo cerró un agente (o nunca estuvo abierto)
+    // (auditoría) la carga frenó el reloj de demora; si volvió a correr, el cliente escribió DESPUÉS de ver "acreditado"
+    if (cs.pendingSince) return false;
     if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: since } })) return false;
     if (await PendingPayout.exists({ userId, status: { $in: ['pending_review', 'paying', 'failed'] }, createdAt: { $gte: new Date(Date.now() - 3 * 24 * 3600 * 1000) } })) return false;
     if (await _sbPendingForHuman(userId, Date.now(), cs)) return false;
-    const c = await ChatStatus.updateOne({ userId, status: 'open' }, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'system (carga automática)', assignedTo: null } });
+    // (auditoría) otro comprobante suyo sin resolver (mandó dos, o uno quedó para revisar): solo LEE, no lo toca
+    if (await Comprobante.exists({ userId, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Date.now() - 3600 * 1000) } })) return false;
+    const c = await ChatStatus.updateOne({ userId, status: 'open', pendingSince: null }, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'system (carga automática)', assignedTo: null } });
     if (!c || !(c.modifiedCount || c.nModified)) return false;
     // el cliente escribió justo mientras se cerraba: vuelve a Abiertos (si no, ese mensaje no lo ve nadie)
     if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: since } })) { await ChatStatus.updateOne({ userId, status: 'closed', closedBy: 'system (carga automática)' }, { $set: { status: 'open', closedAt: null, closedBy: null } }); return false; }
+    _emitAdminOnlyChatNote(userId, '', 'Chat cerrado solo tras la carga automática. Se reabre si el cliente escribe.').catch(() => {});
     notifyAdmins('chat_closed', { userId, by: 'Carga automática', adminId: 'auto-hgcash', isPaymentsTab: false });
     return true;
   } catch (e) { logger.warn(`[chat] cierre tras carga automática de ${userId}: ${e.message}`); return false; }

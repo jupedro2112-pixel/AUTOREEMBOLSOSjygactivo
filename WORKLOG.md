@@ -8670,3 +8670,4 @@ Pendientes para ANTES de prender la tilde (ninguno afecta hoy; no tocar código 
 - **Límites:** el temporizador vive en memoria (si el proceso se reinicia en esos 3 s, ese chat queda abierto); un mensaje del cliente ANTERIOR a la carga y sin contestar ("¿y el bono?") no frena el cierre.
 - **Sobre el otro pedido del mismo mensaje** (que el mensaje aceptado figure como del agente y por dentro diga que lo generó la IA y quién lo aceptó): ya funcionaba así desde #260x (nota interna "🤖 Respuesta de la IA, ACEPTADA por <agente>"). Sin cambio.
 - Test: `node scripts/test-auto-charge-close.js` (9 OK).
+- **#263b (auditoría: aprobada, con dos huecos medios tapados):** tampoco cierra si el reloj de demora volvió a correr (`pendingSince`: el cliente escribió después de ver "acreditado") ni si hay otro comprobante suyo sin resolver en la última hora; al cerrar deja una nota interna. Test 12 OK.

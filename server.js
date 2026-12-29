@@ -3838,6 +3838,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       ? `🏦 ✅ CARGA ASIGNADA desde la bandeja del banco por ${agentLabel} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`
       : `🏦 ✅ CARGA AUTOMÁTICA ${_bk}${known ? (known.receipt ? ` — cliente conocido (${known.how}): mandó un comprobante que no se pudo leer o no era el de esta transferencia` : ` SIN COMPROBANTE (cliente conocido: ${known.how})`) : ''} — ${dataDesc}. Acreditado.${bonusNote}${_offAccNote}`);
     _emitHgcashUpdate('cargado', movement.movementId);
+    if (!assign) _autoChargeCloseSoon(user.id); // #263: la carga automática saca el chat de Abiertos a los 3 s
     logger.info(`[hgcash] ${assign ? 'carga asignada por ' + agentLabel : 'auto-carga'} OK user=${user.username} amount=$${amount} movement=${movement.movementId}`);
     return { ok: true, txId };
   } catch (e) {
@@ -28304,6 +28305,33 @@ async function _processNotifBatchQueue() {
 // (ChatStatus.lastMessageAt la actualizan los mensajes del cliente y de los agentes, NO los del
 // sistema), se cierra con closedBy 'system (<motivo>)'. Un chat con charla reciente queda abierto.
 // Si el cliente escribe después, la reapertura automática de send_message lo devuelve a Abiertos.
+// ===== #263 CIERRE TRAS CARGA AUTOMÁTICA =====
+// (owner 2026-12-29: "si se hace una carga automática, que no quede el chat abierto, que a los 3 seg se cierre solo… para que se
+// sepa que hubo una carga pero que desaparezca sola"). Solo cambia el ESTADO del chat (Abiertos → Cerrados): no toca plata ni
+// comprobantes. Queda abierto si: el cliente escribió después de la carga, tiene un retiro sin terminar, o hay un pase a una
+// persona / una imagen posterior que nadie atendió. Si el cliente escribe después, se reabre solo como siempre.
+const AUTO_CHARGE_CLOSE_MS = 3000;
+function _autoChargeCloseSoon(userId) {
+  const since = new Date();
+  const t = setTimeout(() => { _autoChargeCloseChat(userId, since).catch(() => {}); }, AUTO_CHARGE_CLOSE_MS);
+  if (t && t.unref) t.unref();
+}
+async function _autoChargeCloseChat(userId, since) {
+  try {
+    const cs = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
+    if (!cs || cs.status !== 'open') return false; // ya lo cerró un agente (o nunca estuvo abierto)
+    if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: since } })) return false;
+    if (await PendingPayout.exists({ userId, status: { $in: ['pending_review', 'paying', 'failed'] }, createdAt: { $gte: new Date(Date.now() - 3 * 24 * 3600 * 1000) } })) return false;
+    if (await _sbPendingForHuman(userId, Date.now(), cs)) return false;
+    const c = await ChatStatus.updateOne({ userId, status: 'open' }, { $set: { status: 'closed', closedAt: new Date(), closedBy: 'system (carga automática)', assignedTo: null } });
+    if (!c || !(c.modifiedCount || c.nModified)) return false;
+    // el cliente escribió justo mientras se cerraba: vuelve a Abiertos (si no, ese mensaje no lo ve nadie)
+    if (await Message.exists({ senderId: userId, senderRole: 'user', timestamp: { $gt: since } })) { await ChatStatus.updateOne({ userId, status: 'closed', closedBy: 'system (carga automática)' }, { $set: { status: 'open', closedAt: null, closedBy: null } }); return false; }
+    notifyAdmins('chat_closed', { userId, by: 'Carga automática', adminId: 'auto-hgcash', isPaymentsTab: false });
+    return true;
+  } catch (e) { logger.warn(`[chat] cierre tras carga automática de ${userId}: ${e.message}`); return false; }
+}
+// ===== fin #263 CIERRE TRAS CARGA AUTOMÁTICA =====
 const STALE_CHAT_FOR_NOTICE_MS = 24 * 60 * 60 * 1000;
 async function _closeStaleChatForSystemNotice(userId, reason) {
   try {

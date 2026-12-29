@@ -9342,7 +9342,7 @@ async function _sbUserFacts(userId, now) {
       if (pct > 0) {
         const dup = await _bankMultiAccountForUser(userId);
         let blocked = (dup && !(await _bankDupDormant(dup.accounts.map((a) => a.id)))) ? 'dup' : '';
-        if (!blocked && lastDepTs && lastDepTs > (new Date(pb.activatedAt || pb.createdAt || 0).getTime() || 0)) blocked = 'unused';
+        if (!blocked && pb.applyScope !== 'all' /* #266c un lote para TODAS las cargas sigue activo después de usarse */ && lastDepTs && lastDepTs > (new Date(pb.activatedAt || pb.createdAt || 0).getTime() || 0)) blocked = 'unused';
         const window = (pb.applyFromMin != null && pb.applyToMin != null && pb.applyFromMin !== pb.applyToMin) ? `${_fmtMinOfDay(pb.applyFromMin)} y las ${_fmtMinOfDay(pb.applyToMin)}` : '';
         bonus = { pct, cap: String(_loteCapTxt(pct, _loteCfgFor({ capARS: pb.capARS, capExcessPct: pb.capExcessPct }, await getHgcashAppBonusConfig())) || '').trim(), hours: Math.max(0, Math.floor((new Date(pb.expiresAt).getTime() - now) / 3600000)), blocked, window };
       }
@@ -9687,6 +9687,7 @@ async function _sbLearnFromLog(messageId, quietMs) {
   try {
     const log = await SupportBotLog.findOneAndUpdate({ messageId, learnedAt: null, agentAnswer: { $ne: '' }, agentAt: { $lte: new Date(Date.now() - (quietMs == null ? SB_PAIR_QUIET_MS : quietMs)) } }, { $set: { learnedAt: new Date() } }).lean();
     if (!log || !log.question || log.sent === true) return null;
+    if (log.bonusDato) return null; // #266c lo que se contestó sobre el bono PROPIO de un cliente no es una respuesta general
     // #260l: de un reclamo / tema de plata también se aprende (el primer paso que da el agente), marcado `sensitive`: esos
     // ejemplos solo se usan cuando el bot le PROPONE la respuesta a un agente, nunca cuando contesta solo.
     const sensitive = log.kind === 'complaint' || supportBot.isComplaint(log.question);
@@ -9950,7 +9951,7 @@ async function _sbRun(userId, username, messageId) {
       return end('complaint', Object.assign({ reason: 'reclamo / plata: lo contestó sola (ya dominado)', draft: r.reply, sent: true }), { complaints: 1, handoffs: 1, sent: 1, solo: 1 });
     }
   }
-  if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : '', (r.ok && !r.ignore && r.reply) ? _mset(r) : {}); } // #260z21: los reclamos con frase de plata también dejan dato para aprender
+  if (assist) { if (!r.ok && r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; return endAssist(r.ok && !r.ignore ? r.reply : '', r.ok ? r.handoffReason : '', (r.ok && !r.ignore && (r.reply || r.bonusBy)) ? _mset(r) : {}); } // #260z21: los reclamos con frase de plata también dejan dato para aprender
   if (!r.ok) {
     if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS;
     if (r.handoff && reply) { await _sbHandoff(userId, username, 'la IA no quiso responder', cfg, msg, '', { silent: true }); return end('handoff', { reason: r.error }, { handoffs: 1 }); }

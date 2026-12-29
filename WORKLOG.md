@@ -8706,3 +8706,7 @@ Pendientes para ANTES de prender la tilde (ninguno afecta hoy; no tocar código 
 - **A4:** la frase aclara "si a esa carga le toca un bono mayor, va el mayor"; y si el cliente ya cargó DESPUÉS de tener el bono y sigue sin usarse (`blocked:'unused'`, el caso de la captura de RoyalHoracio879) va a una persona con ese motivo.
 - B1: con `blocked` la IA ya no recibe el %. Tests 472 OK. Sin probar con la IA real.
 - **Queda (dicho al owner):** en modo RESPONDER la frase sale sola con la marca de la IA; un cliente que nunca cargó o transfiere desde otro titular puede no recibir el bono por multicuenta de ESA transferencia (no se puede saber antes).
+
+### #266c (2026-12-29) — segunda revisión del #266 (dos líneas que faltaban)
+- `_sbLearnFromLog` no aprende de una fila `bonusDato` (el agente editaba la frase del bono y quedaba como respuesta general); el pase a persona sin texto en el camino de reclamos también deja la marca (`r.reply || r.bonusBy`); un lote para TODAS las cargas (`applyScope:'all'`) no cuenta como "ya cargó y no se aplicó". Verificado con el arnés de la revisión + tests 473 OK. Sin probar con la IA real.
+- Residual: en RESPONDER, si la IA escribe por su cuenta "tenés un bono" a un cliente sin bono, solo lo frenan el prompt y el control de plata (riesgo que ya existía). eb2f31d / 1df28c5 nunca se desplegaron.

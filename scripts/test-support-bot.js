@@ -852,6 +852,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
     ax.next = aiResp({ reply: 'Sí, tenés el 100% ya acreditado', bonus_ask: true });
     g = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] y el bono?' }] });
     t('#266 sin dato de bono, la marca de la IA no vale: sigue el freno de plata de siempre', g.bonusBy === '' && g.reply !== T && (g.handoff === true || g.reply === ''));
+    t('#266c servidor: no se aprende de una fila del bono, el pase sin texto también queda marcado y un lote para todas las cargas no cuenta como "sin usar"', /if \(log\.bonusDato\) return null;/.test(src) && /\(r\.reply \|\| r\.bonusBy\)\) \? _mset\(r\)/.test(src) && /pb\.applyScope !== 'all'/.test(src));
     t('#266 servidor: el bono se lee con las reglas de la carga y mira la multicuenta activa', /bonus = \{ pct, cap: /.test(src) && /let blocked = \(dup && !\(await _bankDupDormant\(/.test(src) && /_storyBonusEffPct\(pb\)/.test(src.slice(src.indexOf('// #266 (owner 29/12'), src.indexOf('// #266 (owner 29/12') + 1600)));
   }
   { // #260z26 los 7 puntos
@@ -1139,7 +1140,7 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   // #260z21
   const ex21 = sb.topicExamples([{ userId: 'e', question: 'me cargaron?', moneyDato: 'd', topicSame: 'yes', sugStatus: 'discarded' }, { userId: 'b', question: 'hola me cargaron ?', moneyDato: 'd', topicSame: 'yes', sugStatus: 'sent', afterKind: '' }], 8);
   t('#260z21 una pregunta que otro agente dejó pasar no vuelve como ejemplo "no" aunque esté escrita distinto; tomar para editar sin enviar no es un "no"; "Hola Nombre Apellido" no viaja', ex21.length === 0 && sb.topicVerdict({ question: 'q', moneyDato: 'd', sugStatus: 'edited', sugDraft: 'Tu carga…', sugText: '' }) === '' && !sb.topicQSafe('Hola Juan Perez me cargaron') && sb.topicQSafe('Hola Me cargaron?'));
-  t('#260z21 servidor: un reclamo con frase de plata también deja el dato y la opinión del control para aprender', /\(r\.ok && !r\.ignore && r\.reply\) \? _mset\(r\) : \{\}\)/.test(fnSrc) && /const endAssist = \(draft, why, extra\)/.test(fnSrc));
+  t('#260z21 servidor: un reclamo con frase de plata también deja el dato y la opinión del control para aprender', /\(r\.ok && !r\.ignore && \(r\.reply \|\| r\.bonusBy\)\) \? _mset\(r\) : \{\}\)/.test(fnSrc) && /const endAssist = \(draft, why, extra\)/.test(fnSrc));
   // duodécima auditoría (#260z14)
   const o15 = ['los 5000 de hoy mas los 5000 de ayer', 'mande los 5000 y mas tarde los 5000', 'son 5000 de la mañana mas 5000 de la tarde', 'falta acreditar 5000 que mande hoy', 'me falta acreditar 5000 que mande hoy'].filter((c) => !sb.talksOther(c) || sb.stateBacked('Listo, ya entró.', M5(), c, 'deposit'));
   t('#260z15 "los 5000 de hoy más los 5000 de ayer" y "falta acreditar 5000 que mandé hoy" frenan (la regla de dos montos se SUMA a la anterior, no la reemplaza)', o15.length === 0 && !sb.talksOther('mande 5000 hace mas de una hora, los 5000 no entraron'), o15);

@@ -30,6 +30,10 @@ reiniciar Tails vuelve a bajar todo; lo único que es un clon de git con el que 
 carpetas de `~/Documents` son **copias sueltas, sin `.git`**: sirven para LEER, pero desde ellas no se puede commitear ni pushear, y
 pueden estar viejas respecto de lo que hay en GitHub / producción.
 
+**Las otras carpetas NO siempre están.** Muchas veces el owner baja solo este repo para trabajar SOLO en AUTOREEMBOLSOS: es lo
+normal y no hay que pedirle las demás, ni mencionarlas, ni clonarlas por las dudas. Todo esto se usa únicamente cuando él pide algo
+de otra app. Si lo pide y la carpeta no está, clonarla de GitHub (punto 3); si no se puede, decírselo.
+
 **Carpetas de `~/Documents` (el repo de GitHub se llama igual que la carpeta, cuenta `jupedro2112-pixel`):**
 
 | Carpeta | Estado local habitual |

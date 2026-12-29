@@ -2022,3 +2022,7 @@ control cada vez que se arma la frase de plata (`_mset(r)` en `_sbRun`). En PROP
 ∨ `judgeMoney` (solo con `p.judgeMoney` y contexto de plata). Con `flagged`: `backedInfo` (usa `moneyBacking`) ⇒ `reply =
 moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.
 
+
+
+### Nota #265 (2026-12-29) — multicuenta por banco "dormida" (complemento del #152)
+En `hgcashAutoCarga` y en `POST /api/admin/deposit`, una multicuenta confirmada por banco deja de quitar los bonos automáticos si `_bankDupDormant(otras)` da true: ninguna de las otras cuentas del titular cargó en 7 días (Transaction de carga por id o nombre, o `BankMovement` vinculado) y ninguna está bloqueada. Queda `_dupSoft` / `_dupSoftManual`: general, lote y bono app normales; el bono de PRIMERA carga sigue negado (`noFirst`, sin consumir el cupón, y sin el aviso que lo promete). Fail-closed. Los lectores informativos (modal de carga, fraud-check, Alertas de estafa) siguen mostrando el vínculo. Riesgo conocido: lo que es "una vez por cuenta" por el camino de lotes (lote de un uso, bono de historia) lo puede cobrar la misma persona con otra cuenta tras 7 días sin cargar en la primera.

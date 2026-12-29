@@ -2971,7 +2971,7 @@ async function _hgcashApplyAppBonus(user, amount, preBalance = null, refKey = nu
     if (!out.hasApp) {
       // El aviso "te perdiste el bono" sólo tiene sentido si HAY algún bono
       // prendido que el cliente pueda destrabar instalando la app.
-      out.noticeOk = cfg.firstEnabled || promo20Alive;
+      out.noticeOk = (cfg.firstEnabled && !noFirst) || promo20Alive; // #265b: no prometerle la 1ª carga a quien no se le va a dar
       return out;
     }
 
@@ -3718,8 +3718,8 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       }
     } else {
       appBonus = await _hgcashApplyAppBonus(user, Number(amount), preBalance, chargeKey || movement.movementId, { noFirst: !!_dupSoft });
-      if (_dupSoft) _emitAdminOnlyChatNote(user.id, user.username, _bankDupSoftNote(`@${_dupSoft.matchedUsername || _dupSoft.matchedUserId} (${_dupSoft.holder})`)).catch(() => {});
     }
+    if (_dupSoft) _emitAdminOnlyChatNote(user.id, user.username, _bankDupSoftNote(`@${_dupSoft.matchedUsername || _dupSoft.matchedUserId} (${_dupSoft.holder})`)).catch(() => {}); // #265: también si fue el bono general
     // #224: notas del bono general (con la carga ya acreditada).
     if (_genDec) {
       if (_genDec.skippedNote) _emitAdminOnlyChatNote(user.id, user.username, _genDec.skippedNote).catch(() => {});

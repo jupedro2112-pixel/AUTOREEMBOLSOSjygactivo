@@ -859,6 +859,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   { // #267 la respuesta a la pregunta de multicuenta corta el flujo normal
     const r267 = await run({ dupAnswer: 'multicuenta: se dio de baja la otra cuenta' });
     t('#267 si el mensaje era la respuesta a la pregunta de multicuenta, el bot no hace nada más con él', r267 === 'skipped' && !toClient().length);
+    const r267s = await run({ dupAnswer: 'multicuenta: la otra cuenta se sigue usando', cfg: { mode: 'suggest', waitMin: 2, waitMax: 2 } });
+    t('#267b …también en modo PROPONER (no revienta)', r267s === 'skipped' && !toClient().length);
   }
   { // #260z26 los 7 puntos
     const Q1 = '¡Hola! ¿Qué necesitás saber sobre el bono?', AG = 'Perdoná, no llegué a entenderte. ¿Es por una carga, un retiro, un bono u otra cosa?';

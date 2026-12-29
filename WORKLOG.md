@@ -8720,3 +8720,10 @@ Pendientes para ANTES de prender la tilde (ninguno afecta hoy; no tocar código 
 - `_bankDupDormant`: una cuenta bloqueada con `dupRetiredAt` cuenta como cuenta que ya no se usa (antes cualquier bloqueo mantenía la multicuenta dura) ⇒ la que queda lleva los bonos automáticos menos el de primera carga.
 - Se prende en COMANDOS → 🧩 Funciones nuevas ("Multicuenta: preguntarle al cliente"); necesita Soporte con IA prendido. Escribe sola en cualquier modo del bot (tiene llave propia).
 - Tests: `node scripts/test-dup-ask.js` (24 OK), support-bot 474 OK. Sin probar con la IA real ni con Mongo real.
+
+### #267b (2026-12-29) — correcciones de la auditoría del #267 (aprobado desplegar apagado; NO prender hasta esto)
+- **A1:** en modo PROPONER el bot reventaba después de actuar (`end` leía `uf` antes de existir) ⇒ ya no usa `end` en ese punto; la fila queda `skipped` + `bonusDato` (no enseña).
+- **A2 (la grave):** se podía bloquear la cuenta de OTRA persona (homónimos, o alguien a quien le transfirió). Ahora se pregunta SOLO con vínculo fuerte (mismo CUIT de 11+ dígitos o mismo CBU / CVU completo, `_dupStrongOr`; nunca por nombre), y la baja sola exige además que a la otra cuenta solo le hayan cargado desde ese mismo CUIT / CBU y que no haya cargado en las últimas 48 h; si no ⇒ persona. El motivo del bloqueo que ve el bloqueado ya no nombra al que lo pidió.
+- **A3:** la encuesta ⭐ u otro aviso automático después de la pregunta ya no la anula (solo un mensaje de una persona); la pregunta sale a los 4 s.
+- **M1:** si algo falla a mitad de la baja no queda colgado: pasa a una persona con nota. **M2:** la baja a pedido se reconoce por `blockedBy === 'sistema (multicuenta)'` (un bloqueo posterior del panel la vuelve bloqueo común). **M3:** si dijo "se usa", no se le vuelve a preguntar por esa cuenta en 90 días.
+- Residual: no mira saldo promocional ni premios sin cobrar de la otra cuenta (bloqueo reversible); el chat queda en Abiertos tras la respuesta; en sorteos la cuenta que queda sigue excluida por multicuenta (igual que #265). Tests: dup-ask 31 OK, support-bot 475 OK.

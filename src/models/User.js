@@ -346,7 +346,7 @@ const userSchema = new mongoose.Schema({
   // =============================================
   // #252: carga manual en curso (#262c: se escribe en TODA carga manual y toda carga automática la relee antes de enviar)
   // #267 multicuenta: pregunta al cliente por su otra cuenta / baja a pedido del titular
-  dupAskAt: { type: Date }, dupAskOtherId: { type: String }, dupAskOther: { type: String }, dupAskState: { type: String }, dupAskTries: { type: Number },
+  dupAskAt: { type: Date }, dupAskOtherId: { type: String }, dupAskOther: { type: String }, dupAskState: { type: String }, dupAskTries: { type: Number }, dupAskLink: { type: mongoose.Schema.Types.Mixed },
   dupRetiredAt: { type: Date }, dupRetiredFor: { type: String },
   manualChargeAt: { type: Date },
   manualChargeAmount: { type: Number },

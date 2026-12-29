@@ -2119,6 +2119,7 @@ async function _dupAskAnswer(userId, username, text, cfg, msg) {
     else if (await PendingPayout.exists({ userId: oid, status: { $in: ['pending_review', 'paying', 'failed'] } })) why = 'la otra cuenta tiene un retiro sin terminar';
     else if (await Comprobante.exists({ userId: oid, isComprobante: true, autoCharged: { $ne: true }, bankMatchStatus: { $in: ['pending', 'claiming', 'needs_review'] }, createdAt: { $gte: new Date(Date.now() - day) } })) why = 'la otra cuenta tiene un comprobante esperando';
     else if (await BankMovement.exists({ matchedUserId: oid, matchStatus: 'claiming' })) why = 'la otra cuenta tiene una carga en curso';
+    else if (!_lk.length || !(await BankMovement.exists({ matchedUserId: oid, matchStatus: { $in: BANK_IDENTITY_STATES }, $or: _lk }))) why = 'ya no hay una carga que vincule las dos cuentas'; // #267c el vínculo tiene que seguir vigente
     else if (!_lk.length || (await BankMovement.exists({ matchedUserId: oid, matchStatus: { $in: BANK_IDENTITY_STATES }, $nor: _lk }))) why = 'a la otra cuenta también le cargaron desde otro titular (puede ser de otra persona)';
     else if (await Transaction.exists({ userId: oid, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: new Date(Date.now() - DUP_RETIRE_QUIET_MS) } })) why = 'la otra cuenta cargó en las últimas 48 horas (está en uso)';
     else {

@@ -25,7 +25,7 @@ const world = {
   Message: { create: async (d) => { S.msgs.push(d); }, findOne: (q) => lean(S.last && S.last.content === q.content ? { timestamp: new Date() } : null), exists: async () => S.human },
   BANK_IDENTITY_STATES: ['x'], _sbHumanQuery: () => ({}), Transaction: { exists: async () => S.recentDep },
   User: { findOne: (q) => lean(S.users.find((u) => match(u, q)) || null), updateOne: async (q, u) => { const d = S.users.find((x) => match(x, q)); if (!d) return { modifiedCount: 0 }; Object.assign(d, u.$set || {}); for (const k of Object.keys(u.$inc || {})) d[k] = (d[k] || 0) + u.$inc[k]; return { modifiedCount: 1 }; } },
-  PendingPayout: { exists: async () => S.payout }, Comprobante: { exists: async () => S.comp }, BankMovement: { exists: async (q) => { if (q.$nor) return S.foreign; if (q.matchStatus === 'claiming') return S.claiming; return S.strong; } },
+  PendingPayout: { exists: async () => S.payout }, Comprobante: { exists: async () => S.comp }, BankMovement: { exists: async (q) => { if (q.$nor) return S.foreign; if (q.$or && q.matchedUserId === 'u2' && S.linkGone) return false; if (q.matchStatus === 'claiming') return S.claiming; return S.strong; } },
   plat: { getUserBalanceWithRetry: async () => S.bal }
 };
 const api = new Function(...Object.keys(world), src.slice(a, b) + '\nreturn { _dupAskMaybe, _dupAskAnswer };')(...Object.values(world));
@@ -55,6 +55,7 @@ const msg = { timestamp: new Date() }, cfg = { model: 'x' };
     reset(o); asked(); r = await api._dupAskAnswer('u1', 'ana', 'dala de baja', cfg, msg);
     t(`pide la baja pero ${n} ⇒ NO se bloquea, persona`, /persona/.test(r) && !S.users[1].isBlocked && S.users[0].dupAskState === 'human' && S.msgs[0].content === sb.DUP_HUMAN_TEXT && /PIDIÓ LA BAJA/.test(S.notes[0].c));
   }
+  reset({ linkGone: true }); asked(); t('#267c el vínculo ya no existe al contestar ⇒ no bloquea, persona', /persona/.test(await api._dupAskAnswer('u1', 'ana', 'dala de baja', cfg, msg)) && !S.users[1].isBlocked);
   reset({ judge: { ok: true, answer: 'keep' } }); asked(); r = await api._dupAskAnswer('u1', 'ana', 'es de mi hermano', cfg, msg);
   t('la usa otra persona ⇒ no se toca nada', /se sigue usando/.test(r) && !S.users[1].isBlocked && S.users[0].dupAskState === 'keep' && S.msgs[0].content === sb.DUP_KEEP_TEXT);
   for (const j of [{ ok: true, answer: 'unclear' }, { ok: false, answer: 'unclear' }]) {

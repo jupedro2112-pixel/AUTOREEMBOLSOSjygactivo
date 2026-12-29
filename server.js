@@ -10020,7 +10020,19 @@ app.get('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, asyn
         watching: m.items.filter((x) => !supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).sort((a, b) => b.clients.length - a.clients.length || b.last - a.last).slice(0, 60).map((x) => ({ text: x.text, n: x.clients.length, temp: x.temp })),
         temp: m.items.filter((x) => x.temp && supportBot.manualConfirmed(x) && supportBot.manualLive(x, _n)).map((x) => x.text),
         updatedAt: m.updatedAt, ranAt: m.ranAt, runs: m.runs, pairs: m.pairs, changes: m.changes, lastError: m.lastError }; } catch (_) {}
-    res.json({ success: true, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual, topic: await _sbCases().then((c) => Object.assign(supportBot.topicScore(c), { trusted: !!supportBot.topicTrusted(c), need: supportBot.TOPIC_MIN, needClients: supportBot.TOPIC_MIN_CLIENTS })).catch(() => null) });
+    // #260z25 (owner 29/12: "que tomes la idea general y vayas corrigiendo vos") ¿por qué un mensaje NO lo resolvió la IA sola? Últimos
+    // 7 días, agrupado por motivo: es la lista de trabajo para llegar al 99% (solo cuenta; no guarda ni muestra texto de clientes).
+    let why = null;
+    try {
+      const rows = await SupportBotLog.aggregate([
+        { $match: { createdAt: { $gte: new Date(Date.now() - 7 * 24 * 3600 * 1000) } } },
+        { $project: { kind: 1, sugStatus: 1, sent: 1, r: { $arrayElemAt: [{ $split: [{ $ifNull: ['$reason', ''] }, ':'] }, 0] } } },
+        { $group: { _id: { k: '$kind', s: '$sugStatus', sent: '$sent', r: { $substrCP: ['$r', 0, 70] } }, n: { $sum: 1 } } },
+        { $sort: { n: -1 } }, { $limit: 60 }
+      ]).option({ maxTimeMS: 8000 });
+      why = rows.map((x) => ({ kind: String(x._id.k || ''), status: String(x._id.s || ''), sent: x._id.sent === true, reason: String(x._id.r || '').replace(/\d+/g, 'N'), n: x.n }));
+    } catch (_) { why = null; }
+    res.json({ success: true, why, config: await _sbCfg(true), defaults: SB_DEFAULTS, models: supportBot.MODELS, aiAvailable: supportBot.isAvailable(), aiDown: Date.now() < _sbAiDownUntil, stats, pending, approved, manual, topic: await _sbCases().then((c) => Object.assign(supportBot.topicScore(c), { trusted: !!supportBot.topicTrusted(c), need: supportBot.TOPIC_MIN, needClients: supportBot.TOPIC_MIN_CLIENTS })).catch(() => null) });
   } catch (e) { res.status(500).json({ error: 'No se pudo cargar' }); }
 });
 app.post('/api/admin/support-bot', authMiddleware, adminMiddleware, _sbGate, async (req, res) => {

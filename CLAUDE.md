@@ -502,6 +502,15 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   intervenga una persona… quiero reducir personal… que vaya aprendiendo todo solo y mejorando solo, que todo se encamine solo. Ahora al
   principio que pregunte al agente confirmar, pero que esto sirva para aprender al extremo". Todo cambio del bot se mide contra eso:
   que aprenda de verdad de lo que ve, que no se quede trabado, y que cada vez necesite menos a una persona.
+- **Soporte con IA: actuar SOLO hacia el 99% (owner, 2026-12-29):** "¿por qué todo tengo que decirte yo qué hacer? Quiero que funcione el
+  chat con el cliente 99% con la IA… que tomes la idea general y vayas actuando y corrigiendo vos; ya sabés cómo funciona el negocio y
+  qué errores / quejas hay; si la IA no entiende, que repregunte hasta encontrar la solución y dé una respuesta, y si ya no encuentra,
+  ahí sí intervenga la persona". Cómo se trabaja desde ahora: (1) al abrir una sesión sobre el bot, pedirle UNA captura del panel
+  (la tabla de 14 días + la línea 🧭 "¿Qué pasó con cada mensaje?" + 🎯) y, con eso, atacar el motivo más grande por el que NO resolvió
+  sola, sin esperar que él lo señale; (2) no preguntarle decisiones de diseño del bot: decidir, auditar, contarle en simple qué
+  cambió; (3) todo freno que manda a una persona tiene que justificarse por plata real en juego, por seguridad o porque de verdad no
+  hay respuesta — "es una frase de la lista" no es motivo; (4) ante un mensaje que no se entiende, preguntar antes que derivar; (5) lo
+  que no se afloja nunca sigue siendo lo de plata y datos (ver gotcha #260).
 - **Lo que manda el agente es lo correcto (owner, 2026-12-25):** "todo lo que conteste el agente está bien, no podemos esperar que encima
   el cliente ponga gracias para que aprenda; no terminaría nunca de aprender… 1 de 10 puede fallar, pero lo normal es que sea así".
   Ningún aprendizaje del bot exige una confirmación extra del cliente: una respuesta que el agente envió enseña, y solo deja de valer

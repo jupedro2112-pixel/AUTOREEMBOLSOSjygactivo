@@ -45,11 +45,12 @@ const REPLY_SCHEMA = {
     ignore: { type: 'boolean', description: 'true si lo que escribe no tiene nada que ver con el servicio (tareas, política, otras páginas). No es para un cliente enojado ni para mensajes cortos.' },
     send_cbu: { type: 'boolean', description: 'true si el cliente pide los datos para transferir / cargar (CBU, alias, a qué cuenta manda). La app le manda sola los datos oficiales.' },
     unknown: { type: 'boolean', description: 'true si es una consulta normal (NO un reclamo ni un problema de plata) y no sabés la respuesta con seguridad. Le va a contestar una persona.' },
+    clarify: { type: 'boolean', description: 'true SOLO si tu "reply" es una pregunta corta para entender qué necesita el cliente, porque su mensaje es muy corto o sin contexto y no se sabe qué pide.' },
     money_claim: { type: 'string', enum: ['none', 'deposit', 'payout', 'both', 'future'], description: 'Sobre TU respuesta: "deposit" si afirma o da a entender que una carga / transferencia / fichas del cliente YA entraron o están acreditadas; "payout" si afirma que un retiro / pago YA se le hizo o envió; "both" si las dos; "future" si promete que algo se va a acreditar o pagar; También cuenta si le decís cuánto saldo tiene, que "ya puede jugar" porque ya está, que revise su cuenta porque ya está, o que algo "está en camino". "none" en cualquier otro caso: explicar cómo funciona en general ("las cargas se acreditan en minutos"), decir que está pendiente o en revisión, pedir el comprobante.' },
     learn_question: { type: 'string', description: 'Si la duda es GENERAL (le sirve a cualquier cliente), la pregunta en forma genérica y corta; vacío si es personal, un reclamo o no es del servicio.' },
     learn_answer: { type: 'string', description: 'Respuesta GENÉRICA reutilizable para learn_question (sin nombres ni datos de esta cuenta); vacío si learn_question está vacío.' }
   },
-  required: ['reply', 'handoff', 'handoff_reason', 'ignore', 'send_cbu', 'unknown', 'money_claim', 'learn_question', 'learn_answer'],
+  required: ['reply', 'handoff', 'handoff_reason', 'ignore', 'send_cbu', 'unknown', 'clarify', 'money_claim', 'learn_question', 'learn_answer'],
   additionalProperties: false
 };
 
@@ -117,6 +118,17 @@ function stablePrompt() {
     '- Juego problemático (no puede parar, perdió plata que necesitaba, está mal) o parece menor de edad: no lo invites a cargar.',
     '- Con handoff, tu "reply" es una frase corta y natural del tipo "Dame un momento que lo reviso" (sin prometer plazos ni montos).',
     '  Nunca digas "te paso con un agente" ni "te derivo".',
+    '',
+    'CUANDO NO SE ENTIENDE QUÉ PIDE ("clarify": true)',
+    '- El mensaje es muy corto o viene sin contexto (una palabra suelta como "bono", "retiro", "ayuda", "consulta", "una pregunta")',
+    '  y ni con la charla anterior se sabe qué necesita: hacé lo que haría una persona del equipo — preguntale. Una sola pregunta',
+    '  corta y amable sobre ESE tema ("¡Hola! ¿Qué necesitás saber sobre el bono?"), con "clarify": true, "unknown": false,',
+    '  "handoff": false. No expliques nada todavía, no des datos, no ofrezcas nada: solo preguntá.',
+    '- Cuando conteste, ya tenés contexto: respondé con DATOS DEL SERVICIO (y lo aprendido del equipo), mandá el CBU si pide cargar,',
+    '  o "unknown" / "handoff" si corresponde, como siempre.',
+    '- Preguntá UNA sola vez: si tu último mensaje en la charla ya fue una pregunta de este tipo y sigue sin entenderse, "unknown".',
+    '- No es para un reclamo, un problema de plata ni alguien enojado (eso es "handoff"), ni para cuando SÍ se entiende qué pregunta',
+    '  pero no sabés la respuesta (eso es "unknown").',
     '',
     'CUANDO NO SABÉS ("unknown": true)',
     '- Es una consulta normal (no un reclamo ni un problema de plata) y la respuesta no está con seguridad en los datos de abajo ni en',
@@ -822,7 +834,7 @@ async function generateReply(p) {
   try { out = JSON.parse(textBlock.text); } catch (_) { return { ok: false, error: 'respuesta no es JSON', usage: d.usage || null, model: d.model || body.model }; }
   let handoff = out.handoff === true;
   const sendCbu = out.send_cbu === true && !handoff;
-  const unknown = out.unknown === true && !handoff && !sendCbu;
+  let unknown = out.unknown === true && !handoff && !sendCbu;
   let ignore = out.ignore === true && !handoff && !sendCbu && !unknown;
   let handoffReason0 = '';
   // #260t "Fuera de tema" no es para un "gracias", un "?" ni un cliente enojado (en modo responder lo dejaba 12 h sin respuesta).
@@ -871,10 +883,18 @@ async function generateReply(p) {
     else { reply = ''; handoff = true; handoffReason = handoffReason || `La respuesta de la IA afirmaba o prometía algo sobre la plata del cliente sin un dato que lo respalde (no se envió; lo vio: ${moneyBy}).`; }
   }
   const _sumUsage = (a, b) => (a && b) ? Object.assign({}, a, { input_tokens: (a.input_tokens || 0) + (b.input_tokens || 0), output_tokens: (a.output_tokens || 0) + (b.output_tokens || 0) }) : (a || b || null);
-  const learnQ = (!handoff && !ignore && !unknown && !sendCbu) ? String(out.learn_question || '').trim().slice(0, 300) : '';
+  // #260z23 (owner 29/12) "bono" suelto ⇒ pregunta qué necesita, como haría una persona. Tiene que SER una pregunta corta, sin nada de
+  // plata, y una sola vez: si lo último que se le escribió ya era una pregunta y sigue sin entenderse, lo ve una persona.
+  let asks = out.clarify === true && !!reply && !handoff && !ignore && !unknown && !sendCbu;
+  if (asks) {
+    const prev = [...msgs].reverse().find((m) => m && m.role === 'assistant');
+    const again = !!prev && /\?\s*[^a-z0-9]*$/i.test(String(prev.content || '').trim());
+    if (flagged || moneyBy || again || reply.length > 220 || !/\?/.test(reply)) { asks = false; unknown = true; }
+  }
+  const learnQ = (!handoff && !ignore && !unknown && !sendCbu && !asks) ? String(out.learn_question || '').trim().slice(0, 300) : '';
   let learnA = learnQ ? stripAgentVocative(String(out.learn_answer || '').trim().slice(0, 800), p.agentName) : '';
   if (!learnIsSafe(learnQ, learnA)) learnA = '';
-  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, moneyDato, moneyMin, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
+  return { ok: true, reply: (unknown || sendCbu) ? '' : reply, handoff, ignore, sendCbu, unknown, asks, handoffReason, learnQuestion: learnA ? learnQ : '', learnAnswer: learnA, moneyBy, moneyDato, moneyMin, topic, usage: _sumUsage(d.usage || null, usage2), model: d.model || body.model };
 }
 
 // ── #260c APROBACIÓN AUTOMÁTICA: la IA revisa una respuesta de un agente antes de darla por buena (nadie más la mira) ──

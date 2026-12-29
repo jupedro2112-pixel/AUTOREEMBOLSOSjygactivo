@@ -9737,7 +9737,9 @@ async function _sbRun(userId, username, messageId) {
   // #260z17 `alt`: la frase de plata del CÓDIGO no puede "dominarse" por respuesta igual (monto y tiempo cambian siempre): sale sola
   // si el control de tema dijo "yes" Y ya demostró contra los agentes que acierta (`topicTrusted`). Con `alt` no frena la foto
   // reciente (el dato exige una carga acreditada DESPUÉS de esa foto), sí un retiro abierto o un comprobante sin resolver.
-  const soloCheck = async (kind, draft, alt) => {
+  // #260z23 `ask`: la pregunta para entender qué necesita ("bono" suelto) no dice nada ni da datos: sale sola sin haberla "dominado",
+  // con los mismos frenos de siempre, y nunca cierra el chat.
+  const soloCheck = async (kind, draft, alt, ask) => {
     try {
       if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || assist || soft || complaint || uf.blocked || (alt ? (uf.payoutOpen || uf.pendingReceipts > 0 || (uf.recentImage && !(uf.money && uf.money.afterImage))) : sugMoney)) return null;
       // #260z19 la confianza se decide con los casos FRESCOS (no con los leídos al empezar): si la memoria tiene más de 3 min se
@@ -9748,7 +9750,7 @@ async function _sbRun(userId, username, messageId) {
       }
       const _cs = await _sbCases();
       if (alt && _sbCasesCache.at !== 0 && Date.now() - _sbCasesOkAt <= 5 * 60000) alt2 = supportBot.topicTrusted(_cs); // con los casos que devuelve la lectura, nunca con una invalidada
-      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null); if (!m) return null;
+      const m = supportBot.mastered(text, _cs, kind, draft) || ((alt2 && !supportBot.markedBad(text, _cs, draft)) ? Object.assign({}, alt2) : null) || ((ask === true && !alt && !supportBot.markedBad(text, _cs, draft)) ? { accepted: 0, ask: true } : null); if (!m) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
       if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
@@ -9761,11 +9763,13 @@ async function _sbRun(userId, username, messageId) {
       // …ni si quedó una pregunta anterior suya esperando a un agente (una sugerencia abierta o vencida).
       m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))))
         || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - 30 * 60000) }, sugStatus: { $in: ['open', 'stale'] }, agentAnswer: '' })); // solo lo de la última media hora
-      if (m.topic) m.keepOpen = true; // una respuesta de plata sola nunca cierra el chat
+      if (m.topic || m.ask) m.keepOpen = true; // una respuesta de plata sola nunca cierra el chat; una pregunta al cliente tampoco
       return m;
     } catch (_) { return null; }
   };
-  const soloNote = (m, what) => _emitAdminOnlyChatNote(userId, username, m.topic
+  const soloNote = (m, what) => _emitAdminOnlyChatNote(userId, username, m.ask
+    ? '🤖 La IA le preguntó SOLA al cliente qué necesita (su mensaje no alcanzaba para entenderlo). No le dio ningún dato. Si estuvo mal, marcala con 👎.'
+    : m.topic
     ? `🤖 La IA contestó SOLA con un dato real de plata (${what}): el control acertó las últimas ${m.accepted} veces contra los agentes. Si estuvo mal, marcala con 👎.`
     : `🤖 La IA contestó SOLA (${what}): este tipo de pregunta ya la domina — los agentes aceptaron ${m.accepted} respuestas iguales sin cambiarlas.`).catch(() => {});
   const endAssist = (draft, why, extra) => end('complaint', Object.assign({ reason: 'reclamo / plata' + (why ? ': ' + String(why).slice(0, 200) : ''), draft: draft || '(pasa a una persona)', sugText: draft || '' }, extra || {}), { complaints: 1, handoffs: 1 });
@@ -9851,12 +9855,13 @@ async function _sbRun(userId, username, messageId) {
     await _sbHandoff(userId, username, 'la IA iba a dar una respuesta que un agente marcó como incorrecta (aprende de tu respuesta)', cfg, msg, '', { silent: true });
     return end('unknown', { draft: r.reply, reason: 'respuesta marcada como incorrecta por un agente' }, { unknown: 1, handoffs: 1 });
   }
-  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx });
+  if (reply) sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', close: cfg.closeOnReply && !soft && !stateEx && !r.asks });
   else {
     // #260z17 frase de plata del código + dato real + el control dijo "yes" ⇒ puede salir sola si el control ya se ganó la confianza
     // …y el dato es FRESCO (30 min): una carga de hace horas no contesta sola una pregunta de ahora (puede ser otra transferencia)
     const _alt = (r.moneyDato && r.topic === 'yes' && (r.moneyBy === 'ia' || r.moneyBy === 'texto') && r.moneyMin != null && Number(r.moneyMin) <= 30) ? supportBot.topicTrusted(casesAll) : null;
-    let m = await soloCheck('ai', r.reply, _alt);
+    if (r.asks) sugCloseOk = false; // #260z23: al aceptar una pregunta al cliente el chat no se cierra (falta su respuesta)
+    let m = await soloCheck('ai', r.reply, _alt, r.asks === true && !r.moneyDato && !r.moneyBy);
     if (m && r.moneyDato && !m.topic) m = null; // (auditoría #260z20) la frase de plata sale sola SOLO por el camino del control (dato fresco + confianza), nunca por "respuesta repetida"
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente

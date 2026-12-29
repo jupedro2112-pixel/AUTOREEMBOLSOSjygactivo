@@ -110,7 +110,8 @@ const aiResp = (o, extra) => ({ data: Object.assign({ stop_reason: 'end_turn', m
   t('#260z23 mensaje sin contexto ⇒ la IA pregunta qué necesita (sale la pregunta, marcada, y no se aprende como respuesta)', gr.ok && gr.asks === true && gr.reply === _Q && !gr.unknown && !gr.handoff && !gr.learnQuestion);
   ax.next = aiResp({ reply: 'El bono es del 50% con tu carga.', clarify: true });
   gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] bono' }] });
-  t('#260z23c la IA solo DECIDE preguntar: lo que sale es la frase del código, nunca su texto', gr.ok && gr.asks === true && gr.reply === _Q && !/50/.test(gr.reply));
+  t('#260z23d "clarify" con un texto que no trae ninguna pregunta (la IA se equivocó de casilla) ⇒ no es pregunta: sigue como respuesta común', gr.ok && !gr.asks && !gr.unknown && /50%/.test(gr.reply));
+  t('#260z23d el 👎 no cuenta los saludos: "hola bono" marcado frena "bono"; un "hola" marcado frena solo "hola", no "hola retiro"', sb.askMarkedBad('bono', [{ ask: true, sugStatus: 'corrected', question: 'hola bono' }]) && sb.askMarkedBad('Hola', [{ ask: true, sugStatus: 'corrected', question: 'hola' }]) && !sb.askMarkedBad('hola retiro', [{ ask: true, sugStatus: 'corrected', question: 'hola' }]) && !sb.askMarkedBad('bono', [{ ask: true, sugStatus: 'corrected', question: '?' }]));
   ax.next = aiResp({ reply: _Q, clarify: true });
   gr = await sb.generateReply({ facts: {}, user: {}, history: [{ role: 'user', text: '[cliente] hola' }, { role: 'assistant', text: '¿En qué te ayudo?' }, { role: 'user', text: '[cliente] bono' }] });
   t('#260z23 pregunta UNA sola vez: si lo último que se le escribió ya era una pregunta ⇒ persona', gr.ok && !gr.asks && gr.unknown === true && gr.reply === '');

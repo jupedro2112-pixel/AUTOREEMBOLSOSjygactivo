@@ -600,8 +600,10 @@ function askTemplate(clientText) {
 function isPlainAsk(text) { const q = String(text || '').trim(); return q === ASK_GENERIC || ASK_TOPICS.some((x) => q === `¡Hola! ¿Qué necesitás saber sobre ${x[1]}?`); }
 /** ¿Un agente marcó 👎 una pregunta nuestra para este mismo mensaje? (todas las palabras del marcado están en el de ahora; "bonos" = "bono") */
 function askMarkedBad(clientText, cases) {
-  const w = (t) => _askPlain(t).split(' ').filter(Boolean).map((x) => x.length > 3 ? x.replace(/s$/, '') : x), now = new Set(w(clientText));
-  return (cases || []).some((c) => { if (!c || c.ask !== true || c.sugStatus !== 'corrected') return false; const q = w(c.question); return q.length > 0 && q.every((x) => now.has(x)); });
+  // los saludos no cuentan en ninguno de los dos lados; si lo marcado era SOLO un saludo, frena solo ese mismo mensaje
+  const G = /^(hola+|buenas?|buenos?|buen|dias?|tardes?|noches?)$/, all = (t) => _askPlain(t).split(' ').filter(Boolean).map((x) => x.length > 3 ? x.replace(/s$/, '') : x);
+  const w = (t) => all(t).filter((x) => !G.test(x)), now = new Set(w(clientText)), nowAll = all(clientText).join(' ');
+  return (cases || []).some((c) => { if (!c || c.ask !== true || c.sugStatus !== 'corrected') return false; const q = w(c.question); return q.length ? q.every((x) => now.has(x)) : (!!nowAll && all(c.question).join(' ') === nowAll); });
 }
 async function judgeTopic(p) {
   const apiKey = getApiKey(); if (!apiKey) return { ok: false, same: 'unsure' };
@@ -904,7 +906,7 @@ async function generateReply(p) {
   // #260z23 (owner 29/12) "bono" suelto ⇒ pregunta qué necesita, como haría una persona. Tiene que SER una pregunta corta, sin nada de
   // plata, y una sola vez: si lo último que se le escribió ya era una pregunta y sigue sin entenderse, lo ve una persona.
   // (auditoría #260z23c) la IA solo DECIDE que hay que preguntar; el texto que sale es el del código (`askTemplate`), nunca el suyo.
-  let asks = out.clarify === true && !!reply && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && (out.money_claim == null || out.money_claim === 'none');
+  let asks = out.clarify === true && !!reply && /\?/.test(reply) && !handoff && !ignore && !unknown && !sendCbu && !flagged && !moneyBy && (out.money_claim == null || out.money_claim === 'none');
   if (asks) {
     // una sola vez: si lo último que se le escribió (el bot o un agente; los avisos automáticos no cuentan) ya traía una pregunta ⇒ persona
     const hs = (p.history || []).filter((h) => h && String(h.text || '').trim() && !/^\[aviso autom/.test(String(h.text).trim()));

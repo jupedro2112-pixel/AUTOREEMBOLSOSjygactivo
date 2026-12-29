@@ -2009,6 +2009,8 @@ control cada vez que se arma la frase de plata (`_mset(r)` en `_sbRun`). En PROP
 = lo que hizo el agente; `topicExamples(casos)` ⇒ `<casos_reales>` del prompt; `topicScore(casos)` ⇒ `GET /api/admin/support-bot`
 `.topic` ⇒ línea "🎯 Respuestas de plata" del panel. No cambia cuándo algo sale solo.
 
+**#260z23 — si no entiende, pregunta.** Ante un mensaje sin contexto ("bono" suelto) la IA puede marcar `clarify`. `generateReply` devuelve `asks` y REEMPLAZA su texto por una frase del código (`askTemplate`: tema de una lista fija o la genérica); `isPlainAsk` = es exactamente una de esas frases. Una sola vez: si lo último que le escribió el bot o un agente traía una pregunta ⇒ `unknown` (persona). En `_sbRun` la pregunta nunca cierra el chat; con la tilde `autoSolo` sale sola sin `mastered` (`soloCheck(..., ask)`) con todos sus frenos; la fila queda con `SupportBotLog.ask`, la respuesta del cliente no la cuenta como queja, y una fila `ask` + `corrected` (👎 o corrección del agente) frena la pregunta para ese mensaje en los dos modos (`askMarkedBad`, sin contar saludos).
+
 **#260z4.** Freno de plata de `generateReply`: `flagged` = `money_claim` (deposit / payout / both) ∨ `replyPromises` ∨ `statesMoney`
 ∨ `judgeMoney` (solo con `p.judgeMoney` y contexto de plata). Con `flagged`: `backedInfo` (usa `moneyBacking`) ⇒ `reply =
 moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.

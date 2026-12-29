@@ -9357,24 +9357,28 @@ async function _sbLearnSave({ question, answer, source, agent, context, sensitiv
 // cualquier cliente y pasa el cinturón `autoBeltOk`, queda aprobada con `auto:true`. Una aprobada SOLA nunca sale literal al cliente:
 // es referencia para la IA (`pickExamples`), que arma la respuesta con sus reglas de siempre. Turno entre instancias: `autoChecked`.
 // #260z26 (owner 29/12) Lo YA aprobado se vuelve a revisar solo, de a poco (8 por pasada): una respuesta de agente que no contesta
-// la pregunta ("¿por qué no tengo reembolso?" → "perfecto, que disfrute su beneficio") deja de usarse. No borra nada: vuelve a
-// pendiente sin reintento automático. No toca lo cargado a mano ni lo `sensitive`. Con la tilde `autoApprove`.
+// la pregunta ("¿por qué no tengo reembolso?" → "perfecto, que disfrute su beneficio") deja de usarse: vuelve a pendiente (como
+// toda pendiente ya revisada, la limpieza de la cola la puede borrar más adelante). No toca lo aprobado por una persona, lo cargado
+// a mano ni lo `sensitive`. Con la tilde `autoApprove`.
 async function _sbLearnedRecheck() {
   try {
     const cfg = await _sbCfg();
     if (cfg.autoApprove !== true || !supportBot.isAvailable() || Date.now() < _sbAiDownUntil) return 0;
     let st = null; try { st = await SupportBotStat.findOne({ day: _artDateKey() }).select('aiCalls').lean(); } catch (_) {}
     if (((st && st.aiCalls) || 0) >= cfg.dailyAiMax * 0.6) return 0;
-    const rows = await SupportBotLearned.find({ status: 'approved', source: 'agent', sensitive: { $ne: true }, recheckedAt: null }).sort({ updatedAt: 1 }).limit(8).select('id question answer').lean();
+    // (auditoría) solo lo que aprobó la revisión AUTOMÁTICA (`auto: true`; lo que aprobó una persona no se toca) y con más de 3 días
+    // de aprobado (no es un segundo examen de lo recién aprendido).
+    const rows = await SupportBotLearned.find({ status: 'approved', auto: true, source: 'agent', sensitive: { $ne: true }, recheckedAt: null, reviewedAt: { $lt: new Date(Date.now() - 3 * 24 * 3600 * 1000) } }).sort({ updatedAt: 1 }).limit(8).select('id question answer').lean();
     let out = 0; const facts = rows.length ? await _sbFacts(cfg) : null;
     for (const it of rows) {
-      const c = await SupportBotLearned.updateOne({ id: it.id, status: 'approved', recheckedAt: null }, { $set: { recheckedAt: new Date() } }); // turno entre instancias
+      const c = await SupportBotLearned.updateOne({ id: it.id, status: 'approved', auto: true, recheckedAt: null }, { $set: { recheckedAt: new Date() } }); // turno entre instancias
       if (!c || !(c.modifiedCount || c.nModified)) continue;
       const r = await supportBot.judgeLearned({ question: it.question, answer: it.answer, facts, context: [], model: cfg.model });
       if (r.usage) { _sbCost(r); _sbStat({ judgeCalls: 1 }); }
       if (!r.ok) { if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; await SupportBotLearned.updateOne({ id: it.id }, { $set: { recheckedAt: null } }); break; } // la IA no opinó: se reintenta otro día
       if (r.approve) continue;
-      const u = await SupportBotLearned.updateOne({ id: it.id, status: 'approved', answer: it.answer }, { $set: { status: 'pending', auto: false, autoChecked: true, autoTries: SB_AUTO_TRIES, autoNote: 'Revisión de lo aprobado: ya no se usa — ' + String(r.reason || 'no contesta la pregunta').slice(0, 200) } });
+      // queda con UN intento libre: la próxima respuesta de un agente a esa pregunta (con su charla) se revisa de nuevo
+      const u = await SupportBotLearned.updateOne({ id: it.id, status: 'approved', auto: true, answer: it.answer }, { $set: { status: 'pending', auto: false, autoChecked: true, autoTries: Math.max(0, SB_AUTO_TRIES - 1), autoNote: 'Revisión de lo aprobado: ya no se usa — ' + String(r.reason || 'no contesta la pregunta').slice(0, 200) } });
       if (u && (u.modifiedCount || u.nModified)) out++;
     }
     if (out) { _sbLearnedCache = { at: 0, v: null }; logger.info(`[support-bot] revisión de lo aprobado: ${out} respuesta(s) dejaron de usarse`); }
@@ -9937,6 +9941,8 @@ async function _sbRun(userId, username, messageId) {
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
+    // (auditoría #260z26) con algo pendiente, además tiene que RESOLVER sola: nada de "ya lo estamos viendo" con el comprobante esperando
+    if (m && m.pend) { const jv = await supportBot.judgeSolves({ reply: r.reply, clientText: text, model: cfg.model }); _sbStat({ aiCalls: 1 }); if (!jv.ok || jv.solves !== 'yes') m = null; }
     if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen, keepClock: m.pend === true }); if (sent) soloNote(m, m.pend ? 'respondió una consulta de información; OJO: tiene un comprobante o un retiro pendiente, eso lo sigue viendo una persona' : 'respondió la consulta'); }
   }
   return end('ai', Object.assign({ draft: r.reply, sent }, _mset(r), r.asks ? { ask: true } : {}), Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));

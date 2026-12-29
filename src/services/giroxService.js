@@ -1397,14 +1397,22 @@ async function creditGift(username, amount, opts = {}) {
       // anterior (le debitó el resto): se avisa para apagar el modo y reponerle a mano lo que perdió.
       if (stack && !r.duplicate) {
         r.stackedOn = stack.old;
-        const after = r.data && Number(r.data.user_balance_after);
-        if (Number.isFinite(after) && Number.isFinite(stack.balBefore)) {
-          const gained = Math.round((after - stack.balBefore) * 100) / 100;
-          logger.info(`[girox] suma de bonos de ${username}: saldo $${stack.balBefore} → $${after} (subió $${gained}; esperado $${amt})`);
-          if (gained < amt - Math.max(100, stack.old * 0.5)) {
-            logger.error(`[girox] ⚠️ SUMA DE BONOS ANÓMALA de ${username}: el saldo subió $${gained} y el regalo era $${amt} (bono anterior $${stack.old}) — 1girox habría pisado el bono anterior`);
-            try { if (_mergeAnomalyHook) _mergeAnomalyHook({ kind: 'stack', username, gift: amt, old: stack.old, total: amt, balBefore: stack.balBefore, balAfter: after, gained, reference }); } catch (_) {}
-          }
+        // (auditoría #264b) Se mira primero el BONO BLOQUEADO que devuelve la plataforma (no depende de lo que el jugador apueste
+        // en el medio): tiene que quedar ~viejo + regalo. Sin ese dato, el saldo. Sin ninguno de los dos no se puede comprobar:
+        // también se apaga (no se sigue a ciegas con plata).
+        const after = r.data && r.data.user_balance_after != null ? Number(r.data.user_balance_after) : NaN;
+        const bd = r.data && r.data.wagering && r.data.wagering.breakdown;
+        const lockedAfter = bd && bd.bonus_locked != null ? Number(bd.bonus_locked) : NaN;
+        const hasBal = Number.isFinite(after) && Number.isFinite(stack.balBefore);
+        const gained = hasBal ? Math.round((after - stack.balBefore) * 100) / 100 : null;
+        let bad = null;
+        if (Number.isFinite(lockedAfter)) { if (lockedAfter < amt + stack.old * 0.5) bad = 'locked'; }
+        else if (hasBal) { if (gained < amt - Math.max(100, stack.old * 0.5)) bad = 'balance'; }
+        else bad = 'unverified';
+        logger.info(`[girox] suma de bonos de ${username}: bono bloqueado después $${Number.isFinite(lockedAfter) ? lockedAfter : '?'} (esperado ~$${Math.round((stack.old + amt) * 100) / 100}); saldo $${stack.balBefore} → $${hasBal ? after : '?'}`);
+        if (bad) {
+          logger.error(`[girox] ⚠️ SUMA DE BONOS ${bad === 'unverified' ? 'SIN COMPROBAR' : 'ANÓMALA'} de ${username}: regalo $${amt}, bono anterior $${stack.old}, bloqueado después $${Number.isFinite(lockedAfter) ? lockedAfter : '?'}, saldo subió $${gained == null ? '?' : gained}`);
+          try { if (_mergeAnomalyHook) _mergeAnomalyHook({ kind: 'stack', unverified: bad === 'unverified', username, gift: amt, old: stack.old, total: amt, balBefore: stack.balBefore, balAfter: hasBal ? after : null, gained, lockedAfter: Number.isFinite(lockedAfter) ? lockedAfter : null, reference }); } catch (_) {}
         }
       }
       if (merge && !r.duplicate) {

@@ -964,6 +964,9 @@ mudados ni al motor de mudanza (que necesita la vieja para pasar saldos).
 Solo jugaygana.io; en la vieja no hay rollover.
 
 ### 10.3e Regalo con rollover a un jugador que ya tiene un bono activo (#222, réplica #236–#239 de CARGASGIROXactivo)
+
+> **#264 (2026-12-29) — modo `stack` ("SUMAR").** El soporte de jugaygana.io informó que un bono nuevo ya no pisa al activo: se suma. Con `fallback:'stack'`, `creditGift` otorga el bono SOLO por el regalo. Control posterior: `wagering.breakdown.bonus_locked` de la respuesta tiene que quedar ~viejo + regalo (si falta, se mira el saldo; si faltan los dos, no se pudo comprobar); ante anomalía el hook pasa a `deposit` y avisa por Telegram (`kind:'stack'`). No es el modo de fábrica. En el panel de producción `merge` se había apagado sola el 04/12/2026 (la plataforma ya no debitaba el bono anterior): con la plataforma sumando, `merge` paga de más el bono anterior. El panel solo manda `fallback` si el radio cambió.
+
 Otorgar un bono con rollover a quien ya tiene uno PISA el anterior. `girox.creditGift` (por donde pasa todo regalo de un `partner`) decide
 según `Config['bonusRolloverGlobal'].fallback` (`girox.setGiftFallbackResolver`; radios en COMANDOS → 🔒 Rollover de regalos y bonos,
 `GET/POST /api/admin/gift-rollover` devuelven/aceptan `fallback`):

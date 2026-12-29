@@ -6501,6 +6501,7 @@ function _giftRolloverRender(j) {
     // #222: qué hacer si el jugador ya tiene un bono activo (unificar / bono sin rollover / depósito)
     const fb = (j.fallback === 'deposit' || j.fallback === 'bonus0' || j.fallback === 'stack') ? j.fallback : 'merge';
     document.querySelectorAll('input[name="giftFallback"]').forEach(function (el) { el.checked = el.value === fb; });
+    window._giftFbLoaded = { fb: fb, warn: !!j.mergeOffAt }; // #264b: el modo solo se manda si lo cambiaron (o para dar por visto el aviso)
     const warn = document.getElementById('giftFallbackWarn');
     if (warn) {
         warn.style.display = j.mergeOffAt ? '' : 'none';
@@ -6523,7 +6524,7 @@ async function saveGiftRollover() {
     try {
         const flows = {};
         document.querySelectorAll('[data-gift-roll]').forEach((el) => { flows[el.getAttribute('data-gift-roll')] = Number(el.value); });
-        const r = await authFetch('/api/admin/gift-rollover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flows, fallback: ((document.querySelector('input[name="giftFallback"]:checked') || {}).value) || 'merge' }) });
+        const r = await authFetch('/api/admin/gift-rollover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ flows }, (function () { const v = (document.querySelector('input[name="giftFallback"]:checked') || {}).value, l = window._giftFbLoaded || {}; return (v && (v !== l.fb || l.warn)) ? { fallback: v } : {}; })())) });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(j.error || 'No se pudo guardar');
         _giftRolloverRender(j);

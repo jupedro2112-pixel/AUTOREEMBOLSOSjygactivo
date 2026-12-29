@@ -19,7 +19,7 @@ Module._load = function (req, parent, ...rest) {
       if (m === 'post' && /\/bonus$/.test(p)) {
         if (state.bonusFail && data.multiplier > 0) { const e = new Error('422'); e.response = { status: 422, data: { error: { code: state.bonusFail, message: 'x' }, code: state.bonusFail } }; throw e; }
         // saldo antes = 1000. Con multiplier > 0, 1girox debita el resto del bono viejo y acredita el nuevo.
-        const after = data.multiplier > 0 ? 1000 - (state.noDebit ? 0 : state.bonusLocked) + data.amount : 1000 + data.amount;
+        const after = data.multiplier > 0 ? 1000 - ((state.noDebit || state.adds) ? 0 : state.bonusLocked) + data.amount : 1000 + data.amount; // `adds`: la plataforma SUMA (#264)
         if (state.dup) return { status: 200, data: { duplicate: true, balance: 1000, operation: { ledger_id: 70, reference: data.reference, type: 'bonus' } } };
         return { status: 200, data: { balance: after, operation: { ledger_id: 77, reference: data.reference, type: 'bonus' } } };
       }
@@ -37,7 +37,7 @@ girox.setGiftFallbackResolver(async () => mode);
 const anomalies = [];
 girox.setGiftMergeAnomalyHook((a) => anomalies.push(a));
 const posts = () => calls.filter((c) => c.m === 'post').map((c) => c.p.split('/').pop() + (c.data.multiplier != null ? ':x' + c.data.multiplier : ''));
-const reset = (o) => { calls.length = 0; anomalies.length = 0; Object.assign(state, { dup: false, bonusLocked: 0, bonusFail: null, claimable: 0, noDebit: false }, o || {}); };
+const reset = (o) => { calls.length = 0; anomalies.length = 0; Object.assign(state, { dup: false, bonusLocked: 0, bonusFail: null, claimable: 0, noDebit: false, adds: false }, o || {}); };
 
 (async () => {
   let n = 0; const ok = (t) => { n++; console.log('  ✅ ' + t); };
@@ -83,6 +83,31 @@ const reset = (o) => { calls.length = 0; anomalies.length = 0; Object.assign(sta
   r = await girox.creditUserBalance('jug', 1000, 'vip-rf-2e', { giftFlow: 'refund' });
   assert.deepStrictEqual(posts(), ['bonus:x3']); assert.strictEqual(calls.filter((c) => c.m === 'post')[0].data.amount, 1000); assert.strictEqual(r.mergedOld, undefined);
   ok('resto de bono mínimo (hasta $50): bono normal, como siempre');
+
+  reset({ bonusLocked: 5000, adds: true }); mode = 'stack';
+  r = await girox.creditUserBalance('jug', 1000, 'vip-rf-s1', { giftFlow: 'refund' });
+  assert.deepStrictEqual(posts(), ['bonus:x3']); assert.strictEqual(calls.filter((c) => c.m === 'post')[0].data.amount, 1000); assert.strictEqual(r.mergedOld, undefined); assert.strictEqual(r.stackedOn, 5000); assert.strictEqual(anomalies.length, 0);
+  ok('#264 modo SUMAR con bono activo: el bono sale SOLO por el regalo (no viejo + regalo) y no hay aviso');
+
+  reset({ bonusLocked: 5000 }); mode = 'stack'; // la plataforma PISA el anterior (comportamiento viejo)
+  r = await girox.creditUserBalance('jug', 1000, 'vip-rf-s2', { giftFlow: 'refund' });
+  assert.ok(r.success); assert.strictEqual(anomalies.length, 1); assert.strictEqual(anomalies[0].kind, 'stack'); assert.strictEqual(anomalies[0].gained, -4000); assert.strictEqual(anomalies[0].old, 5000);
+  ok('#264 control: si la plataforma pisó el bono anterior (el saldo sube de menos) → avisa para apagar SUMAR');
+
+  reset({ bonusLocked: 5000, claimable: 300, adds: true }); mode = 'stack';
+  r = await girox.creditUserBalance('jug', 1000, 'vip-rf-s3', { giftFlow: 'refund' });
+  assert.deepStrictEqual(posts(), ['deposit:x3']);
+  ok('#264 SUMAR con un bono cumplido sin reclamar: no se suma → depósito con rollover');
+
+  reset({ bonusLocked: 5000, adds: true, dup: true }); mode = 'stack';
+  r = await girox.creditUserBalance('jug', 1000, 'vip-rf-s4', { giftFlow: 'refund' });
+  assert.ok(r.success); assert.strictEqual(anomalies.length, 0); assert.strictEqual(r.stackedOn, undefined);
+  ok('#264 SUMAR: un reintento duplicado no dispara el control');
+
+  reset({ bonusLocked: 5000, adds: true }); mode = undefined;
+  r = await girox.creditUserBalance('jug', 1000, 'vip-rf-s5', { giftFlow: 'refund' });
+  assert.strictEqual(anomalies.length, 1); assert.strictEqual(anomalies[0].kind, undefined); assert.strictEqual(anomalies[0].gained, 6000);
+  ok('#264 si la plataforma ya SUMA y seguimos en UNIFICAR, el control de siempre lo detecta (paga de más una vez y se apaga)');
 
   reset({ bonusLocked: 5000 }); mode = 'bonus0';
   r = await girox.creditUserBalance('jug', 1000, 'vip-rf-2f', { giftFlow: 'refund' });

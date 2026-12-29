@@ -200,7 +200,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   Sin flujo cae al rollover global. Plata del cliente (devolución, comisión) sigue con `ignoreGlobalRollover:true`.
 - **Regalo a un jugador con bono activo = UNIFICAR (#222, réplica #236–#239 de CARGASGIROXactivo; solo jugaygana.io):** con rollover > 0,
   `girox.creditGift` otorga un bono por `bonus_locked + regalo` (`result.mergedOld` / `mergedTotal`); modo en
-  `Config['bonusRolloverGlobal'].fallback` (`merge` | `deposit` | `bonus0`, COMANDOS → Rollover de regalos y bonos). **Nunca usar
+  `Config['bonusRolloverGlobal'].fallback` (`merge` | `deposit` | `bonus0` | `stack`, COMANDOS → Rollover de regalos y bonos). **#264:** `stack` = SUMAR (la plataforma dice que desde el 20/12/2026 suma el bono nuevo al activo; sin comprobar): el bono sale solo por el regalo, con control de saldo que lo apaga si la plataforma pisó el anterior — no quitar ese control ni hacerlo el modo de fábrica sin que el owner lo confirme con un caso real; todo validador nuevo de `fallback` tiene que aceptar los cuatro valores (uno que no conozca `stack` lo convierte en `merge` = paga de más). **Nunca usar
   `mergedTotal` como monto del regalo** en la contabilidad local. Todo regalo nuevo guarda `..._giftMeta(result)` (o `_giftMetaFields`
   dentro de su `metadata`) y manda `opts.description` empezando por el TIPO en mayúsculas (`REEMBOLSO…`, `REGALO — …`, `BONO…`,
   `COMISIÓN…`, `DEVOLUCIÓN…`): ese texto solo viaja a jugaygana.io. Quien escriba `bonusRolloverGlobal` conserva `fallback`.

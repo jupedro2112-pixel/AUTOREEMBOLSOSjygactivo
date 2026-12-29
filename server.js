@@ -8997,17 +8997,21 @@ girox.setRolloverResolver(async () => { const g = await getGlobalBonusRollover()
 //   'deposit'         = depósito con rollover (lo de antes; figura como CARGA).
 //   'bonus0'          = bono SIN rollover (figura como Bono, pero ese regalo queda retirable).
 // Solo existe en jugaygana.io: un usuario de la JUGAYGANA vieja nunca pasa por acá. Detalle en giroxService (`_giftFallbackMode`).
-function _giftFallbackFromCfg(raw) { return raw && (raw.fallback === 'deposit' || raw.fallback === 'bonus0') ? raw.fallback : 'merge'; }
+//   'stack' (#264)    = SUMAR: el bono sale solo por el regalo y la plataforma lo suma al activo (lo que informó su soporte el 20 y
+//                       29/12/2026; sin verificar de nuestro lado ⇒ con control de saldo, se apaga sola si pisa el anterior).
+function _giftFallbackFromCfg(raw) { return raw && (raw.fallback === 'deposit' || raw.fallback === 'bonus0' || raw.fallback === 'stack') ? raw.fallback : 'merge'; }
 girox.setGiftFallbackResolver(async () => (await getGlobalBonusRollover()).fallback);
 // Si una unificación deja al jugador con MÁS de lo esperado (la plataforma no debitó el bono viejo), se apaga sola
 // (vuelve a 'deposit') y se avisa: es plata, no se sigue a ciegas.
 girox.setGiftMergeAnomalyHook(async (a) => {
   try {
     const raw = (await getConfig('bonusRolloverGlobal', null).catch(() => null)) || {};
-    const why = `el saldo de un jugador subió $${a.gained} con un regalo de $${a.gift} (bono anterior $${a.old})`;
+    const _stk = a.kind === 'stack';
+    const why = `${_stk ? '"Sumar" pisó el bono anterior: ' : ''}el saldo de un jugador subió $${a.gained} con un regalo de $${a.gift} (bono anterior $${a.old})`;
     const ok = await setConfig('bonusRolloverGlobal', Object.assign({}, raw, { enabled: raw.enabled !== false, x: raw.x != null ? raw.x : bonusRollover.BONUS_ROLLOVER_DEFAULT.x, fallback: 'deposit', mergeOffAt: new Date().toISOString(), mergeOffWhy: why, updatedBy: 'sistema', updatedAt: new Date() }));
     _grCache = null;
-    const msg = `🛑 UNIFICACIÓN DE BONOS ${ok ? 'APAGADA' : 'ANÓMALA (NO se pudo apagar: apagarla a mano)'} — ${a.username}: el saldo subió $${a.gained} y el regalo era $${a.gift} (bono anterior $${a.old}, ref ${a.reference || '-'}). jugaygana.io no habría debitado el bono viejo. Los regalos a jugadores con bono activo vuelven a salir por depósito con rollover hasta revisarlo (COMANDOS → Rollover de regalos y bonos).`;
+    const msg = _stk ? `🛑 SUMA DE BONOS ${ok ? 'APAGADA' : 'ANÓMALA (NO se pudo apagar: apagarla a mano)'} — ${a.username}: el saldo subió $${a.gained} y el regalo era $${a.gift} (tenía un bono activo de $${a.old}, ref ${a.reference || '-'}). jugaygana.io habría PISADO el bono anterior en vez de sumarlo: revisá a ese jugador y, si corresponde, reponele a mano lo que perdió. Los regalos a jugadores con bono activo vuelven a salir por depósito con rollover (COMANDOS → Rollover de regalos y bonos).`
+      : `🛑 UNIFICACIÓN DE BONOS ${ok ? 'APAGADA' : 'ANÓMALA (NO se pudo apagar: apagarla a mano)'} — ${a.username}: el saldo subió $${a.gained} y el regalo era $${a.gift} (bono anterior $${a.old}, ref ${a.reference || '-'}). jugaygana.io no habría debitado el bono viejo. Los regalos a jugadores con bono activo vuelven a salir por depósito con rollover hasta revisarlo (COMANDOS → Rollover de regalos y bonos).`;
     logger.error('[gift-merge] ' + msg);
     try { if (telegramAlert.isEnabled()) await telegramAlert.send(`🛑 <b>${telegramAlert.esc(_projectLabel())}</b>\n${telegramAlert.esc(msg)}`); } catch (_) {}
   } catch (e) { try { logger.error('[gift-merge] no se pudo apagar: ' + e.message); } catch (_) {} }
@@ -10662,14 +10666,14 @@ app.post('/api/admin/gift-rollover', authMiddleware, adminMiddleware, async (req
     }
     await setConfig('giftRollover', Object.assign(out, { updatedBy: req.user.username, updatedAt: new Date() }));
     // #222: qué hacer si el jugador ya tiene un bono activo (vive en Config['bonusRolloverGlobal'].fallback; se conserva el resto).
-    if (['merge', 'deposit', 'bonus0'].includes(req.body && req.body.fallback)) {
+    if (['merge', 'deposit', 'bonus0', 'stack'].includes(req.body && req.body.fallback)) {
       const rawG = (await getConfig('bonusRolloverGlobal', null).catch(() => null)) || {};
       if (_giftFallbackFromCfg(rawG) !== req.body.fallback || rawG.mergeOffAt) {
         const nextG = Object.assign({}, rawG, { enabled: rawG.enabled !== false, x: rawG.x != null ? rawG.x : bonusRollover.BONUS_ROLLOVER_DEFAULT.x, fallback: req.body.fallback, fallbackBy: req.user.username, fallbackAt: new Date() });
         delete nextG.mergeOffAt; delete nextG.mergeOffWhy; // guardar a mano = el aviso de "se apagó sola" ya fue visto
         await setConfig('bonusRolloverGlobal', nextG);
         _grCache = null;
-        logger.info(`[gift-rollover] ${req.user.username}: jugador con bono activo → ${req.body.fallback === 'deposit' ? 'depósito con rollover (Carga)' : req.body.fallback === 'bonus0' ? 'bono sin rollover' : 'unificar bonos'}`);
+        logger.info(`[gift-rollover] ${req.user.username}: jugador con bono activo → ${req.body.fallback === 'deposit' ? 'depósito con rollover (Carga)' : req.body.fallback === 'bonus0' ? 'bono sin rollover' : req.body.fallback === 'stack' ? 'sumar (la plataforma lo suma al activo)' : 'unificar bonos'}`);
       }
     }
     logger.info(`[gift-rollover] ${req.user.username} guardó ${JSON.stringify(out)}`);

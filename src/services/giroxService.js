@@ -465,10 +465,13 @@ function setRolloverResolver(fn) { _rolloverResolver = typeof fn === 'function' 
 //             TODO queda con rollover. Figura como BONO. Lo que no se pueda unificar va por depósito con rollover.
 //   'deposit' = depósito con rollover (lo de antes del #236) → en 1girox figura como CARGA y descuadra el cierre.
 //   'bonus0'  = bono SIN rollover (figura como Bono, pero ese regalo queda retirable).
+//   'stack'   = SUMAR (#264): se otorga el bono SOLO por el regalo y la plataforma lo suma al activo (según soporte de 1girox,
+//             20 y 29/12/2026: "los bonos nuevos se suman… no tenés que hacer nada especial"). NO verificado por nosotros: por eso
+//             lleva control de saldo y se apaga solo (→ 'deposit') si la plataforma pisó el bono anterior.
 let _giftFallbackResolver = null;
 function setGiftFallbackResolver(fn) { _giftFallbackResolver = typeof fn === 'function' ? fn : null; }
 async function _giftFallbackMode() {
-  try { const m = _giftFallbackResolver && (await _giftFallbackResolver()); return m === 'deposit' || m === 'bonus0' ? m : 'merge'; } catch (_) { return 'merge'; }
+  try { const m = _giftFallbackResolver && (await _giftFallbackResolver()); return m === 'deposit' || m === 'bonus0' || m === 'stack' ? m : 'merge'; } catch (_) { return 'merge'; }
 }
 // #237 Aviso a server.js si una unificación NO dio el saldo esperado (apaga 'merge' y alerta).
 let _mergeAnomalyHook = null;
@@ -1344,6 +1347,7 @@ async function creditGift(username, amount, opts = {}) {
 
   let why = null;
   let merge = null;   // #237 { old, total, balBefore } cuando se unifica con el bono activo
+  let stack = null;   // #264 { old, balBefore } cuando se SUMA al bono activo (modo 'stack')
   let bonusMax = 0;
   const fbMode = await _giftFallbackMode();
   try {
@@ -1369,7 +1373,8 @@ async function creditGift(username, amount, opts = {}) {
         const total = Math.round((amt + old) * 100) / 100;
         const activo = `el jugador ya tiene un bono activo (bloqueado $${info.bonusLocked || 0}, a reclamar $${info.claimableTotal || 0})`;
         // #237 UNIFICAR: solo con un bono BLOQUEADO y nada "a reclamar" (un bono ya cumplido no se toca).
-        if (fbMode !== 'merge') why = `${activo} — otorgar otro lo pisaría`;
+        if (fbMode === 'stack') { if ((Number(info.claimableTotal) || 0) > 0) why = `${activo} — tiene un bono cumplido sin reclamar: no se suma`; else stack = { old, balBefore: Number(info.balance) }; }
+        else if (fbMode !== 'merge') why = `${activo} — otorgar otro lo pisaría`;
         else if ((Number(info.claimableTotal) || 0) > 0) why = `${activo} — tiene un bono cumplido sin reclamar: no se unifica`;
         else if (bonusMax > 0 && total > bonusMax) why = `${activo} — unificado serían $${total}, más que el máximo de bono (${bonusMax})`;
         else merge = { old, total, balBefore: Number(info.balance) };
@@ -1381,12 +1386,27 @@ async function creditGift(username, amount, opts = {}) {
     // #237: unificando, el bono nuevo es por (resto del viejo + regalo); 1girox debita el resto del viejo al otorgarlo.
     const grant = merge ? merge.total : amt;
     const desc = merge ? `${description || 'Regalo'} (+ $${merge.old} del bono anterior, unificado)`.slice(0, 500) : description;
+    if (stack) logger.info(`[girox] regalo a ${username} $${amt} (x${roll}): se SUMA al bono activo de $${stack.old} (saldo antes $${stack.balBefore})`);
     if (merge) logger.info(`[girox] regalo a ${username} $${amt} (x${roll}): UNIFICA con el bono activo de $${merge.old} → bono nuevo de $${merge.total} (saldo antes $${merge.balBefore})`);
     const r = await creditUserBalance(username, grant, reference, { multiplier: roll, description: desc, ignoreGlobalRollover: true, _wagerChecked: true });
     if (r && r.success) {
       r.via = 'bonus'; r.claimRequired = true; r.rolloverApplied = roll;
       // Un `duplicate` (reintento de una reference ya acreditada) no movió nada AHORA: lo leído recién no dice cómo salió
       // la operación original → no se informa unificación (ni se controla el saldo).
+      // #264 Control del modo SUMAR: el saldo tiene que subir ~el regalo. Si subió bastante MENOS, la plataforma pisó el bono
+      // anterior (le debitó el resto): se avisa para apagar el modo y reponerle a mano lo que perdió.
+      if (stack && !r.duplicate) {
+        r.stackedOn = stack.old;
+        const after = r.data && Number(r.data.user_balance_after);
+        if (Number.isFinite(after) && Number.isFinite(stack.balBefore)) {
+          const gained = Math.round((after - stack.balBefore) * 100) / 100;
+          logger.info(`[girox] suma de bonos de ${username}: saldo $${stack.balBefore} → $${after} (subió $${gained}; esperado $${amt})`);
+          if (gained < amt - Math.max(100, stack.old * 0.5)) {
+            logger.error(`[girox] ⚠️ SUMA DE BONOS ANÓMALA de ${username}: el saldo subió $${gained} y el regalo era $${amt} (bono anterior $${stack.old}) — 1girox habría pisado el bono anterior`);
+            try { if (_mergeAnomalyHook) _mergeAnomalyHook({ kind: 'stack', username, gift: amt, old: stack.old, total: amt, balBefore: stack.balBefore, balAfter: after, gained, reference }); } catch (_) {}
+          }
+        }
+      }
       if (merge && !r.duplicate) {
         r.mergedOld = merge.old; r.mergedTotal = merge.total; r.giftAmount = amt;
         // Control: el saldo del jugador tiene que haber subido ~el regalo (no regalo + bono viejo).

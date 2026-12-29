@@ -6499,12 +6499,12 @@ function _giftRolloverRender(j) {
             + '<select data-gift-roll="' + escapeHtml(f.key) + '" style="padding:7px;border-radius:8px;border:1px solid #444;background:#111;color:' + (f.x > 0 ? '#66ff99' : '#fff') + ';">' + opts + '</select>' + note + '</div>';
     }).join('');
     // #222: qué hacer si el jugador ya tiene un bono activo (unificar / bono sin rollover / depósito)
-    const fb = (j.fallback === 'deposit' || j.fallback === 'bonus0') ? j.fallback : 'merge';
+    const fb = (j.fallback === 'deposit' || j.fallback === 'bonus0' || j.fallback === 'stack') ? j.fallback : 'merge';
     document.querySelectorAll('input[name="giftFallback"]').forEach(function (el) { el.checked = el.value === fb; });
     const warn = document.getElementById('giftFallbackWarn');
     if (warn) {
         warn.style.display = j.mergeOffAt ? '' : 'none';
-        warn.textContent = j.mergeOffAt ? '🛑 "Unificar" se APAGÓ SOLA el ' + fmtFechaHoraAR(j.mergeOffAt) + ' hs: ' + (j.mergeOffWhy || 'la plataforma no devolvió el saldo esperado') + '. Revisá ese caso antes de volver a elegirla.' : '';
+        warn.textContent = j.mergeOffAt ? '🛑 ' + (/^"Sumar"/.test(String(j.mergeOffWhy || '')) ? '"Sumar"' : '"Unificar"') + ' se APAGÓ SOLA el ' + fmtFechaHoraAR(j.mergeOffAt) + ' hs: ' + (j.mergeOffWhy || 'la plataforma no devolvió el saldo esperado') + '. Revisá ese caso antes de volver a elegirla.' : '';
     }
 }
 async function loadGiftRollover() {

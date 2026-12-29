@@ -433,6 +433,7 @@ vipcargas para autoreembolsos.com; el hermano vive en `VIPCARGASANTINOactivo`, e
   (`BankMovement.fromKey`) es la identidad real. Un flujo de bono automático nuevo
   ligado a una carga tiene que respetar `_findBankMultiAccount` /
   `_bankMultiAccountForUser` (si hay dup → sin bono automático, la carga entra igual).
+- **Multicuenta dormida (#265, owner 29/12):** si las otras cuentas del mismo titular no cargan hace más de 7 días y ninguna está bloqueada (`_bankDupDormant`), la que carga lleva los bonos automáticos — MENOS el de primera carga (`noFirst`: no quitarlo, o una cuenta nueva por semana cobra el 100% cada semana). Un bono automático nuevo ligado a la carga usa el mismo criterio (`_dupBank` / `_dupSoft`). No acortar los 7 días sin el owner. No renombrar `// ===== #265 MULTICUENTA DORMIDA` / su `fin`. Test: `node scripts/test-bank-dup-dormant.js`.
 - **Mensajes automáticos al usuario** son editables desde la sección COMANDOS
   (comandos `/sys_*`). Usar el helper `renderSystemCommand(name, fallback, vars)` para
   cualquier mensaje automático nuevo.

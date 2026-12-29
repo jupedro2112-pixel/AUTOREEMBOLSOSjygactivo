@@ -153,7 +153,7 @@ function reset(cfg) { state.cfg = cfg; state.platCfg = null; state.balance = nul
   const iDec = auto.indexOf('_generalBonusDecide('), iDep = auto.indexOf('plat.depositToUser(');
   t('auto: se decide ANTES de acreditar la carga', iDec > 0 && iDep > 0 && iDec < iDep);
   t('auto: multicuenta por banco ⇒ sin general', /if \(!_dupBank\) \{\s*try \{\s*const _gbCfg/.test(auto));
-  t('auto: compite contra el bono app y, sin él, contra el lote', /_peekAppBonusAmount\(user, Number\(amount\), preBalance\)/.test(auto) && /_appPk > 0 \? _appPk : await _peekLoteBonusAmount/.test(auto));
+  t('auto: compite contra el bono app y, sin él, contra el lote', /_peekAppBonusAmount\(user, Number\(amount\), preBalance, \{ noFirst: !!_dupSoft \}\)/.test(auto) && /_appPk > 0 \? _appPk : await _peekLoteBonusAmount/.test(auto));
   t('auto: con el general no corre el bono app', /\} else if \(_genGo\) \{[\s\S]*?_creditGeneralBonus[\s\S]*?\} else \{\s*appBonus = await _hgcashApplyAppBonus/.test(auto));
   t('auto: con el general no corre el lote', auto.includes('if (!appBonus.applied && !_dupBank && !_genGo) {'));
   t('auto: reference estable por transferencia', auto.includes('reference: `vip-hggen-${chargeKey || movement.movementId}`'));
@@ -185,7 +185,7 @@ function reset(cfg) { state.cfg = cfg; state.platCfg = null; state.balance = nul
   // #224b: el bono de lote automático deja UNA sola Transaction (la de notif_batch_auto)
   t('manual: sin Transaction genérica duplicada del lote', man.includes('bonusJgResult?.success && !_genGo && !_loteClaim)'));
   t('manual: multicuenta ⇒ sin general', man.includes('const _genGo = !!(_genDec && _genDec.apply && !_dupBankManual);'));
-  t('manual: con el general no corre el bono app de 1ª carga', man.includes('if (!_dupBankManual && !_genGo) {'));
+  t('manual: con el general no corre el bono app de 1ª carga', man.includes('if (!_dupBankManual && !_dupSoftManual && !_genGo) {'));
   t('manual: el general no se acredita dos veces', man.includes('if (bonusRequested && !_genGo) {'));
   t('manual: no gasta la promo, el fueguito ni el cupón', man.includes('!_loteClaim && !_genGo) { // #224: el bono general no gasta') && man.includes('bonusActuallyApplied && !_loteClaim && !_genGo) { // #149') && man.includes('!_loteClaim && !_genGo && parseFloat(bonus) >= _cupon100Threshold'));
   t('manual: sin Transaction de bono duplicada', man.includes('bonusJgResult?.success && !_genGo && '));

@@ -1243,7 +1243,7 @@ const CBU_SP = mkCbu('2850590', '9409418135201'), CBU_ALL = mkCbu('0170099', '22
     t('#246: la marca de la transferencia sale después de acreditar y de decidir la multicuenta, ANTES de los bonos y del create', iCredit > 0 && iDup > iCredit && iClaim > iDup && iClaim < iBonus && iClaim < iCreate);
     t('#246: después del create se espera, se reintenta si no quedó marcada y el vínculo se busca por transactionId', iWait > iCreate && /if \(!\(await _consumeP\)\) \{[\s\S]{0,1200}?const _cm = await BankMovement\.findOne\(\{ transactionId: _depositTxId \}\)/.test(dep) && /Transaction\.updateOne\(\{ id: _depositTxId, 'metadata\.movementId': null \}/.test(dep));
     // #246b: reserva ANTES de acreditar
-    const iMulti = dep.indexOf('if (_genPreDup === undefined) _genPreDup = await _bankMultiAccountForUser(user.id);');
+    const iMulti = dep.indexOf('if (_genPreDup === undefined) {\n      _genPreDup = await _bankMultiAccountForUser(user.id);');
     const iPre = dep.indexOf('if (!_bankMovementId) _preClaim = await _hgManualPreClaim(user.id, parseFloat(amount));');
     const iSent = dep.indexOf('_platSent = true;');
     t('#246b: sin transferencia elegida se RESERVA antes de acreditar (multicuenta decidida antes de reservar)', iMulti > 0 && iPre > iMulti && iSent > iPre && iCredit > iSent);

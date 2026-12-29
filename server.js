@@ -2003,6 +2003,41 @@ async function _findBankMultiAccount(movement, userId) {
   }
 }
 
+// ===== #265 MULTICUENTA DORMIDA =====
+// (owner 2026-12-29: "si es una multicuenta que no carga hace más de 1 semana, que quede como principal la que es activa… hay
+// muchas cuentas que no se les carga el bono automático porque las detecta como multicuenta"). La misma persona con una cuenta
+// VIEJA que ya no usa no es un abuso: si NINGUNA de las otras cuentas del mismo titular cargó en los últimos 7 días (y ninguna
+// está bloqueada), la cuenta que está cargando se toma como la principal y recibe los bonos automáticos de siempre. Lo único que
+// NO vuelve es el bono de PRIMERA carga (se cobra una vez por persona: si no, cuenta nueva cada semana = 100% cada semana).
+// Ante cualquier duda o error ⇒ false = se sigue tratando como multicuenta (lo de antes).
+const BANK_DUP_ACTIVE_DAYS = 7;
+async function _bankDupDormant(otherIds) {
+  try {
+    const ids = Array.from(new Set((otherIds || []).map((x) => String(x || '')).filter(Boolean)));
+    if (!ids.length || ids.length > 20) return false;
+    const since = new Date(Date.now() - BANK_DUP_ACTIVE_DAYS * 24 * 3600 * 1000);
+    const us = await User.find({ id: { $in: ids } }).select('id username isBlocked').lean();
+    if (us.length !== ids.length || us.some((u) => u.isBlocked)) return false; // cuenta bloqueada o que no se pudo leer: no se afloja
+    if (await Transaction.exists({ userId: { $in: ids }, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: since } })) return false;
+    if (await Transaction.exists({ username: { $in: us.map((u) => u.username) }, type: 'deposit', 'metadata.source': { $ne: 'payout_refund' }, timestamp: { $gte: since } })) return false;
+    if (await BankMovement.exists({ matchedUserId: { $in: ids }, matchStatus: { $in: BANK_IDENTITY_STATES }, createdAt: { $gte: since } })) return false;
+    return true;
+  } catch (e) { logger.warn(`[multicuenta-banco] chequeo de cuenta dormida falló (se trata como multicuenta): ${e.message}`); return false; }
+}
+// Todas las OTRAS cuentas que fondeó la identidad de un movimiento (no solo la última).
+async function _bankDupOthersOfMovement(movement, userId) {
+  const or = _bankIdentityOr(movement);
+  if (!or.length) return [];
+  return BankMovement.distinct('matchedUserId', { $or: or, matchedUserId: { $nin: [null, String(userId)] }, matchStatus: { $in: BANK_IDENTITY_STATES } });
+}
+async function _bankDupMovementDormant(movement, userId) {
+  try { return await _bankDupDormant(await _bankDupOthersOfMovement(movement, userId)); } catch (_) { return false; }
+}
+function _bankDupSoftNote(names) {
+  return `ℹ️ Mismo titular que ${names} — esa cuenta no carga hace más de ${BANK_DUP_ACTIVE_DAYS} días, así que ESTA se toma como la cuenta activa: lleva los bonos automáticos de siempre (menos el de primera carga, que es uno por persona).`;
+}
+// ===== fin #265 MULTICUENTA DORMIDA =====
+
 // Para un USUARIO: qué otras cuentas fueron fondeadas por las mismas identidades
 // bancarias que ya lo fondearon a él (movimientos matcheados a este usuario).
 // Devuelve { holders: [nombres], accounts: [{id, username}], count } o null si no hay.
@@ -2926,7 +2961,7 @@ async function _installBonusDeviceFree(user) {
 // mano). Devuelve { applied, amount, kind: 'install_100'|'app_20'|null, hasApp }.
 // preBalance = saldo ANTES de acreditar la carga (null si no se pudo leer): con
 // más de HGCASH_APP_BONUS_SKIP_BALANCE_ARS el 20% NO se da (skippedForBalance).
-async function _hgcashApplyAppBonus(user, amount, preBalance = null, refKey = null) {
+async function _hgcashApplyAppBonus(user, amount, preBalance = null, refKey = null, { noFirst = false } = {}) {
   const out = { applied: false, amount: 0, kind: null, hasApp: false, noticeOk: false, skippedForBalance: false, preBalance: preBalance, cfg: HGCASH_APP_BONUS_DEFAULTS };
   try {
     out.hasApp = _rouletteHasAppInstalled(user);
@@ -2945,7 +2980,7 @@ async function _hgcashApplyAppBonus(user, amount, preBalance = null, refKey = nu
     //    acreditar (mismo patrón reserva→acreditar de los reembolsos): dos
     //    cargas concurrentes no pueden consumir el cupón dos veces.
     let branch = null; // 'pending' (cupón reclamado) | 'auto_grant' (detección)
-    if (cfg.firstEnabled) {
+    if (cfg.firstEnabled && !noFirst) { // #265 noFirst: mismo titular que otra cuenta (dormida) ⇒ sin 1ª carga, el cupón no se toca
       const usedPending = await User.findOneAndUpdate(
         { id: user.id, installBonus100Pending: true },
         { $set: { installBonus100Pending: false, installBonus100UsedAt: new Date(), installBonus100UsedBy: 'auto-hgcash' } }
@@ -3109,11 +3144,11 @@ async function getGeneralDepositBonusConfig() {
 }
 // Cuánto daría HOY el bono APP de esta carga (cupón 100% de 1ª carga o el 20%), SIN consumir nada: mismas condiciones que
 // _hgcashApplyAppBonus (`firstOnly` = la carga manual, donde solo corre el de 1ª carga). Solo para comparar con el general.
-async function _peekAppBonusAmount(user, amount, preBalance = null, { firstOnly = false } = {}) {
+async function _peekAppBonusAmount(user, amount, preBalance = null, { firstOnly = false, noFirst = false } = {}) {
   try {
     if (!user || !_rouletteHasAppInstalled(user)) return 0;
     const cfg = await getHgcashAppBonusConfig();
-    if (cfg.firstEnabled) {
+    if (cfg.firstEnabled && !noFirst) {
       const fresh = await User.findOne({ id: user.id }).select('installBonus100Pending installBonusClaimed').lean();
       if (fresh && fresh.installBonus100Pending === true) return _hgcashFirstBonusAmount(amount, cfg);
       if (fresh && fresh.installBonusClaimed !== true && await _installBonusDeviceFree(user)) return _hgcashFirstBonusAmount(amount, cfg);
@@ -3520,7 +3555,9 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
     // transferencia ya fondeó a OTRA cuenta nuestra, es la misma persona con otra
     // cuenta. La carga entra igual (es su plata) pero SIN bonos automáticos (app
     // 100%/20% y lote) — el bono se cobra una vez por persona real. Fail-open.
-    const _dupBank = await _findBankMultiAccount(movement, user.id);
+    let _dupBank = await _findBankMultiAccount(movement, user.id);
+    let _dupSoft = null; // #265: mismo titular que una cuenta que ya no carga ⇒ bonos normales, menos el de 1ª carga
+    if (_dupBank && await _bankDupMovementDormant(movement, user.id)) { _dupSoft = _dupBank; _dupBank = null; }
     let preBalance = null;
     try {
       if (!_dupBank && _rouletteHasAppInstalled(user)) {
@@ -3541,7 +3578,7 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
       try {
         const _gbCfg = await getGeneralDepositBonusConfig();
         if (_gbCfg.active) {
-          const _appPk = await _peekAppBonusAmount(user, Number(amount), preBalance);
+          const _appPk = await _peekAppBonusAmount(user, Number(amount), preBalance, { noFirst: !!_dupSoft });
           const _others = _appPk > 0 ? _appPk : await _peekLoteBonusAmount(user, Number(amount));
           _genDec = await _generalBonusDecide(user, Number(amount), { others: _others, cfg: _gbCfg });
         }
@@ -3680,7 +3717,8 @@ async function hgcashAutoCarga({ movement, comprobante, mode, assign = null, kno
           `🎉 ⚠️ El BONO GENERAL de carga (+${_genDec.pct}% = $${_genDec.amount.toLocaleString('es-AR')}) NO se pudo acreditar (${_gRes.error}). La carga SÍ entró. Aplicalo a mano con Bonus cuando la plataforma responda. Los otros bonos del cliente no se tocaron.`);
       }
     } else {
-      appBonus = await _hgcashApplyAppBonus(user, Number(amount), preBalance, chargeKey || movement.movementId);
+      appBonus = await _hgcashApplyAppBonus(user, Number(amount), preBalance, chargeKey || movement.movementId, { noFirst: !!_dupSoft });
+      if (_dupSoft) _emitAdminOnlyChatNote(user.id, user.username, _bankDupSoftNote(`@${_dupSoft.matchedUsername || _dupSoft.matchedUserId} (${_dupSoft.holder})`)).catch(() => {});
     }
     // #224: notas del bono general (con la carga ya acreditada).
     if (_genDec) {
@@ -14898,18 +14936,20 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // bono app de 1ª carga (que en la carga manual pisa al del cajero), el bono que tipeó el cajero y, sin ninguno de esos,
     // el % de lote / ruleta: va EL MAYOR (un bono mayor del cajero no se pisa). Multicuenta por banco (#152) ⇒ sin general.
     // Aplica a TODA carga manual, también "sin transferencia" (decisión del owner en BUFFALOGIROX, 2026-12-04).
-    let _genDec = null, _genPreDup, _genDupMv = null;
+    let _genDec = null, _genPreDup, _genDupMv = null, _dupSoftManual = null; // #265 _dupSoftManual: multicuenta dormida
     try {
       const _gbCfg = await getGeneralDepositBonusConfig();
       if (_gbCfg.active) {
         _genPreDup = await _bankMultiAccountForUser(user.id);
+        if (_genPreDup && await _bankDupDormant(_genPreDup.accounts.map((a) => a.id))) { _dupSoftManual = _genPreDup; _genPreDup = null; } // #265
         // #224b: con transferencia elegida, también el titular de ESA transferencia: si ya fondeó otra cuenta nuestra, sin
         // general (una cuenta nueva todavía no tiene movimientos propios y el chequeo por usuario no la ve). Solo frena el
         // general: el bono app / lote de la carga manual siguen con el chequeo por usuario de siempre.
         if (!_genPreDup && _bankClaimed) _genDupMv = await _findBankMultiAccount(_bankClaimed, user.id);
+        if (_genDupMv && await _bankDupMovementDormant(_bankClaimed, user.id)) { if (!_dupSoftManual) _dupSoftManual = { accounts: [{ id: _genDupMv.matchedUserId, username: _genDupMv.matchedUsername || '?' }], holders: [_genDupMv.holder] }; _genDupMv = null; } // #265
         if (!_genPreDup && !_genDupMv) {
           const _amtN = parseFloat(amount);
-          const _appPk = await _peekAppBonusAmount(user, _amtN, null, { firstOnly: true });
+          const _appPk = await _peekAppBonusAmount(user, _amtN, null, { firstOnly: true, noFirst: !!_dupSoftManual });
           const _agentB = parseFloat(bonus) > 0 ? parseFloat(bonus) : 0;
           const _lotePk = (_appPk > 0 || _agentB > 0) ? 0 : await _peekLoteBonusAmount(user, _amtN);
           // #224b: se compara contra lo que REALMENTE se daría: el bono app de 1ª carga PISA al del cajero, y el lote solo
@@ -14925,7 +14965,10 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
     // reintento de 90 s la acreditaban otra vez). Si no hay o falla la reserva, la carga sigue igual (consumo de siempre después).
     // La multicuenta por banco se decide ANTES de reservar (un movimiento 'needs_review' de este cliente que pasa a 'claiming'
     // dejaría de contar como identidad). Es el mismo valor que antes se leía después de acreditar.
-    if (_genPreDup === undefined) _genPreDup = await _bankMultiAccountForUser(user.id);
+    if (_genPreDup === undefined) {
+      _genPreDup = await _bankMultiAccountForUser(user.id);
+      if (_genPreDup && await _bankDupDormant(_genPreDup.accounts.map((a) => a.id))) { _dupSoftManual = _genPreDup; _genPreDup = null; } // #265
+    }
     if (!_bankMovementId) _preClaim = await _hgManualPreClaim(user.id, parseFloat(amount));
     if (_preClaim) { _preClaim.userId = user.id; _preClaim.username = user.username; }
     const _preRelease = (toStatus, extra) => _preClaim ? _bankReleaseClaim(_preClaim.target.movementId, _preClaim.target, toStatus, extra) : Promise.resolve();
@@ -15064,7 +15107,8 @@ app.post('/api/admin/deposit', authMiddleware, depositorMiddleware, async (req, 
       if (_genDec && _genDec.skippedNote) _emitAdminOnlyChatNote(user.id, user.username, _genDec.skippedNote).catch(() => {});
       if (_genDec && _genDec.belowMinNote) _emitAdminOnlyChatNote(user.id, user.username, _genDec.belowMinNote).catch(() => {});
       if (_genDupMv) _emitAdminOnlyChatNote(user.id, user.username, `🚨 Bono general: esta carga va SIN el bono general porque el titular de la transferencia (${_genDupMv.holder}) ya fondeó otra cuenta (@${_genDupMv.matchedUsername || '?'}). Verificá si es multicuenta.`).catch(() => {});
-      if (!_dupBankManual && !_genGo) {
+      if (_dupSoftManual) _emitAdminOnlyChatNote(user.id, user.username, _bankDupSoftNote(_dupSoftManual.accounts.map((a) => '@' + a.username).join(', '))).catch(() => {}); // #265
+      if (!_dupBankManual && !_dupSoftManual && !_genGo) { // #265: con multicuenta dormida no va el bono de 1ª carga
         try {
           const cfgB = await getHgcashAppBonusConfig();
           if (cfgB.firstEnabled && _rouletteHasAppInstalled(user)) {

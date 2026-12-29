@@ -14,6 +14,7 @@ const schema = new mongoose.Schema({
   sensitive: { type: Boolean, default: false },        // #260l: la pregunta es un RECLAMO / plata ⇒ solo sirve de ejemplo cuando el bot le PROPONE a un agente (nunca en modo responder)
   auto: { type: Boolean, default: false },             // #260d: aprobada por la revisión automática ⇒ solo REFERENCIA para la IA (no sale literal)
   autoTries: { type: Number, default: 0 },             // veces que la revisó la IA (tope SB_AUTO_TRIES)
+  recheckedAt: { type: Date, default: null },          // #260z26: la revisión de lo ya aprobado ya la miró
   autoNote: { type: String, default: '' },             // qué dijo la revisión automática
   reviewedBy: { type: String, default: null },
   reviewedAt: { type: Date, default: null }

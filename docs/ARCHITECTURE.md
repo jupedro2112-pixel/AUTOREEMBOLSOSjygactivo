@@ -2013,6 +2013,8 @@ control cada vez que se arma la frase de plata (`_mset(r)` en `_sbRun`). En PROP
 
 **#260z24 — comparar por idea y reclamos que ya domina.** `soloCheck` (PROPONER + tilde): si `mastered` no alcanza por palabras, arma candidatas (`sameAskCandidates`: resueltas del mismo tipo, una palabra en común, mismos números, `topicQSafe`, y al menos una aceptada con la respuesta de ahora), le pregunta a `judgeSameAsk` cuáles piden lo mismo y vuelve a correr `mastered` con ese conjunto (`m.idea`). En el camino asistente (reclamo en PROPONER) se intenta `soloCheck('complaint', borrador)` antes de `endAssist`: cuenta solo filas `kind:'complaint'`, exige `judgeMoney` = none, no frase de plata ni de espera, sin plata pendiente; la fila queda `complaint` + `sugStatus:'solo'` (👎 disponible) y el chat abierto.
 
+**#260z26 — más autonomía.** `generateReply`: segunda pregunta fija (`ASK_AGAIN`) si la primera fue nuestra y sigue sin entenderse. `mastered`: `MASTER_MIN_INFO` = 3 para información pura (`plainInfo`). `soloCheck`: `_info` deja contestar información pura aunque haya algo pendiente (`m.pend` ⇒ chat abierto + `keepClock`). `_sbLearnedRecheck` (tick de 10 min, 8 por pasada, campo `SupportBotLearned.recheckedAt`) demuele a pendiente lo aprobado de agentes que `judgeLearned` ya no aprueba. `caseExamples` marca `fixed` lo que el agente escribió en lugar de la propuesta.
+
 **#260z4.** Freno de plata de `generateReply`: `flagged` = `money_claim` (deposit / payout / both) ∨ `replyPromises` ∨ `statesMoney`
 ∨ `judgeMoney` (solo con `p.judgeMoney` y contexto de plata). Con `flagged`: `backedInfo` (usa `moneyBacking`) ⇒ `reply =
 moneyTemplate(info)`; sin respaldo ⇒ handoff. `stateBacked` = `!!backedInfo`.

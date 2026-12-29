@@ -9356,6 +9356,31 @@ async function _sbLearnSave({ question, answer, source, agent, context, sensitiv
 // sin chequear… que aprenda al límite"). Cada respuesta de un AGENTE va a revisión de la IA (hasta SB_AUTO_TRIES veces): si sirve para
 // cualquier cliente y pasa el cinturón `autoBeltOk`, queda aprobada con `auto:true`. Una aprobada SOLA nunca sale literal al cliente:
 // es referencia para la IA (`pickExamples`), que arma la respuesta con sus reglas de siempre. Turno entre instancias: `autoChecked`.
+// #260z26 (owner 29/12) Lo YA aprobado se vuelve a revisar solo, de a poco (8 por pasada): una respuesta de agente que no contesta
+// la pregunta ("¿por qué no tengo reembolso?" → "perfecto, que disfrute su beneficio") deja de usarse. No borra nada: vuelve a
+// pendiente sin reintento automático. No toca lo cargado a mano ni lo `sensitive`. Con la tilde `autoApprove`.
+async function _sbLearnedRecheck() {
+  try {
+    const cfg = await _sbCfg();
+    if (cfg.autoApprove !== true || !supportBot.isAvailable() || Date.now() < _sbAiDownUntil) return 0;
+    let st = null; try { st = await SupportBotStat.findOne({ day: _artDateKey() }).select('aiCalls').lean(); } catch (_) {}
+    if (((st && st.aiCalls) || 0) >= cfg.dailyAiMax * 0.6) return 0;
+    const rows = await SupportBotLearned.find({ status: 'approved', source: 'agent', sensitive: { $ne: true }, recheckedAt: null }).sort({ updatedAt: 1 }).limit(8).select('id question answer').lean();
+    let out = 0; const facts = rows.length ? await _sbFacts(cfg) : null;
+    for (const it of rows) {
+      const c = await SupportBotLearned.updateOne({ id: it.id, status: 'approved', recheckedAt: null }, { $set: { recheckedAt: new Date() } }); // turno entre instancias
+      if (!c || !(c.modifiedCount || c.nModified)) continue;
+      const r = await supportBot.judgeLearned({ question: it.question, answer: it.answer, facts, context: [], model: cfg.model });
+      if (r.usage) { _sbCost(r); _sbStat({ judgeCalls: 1 }); }
+      if (!r.ok) { if (r.unavailable) _sbAiDownUntil = Date.now() + SB_AI_DOWN_MS; await SupportBotLearned.updateOne({ id: it.id }, { $set: { recheckedAt: null } }); break; } // la IA no opinó: se reintenta otro día
+      if (r.approve) continue;
+      const u = await SupportBotLearned.updateOne({ id: it.id, status: 'approved', answer: it.answer }, { $set: { status: 'pending', auto: false, autoChecked: true, autoTries: SB_AUTO_TRIES, autoNote: 'Revisión de lo aprobado: ya no se usa — ' + String(r.reason || 'no contesta la pregunta').slice(0, 200) } });
+      if (u && (u.modifiedCount || u.nModified)) out++;
+    }
+    if (out) { _sbLearnedCache = { at: 0, v: null }; logger.info(`[support-bot] revisión de lo aprobado: ${out} respuesta(s) dejaron de usarse`); }
+    return out;
+  } catch (e) { logger.warn(`[support-bot] revisión de lo aprobado: ${e.message}`); return 0; }
+}
 async function _sbAutoReview(id, context) {
   try {
     const cfg = await _sbCfg();
@@ -9745,7 +9770,10 @@ async function _sbRun(userId, username, messageId) {
       // #260z24 `kind === 'complaint'`: lo que el detector de frases tomó como reclamo también puede salir solo si los agentes ya
       // aceptaron ESA respuesta para ESA pregunta (mismas cuentas de `mastered`, sobre las filas de reclamo) y no hay plata pendiente.
       const _cmp = kind === 'complaint';
-      if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || (!_cmp && (assist || complaint)) || (_cmp && (alt || ask)) || soft || uf.blocked || (alt ? (uf.payoutOpen || uf.pendingReceipts > 0 || (uf.recentImage && !(uf.money && uf.money.afterImage))) : sugMoney)) return null;
+      // #260z26 (owner 29/12): con un comprobante / retiro pendiente igual contesta lo que NO es de plata ("cómo entro al casino"):
+      // solo información pura (`plainInfo` en la pregunta y en la respuesta), nunca cierra el chat ni frena el reloj de demora.
+      const _info = !alt && !ask && !_cmp && kind === 'ai' && supportBot.plainInfo(text) && supportBot.plainInfo(draft);
+      if (cfg.mode !== 'suggest' || cfg.autoSolo !== true || (!_cmp && (assist || complaint)) || (_cmp && (alt || ask)) || soft || uf.blocked || (alt ? (uf.payoutOpen || uf.pendingReceipts > 0 || (uf.recentImage && !(uf.money && uf.money.afterImage))) : (sugMoney && !_info))) return null;
       // #260z19 la confianza se decide con los casos FRESCOS (no con los leídos al empezar): si la memoria tiene más de 3 min se
       // espera la relectura, y si no hubo una lectura buena en 5 min no se confía.
       let alt2 = null;
@@ -9761,7 +9789,10 @@ async function _sbRun(userId, username, messageId) {
       const _ideaTry = !m2 && !alt && !ask && kind !== 'cbu' && !!draft && !supportBot.markedBad(text, _cs, draft) && !supportBot.markedAnswer(_cs, draft);
       if (!m2 && !_ideaTry) return null;
       const cs1 = await ChatStatus.findOne({ userId }).select('status sbHandoffAt').lean();
-      if (!cs1 || cs1.status !== 'open' || (await _sbPendingForHuman(userId, now, cs1))) return null;
+      if (!cs1 || cs1.status !== 'open') return null;
+      const _pendH = await _sbPendingForHuman(userId, now, cs1);
+      if (_pendH && !_info) return null;
+      const _pend = !!(_pendH || sugMoney);
       // (auditoría) igual que en RESPONDER: no se mete si una persona escribió dentro de `pauseHours`, ni pasa el tope de respuestas;
       // y como mucho UNA respuesta sola cada 10 minutos por cliente (si repite, lo ve un agente).
       // (auditoría #260z) "una persona lo está atendiendo" = escribió en los últimos 15 min (en PROPONER todo mensaje aceptado es
@@ -9783,10 +9814,11 @@ async function _sbRun(userId, username, messageId) {
       if (!m2) return null;
       const m = Object.assign({}, m2);
       if (_cmp) m.cmp = true;
+      if (_pend) m.pend = true;
       // …ni si quedó una pregunta anterior suya esperando a un agente (una sugerencia abierta o vencida).
       m.keepOpen = !!(await Message.exists(_sbHumanQuery(userId, new Date(now - cfg.pauseHours * 3600 * 1000))))
         || !!(await SupportBotLog.exists({ userId, createdAt: { $gte: new Date(now - 30 * 60000) }, sugStatus: { $in: ['open', 'stale'] }, agentAnswer: '' })); // solo lo de la última media hora
-      if (m.topic || m.ask || m.cmp || m.idea) m.keepOpen = true; // …y lo decidido por idea tampoco (auditoría #260z24) // una respuesta de plata sola nunca cierra el chat; una pregunta al cliente tampoco
+      if (m.topic || m.ask || m.cmp || m.idea || m.pend) m.keepOpen = true; // …y lo decidido por idea tampoco (auditoría #260z24) // una respuesta de plata sola nunca cierra el chat; una pregunta al cliente tampoco
       return m;
     } catch (_) { return null; }
   };
@@ -9905,7 +9937,7 @@ async function _sbRun(userId, username, messageId) {
     // #260z8 segundo control de plata SOLO para lo que va a salir sin que lo mire un agente (si ya es la frase del código, no hace falta)
     if (m && r.moneyBy === 'tema-duda') m = null; // #260z11: hay un dato real pero no está claro que pregunte por ESE: la ve el agente
     if (m && !r.moneyBy) { const jm = await supportBot.judgeMoney({ reply: r.reply, clientText: text, model: cfg.model }); if (!jm.ok || jm.claim !== 'none') m = null; }
-    if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen }); if (sent) soloNote(m, 'respondió la consulta'); }
+    if (m) { sent = await _sbSend(userId, username, r.reply, cfg, msg, { kind: 'ai', solo: true, close: cfg.closeOnReply === true && !m.keepOpen, keepClock: m.pend === true }); if (sent) soloNote(m, m.pend ? 'respondió una consulta de información; OJO: tiene un comprobante o un retiro pendiente, eso lo sigue viendo una persona' : 'respondió la consulta'); }
   }
   return end('ai', Object.assign({ draft: r.reply, sent }, _mset(r), r.asks ? { ask: true } : {}), Object.assign({ ai: 1 }, sent ? { sent: 1 } : {}, (sent && !reply) ? { solo: 1 } : {}));
 }
@@ -10272,6 +10304,7 @@ const _sbManualTick = setInterval(async () => {
     const fx = await SupportBotLearned.updateMany({ status: 'approved', auto: { $ne: true }, reviewedBy: 'revisión automática (IA)' }, { $set: { auto: true } });
     if (fx && (fx.modifiedCount || fx.nModified)) { _sbLearnedCache = { at: 0, v: null }; logger.info(`[support-bot] ${fx.modifiedCount || fx.nModified} aprobadas solas viejas pasaron a ser solo referencia`); }
     await _sbManualRun(false);
+    await _sbLearnedRecheck();
   } catch (e) { logger.warn(`[support-bot] manual: ${e.message}`); }
 }, 10 * 60 * 1000);
 if (_sbManualTick.unref) _sbManualTick.unref();

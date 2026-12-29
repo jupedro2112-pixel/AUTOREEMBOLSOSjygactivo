@@ -23,6 +23,46 @@
 
 ---
 
+## 🧭 ESTA TERMINAL ES LA CENTRAL DE TODAS LAS APPS (owner, 2026-12-29)
+
+El owner abre **solo esta terminal** (la de `AUTOREEMBOLSOSjygactivo`) y desde acá pide cosas de **cualquiera** de sus apps. Tras
+reiniciar Tails vuelve a bajar todo; lo único que es un clon de git con el que se puede hacer `git push` es ESTE repo. Las demás
+carpetas de `~/Documents` son **copias sueltas, sin `.git`**: sirven para LEER, pero desde ellas no se puede commitear ni pushear, y
+pueden estar viejas respecto de lo que hay en GitHub / producción.
+
+**Carpetas de `~/Documents` (el repo de GitHub se llama igual que la carpeta, cuenta `jupedro2112-pixel`):**
+
+| Carpeta | Estado local habitual |
+|---|---|
+| `AUTOREEMBOLSOSjygactivo` | clon de git (este). Acá sí commit + push. |
+| `PICAROJAoficial` | copia suelta |
+| `BUFFALOGIROX` | copia suelta |
+| `CARGASGIROXactivo` | copia suelta |
+| `giroxNARDOnuevoo` | copia suelta |
+| `PAUTANUEVAsantino` | copia suelta |
+| `SANTINOGANAMOS` | copia suelta |
+| `VIPCARGASANTINOagostonuevo` | copia suelta |
+| `PRUEBAFABIO` | el 29/12 estaba clonado con git (puede no estar tras reiniciar) |
+
+Verificar siempre el estado real al empezar: `for d in ~/Documents/*/; do [ -d "$d/.git" ] && echo "git: $d" || echo "suelta: $d"; done`.
+
+**Cómo trabajar un pedido sobre OTRA app (sin preguntarle al owner cómo):**
+
+1. **Leer primero el `CLAUDE.md` y el `WORKLOG.md` de ESA app** (cada una tiene los suyos, con reglas y trampas propias) y el código
+   del área. Las "Reglas permanentes del owner" de este archivo valen en todas.
+2. **Para diagnosticar** alcanza con leer la copia suelta, pero avisar que puede no ser lo que está en producción. Si importa la
+   versión exacta, comparar con GitHub (`git ls-remote https://github.com/jupedro2112-pixel/<repo>.git refs/heads/main`) o clonar.
+3. **Para CAMBIAR algo:** nunca editar la copia suelta dando el trabajo por hecho (no llega a GitHub). Clonar el repo desde GitHub
+   en una carpeta aparte — `git clone https://github.com/jupedro2112-pixel/<repo>.git ~/Documents/_git/<repo>` — y trabajar, commitear
+   y pushear AHÍ, con los docs vivos de esa app actualizados (su `WORKLOG.md`, etc.) y la auditoría independiente de siempre.
+   El 29/12 la sesión de git de esta terminal alcanzaba a leer los demás repos de la cuenta; el login de git se pierde al reiniciar.
+4. **Si el clon o el push piden usuario / clave o fallan por permisos:** no insistir ni inventar otra vía. Decírselo al owner en
+   simple ("no puedo subir a <repo> desde acá; necesito que inicies sesión de git o lo clones vos") y, mientras tanto, dejar el
+   diagnóstico hecho. Si él prefiere subirlo a mano, hacer el cambio en la copia y pasarle la lista exacta de archivos tocados.
+5. **Qué se anota dónde:** lo que es de otra app va en los docs de ESA app (cuando se puede pushear ahí). En el `WORKLOG.md` de
+   este repo solo una línea de puntero si quedó algo pendiente de otra app que la próxima sesión deba retomar desde esta terminal.
+6. Soporte con IA (#260) es un piloto SOLO de este repo: que se trabaje otra app desde acá no es permiso para replicarlo.
+
 ## Qué es
 
 Backend de una **sala de juegos** (mercado argentino) que opera como wrapper sobre la
